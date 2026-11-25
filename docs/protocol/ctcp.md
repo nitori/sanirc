@@ -1,0 +1,47 @@
+# CTCP (Client-To-Client Protocol)
+
+A CTCP message is a PRIVMSG (request) or NOTICE (reply) whose text is wrapped in `\x01`. The closing
+`\x01` is optional when parsing.
+
+## Supported CTCPs
+
+| CTCP | Priority | Behaviour |
+|---|---|---|
+| `ACTION` | P0 | `/me`. Shown as an action line ("* alice waves"). Not a request, so no reply. |
+| `VERSION` | P1 | Reply with the client name and version. A privacy setting decides between a full reply (name, version, OS), a minimal reply (name only), and no reply. |
+| `PING` | P1 | Echo the argument back unchanged. Our own `/ping nick` sends a timestamp and shows the round-trip time when the reply arrives. |
+| `TIME` | P2 | Reply with local time (RFC 2822 or ISO 8601). It can be disabled for privacy. |
+| `CLIENTINFO` | P2 | List the CTCPs we answer. |
+| `SOURCE` | P2 | The project URL. |
+| `USERINFO`, `FINGER` | — | Legacy. No reply. |
+| `DCC` | P2 | Hand off to [DCC](dcc.md). |
+| `SOUND` | — | Legacy "play a sound file". Display only, never play. |
+
+## Custom replies
+
+**P2.**
+
+- Users can define custom reply commands per CTCP name. These override or extend the built-ins.
+- Replies use the [user command](../features/commands.md#user-commands) substitution syntax, plus a code
+  for the requesting nick.
+
+## Display
+
+- Incoming CTCP requests are shown as their own event ("Received a CTCP VERSION from alice"), in the current
+  buffer or the server buffer. **P1**
+- CTCP replies are shown as their own event, e.g. "alice: VERSION SomeClient 1.0". **P1**
+- CTCPs sent to a channel are shown in that channel. **P1**
+- Unknown CTCPs are displayed but not answered. **P1**
+
+## Commands
+
+- `/ctcp <target> <command> [args]` sends a request. **P1**
+- `/nctcp <target> <command> [args]` sends a CTCP reply (NOTICE). **P2**
+- `/ping <target>` sends a CTCP PING and reports the RTT. **P1**
+
+## Safety
+
+- **Flood protection (P1).** If more than *N* CTCP requests arrive within *T* seconds (defaults 5 / 30 s),
+  stop answering for a cooldown period and print a single warning.
+- Replies always go through the normal send queue, so bursts of requests cannot get us disconnected.
+- CTCPs from ignored users are dropped, according to the CTCP ignore type. See [ignore](../features/ignore-and-flood.md).
