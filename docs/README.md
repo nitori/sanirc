@@ -64,6 +64,7 @@ Requirement language follows RFC 2119 loosely: **must**, **should**, **may**.
 ### Configuration
 - [configuration/settings.md](configuration/settings.md): settings model, scopes, and the settings catalogue
 - [configuration/storage.md](configuration/storage.md): where and how configuration, secrets and logs are stored
+- [configuration/forms.md](configuration/forms.md): declarative TOML forms and wizards, schema validation, OAuth via the system browser
 
 ### Extensibility
 - [extensibility/plugins.md](extensibility/plugins.md): plugin/scripting API surface

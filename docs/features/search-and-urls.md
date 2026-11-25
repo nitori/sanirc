@@ -54,6 +54,31 @@ Rules:
 
 **P2.** Off by default, opt-in.
 
+### Per-network remote media switch
+
+**P1**, since it gates Twitch emotes.
+
+Every network has a **remote media** setting (`media.remote`, a checkbox in the network editor and in setup
+wizards).
+
+- **Default: off.** A network profile/preset may default it **on**, but only if **both** of these hold:
+  1. The media comes from the service's **first-party** hosts, which already see the user's connection.
+  2. The client **builds the URLs itself** from a fixed host template plus validated identifiers, e.g. an emote
+     id restricted to `[A-Za-z0-9_]`. URLs are never taken from message content, so a message can't point the
+     client at an arbitrary server.
+
+  Example: the Twitch preset and Twitch's emote/badge CDN.
+- Third parties never get a default-on: user-posted links, and extra emote services such as BTTV, FFZ or 7TV.
+
+| `media.remote` | Network-provided media (emotes, badges; avatars from future metadata extensions) | Image links posted by users |
+|---|---|---|
+| **off** | Never fetched. Emotes and badges are shown as text. | Never fetched automatically. An explicit "preview" click on one link fetches that one URL, because the click is the consent. |
+| **on** | Fetched automatically, but only from the provider's known hosts (e.g. Twitch's emote CDN) | Follow the global mode `media.inline_images` (click / auto for allowlisted domains) and the per-domain consent below |
+
+Third-party providers, such as extra emote services, need their own opt-in on top of this.
+
+### Link previews
+
 - Clicking an image link (or an explicit "preview" action) fetches and shows the image below the message.
   Clicking again hides it.
 - **No automatic fetching** by default. An option for automatic previews is per-domain or global, with a clear privacy warning.

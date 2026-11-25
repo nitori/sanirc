@@ -22,7 +22,12 @@ then just connect.
 | Cycle servers until connected | P1 | |
 | Prompt for password at connect | P2 | |
 | Throttle outgoing messages | P1 | Default on. Turn off for a bouncer on localhost. |
+| Remote media | P1 | Allow loading remote images (emotes, badges, previews) on this network. Off by default. A preset may default it on for first-party media (e.g. Twitch). See [inline media](search-and-urls.md#per-network-remote-media-switch). |
+| Profile | P1 | `generic` or a special profile such as [`twitch`](../protocol/twitch.md). |
 | Notes | P2 | Free text, e.g. links to the network's rules. |
+
+The network editor is a [form](../configuration/forms.md). Setup wizards, e.g. for Twitch, create
+network entries through the same form engine.
 
 ## Global defaults
 

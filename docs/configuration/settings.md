@@ -25,6 +25,8 @@ Any scope can "inherit" (be unset). The settings UI and `/set` show where an eff
   `/chanopt` sets channel-scope values.
 - Every setting has a one-line description, shown in `/set` output and the UI.
 - Plugins can register their own namespaced settings (`plugin.<name>.*`).
+- The settings UI is built from [forms](forms.md): per-form contracts in code bind form fields to these keys,
+  and TOML layouts describe how the forms look.
 
 ## Catalogue
 
@@ -165,7 +167,8 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 |---|---|---|---|---|
 | `urls.open_modifier` | enum | none | Modifier needed to open links | P1 |
 | `urls.list_limit` | int | 500 | URLs kept in the URL list | P2 |
-| `media.inline_images` | enum | click | off / click / auto-allowlisted | P2 |
+| `media.remote` *(net)* | bool | false (Twitch preset: true) | Allow remote media on this network (emotes, badges, previews) | P1 |
+| `media.inline_images` | enum | click | off / click / auto-allowlisted, for user-posted image links | P2 |
 | `media.max_bytes` | int | 16 MiB | Max download size | P2 |
 
 ### Flood and privacy

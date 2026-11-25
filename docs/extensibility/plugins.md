@@ -100,6 +100,9 @@ transfers**, and the **channel list** browser results.
 
 - Add or remove entries in the user menu, nick actions and buffer actions. **P2**
 - Ask the user for input: a string, an integer, yes/no, or a file/folder picker. The answer comes back through a callback. **P2**
+- Ship settings pages and wizards as [forms](../configuration/forms.md): the plugin declares the contract,
+  bound only to its own `plugin.<name>.*` keys, and ships a TOML layout. Both are validated the same way as
+  built-in forms. **P2**
 - Show a desktop notification. **P2**
 - Set the input line text and cursor. **P2**
 - Create plugin-owned buffers and handle their input. **P2**

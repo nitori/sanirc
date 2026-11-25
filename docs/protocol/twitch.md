@@ -28,7 +28,8 @@ Core chat is **P1**. Extras are **P2**.
 | Endpoint `irc.chat.twitch.tv`, TLS port 6697 | P1 | Plaintext 6667 exists but shouldn't be offered by default. |
 | OAuth token login: `PASS oauth:<token>` + `NICK <login>` | P1 | The nick must be the lowercase login name. The token is stored in the keyring like any password. |
 | Paste-a-token setup | P1 | The simplest flow: the user generates a token elsewhere and pastes it. |
-| Built-in OAuth **device code flow** | P2 | A proper desktop login with no token pasting. Needs a registered Twitch application client ID for sanirc. Request only the scopes needed (chat read/write, plus moderation scopes if those features are enabled). Refresh expired tokens automatically. |
+| Setup wizard | P1 | A guided setup: login, remote media choice, channels. See [forms](../configuration/forms.md#example-twitch-setup-wizard). |
+| Built-in OAuth **device code flow** | P2 | A proper desktop login with no token pasting, in the system browser (see [OAuth](../configuration/forms.md#oauth-via-the-system-browser)). Needs a registered Twitch application client ID for sanirc. Request only the scopes needed (chat read/write, plus moderation scopes if those features are enabled). Refresh expired tokens automatically. |
 | Anonymous read-only login (`justinfan<digits>` nick, no real token) | P2 | Lurk without an account. Sending is disabled in the UI. |
 | Request caps `twitch.tv/tags`, `twitch.tv/commands`, `twitch.tv/membership` | P1 | Twitch's CAP handling has historically been non-standard (e.g. not listing caps properly in `CAP LS`), so request these directly when the profile is active. Treat each ACK independently. |
 | Handle the `RECONNECT` command | P1 | Twitch asks clients to reconnect, e.g. during server maintenance. Reconnect promptly and rejoin channels, without the usual reconnect delay. |
@@ -93,16 +94,26 @@ On `PRIVMSG`, `USERNOTICE`, `USERSTATE`, `GLOBALUSERSTATE` and `ROOMSTATE`:
   name as alt text, tooltip and copy text. Copying a line yields the original text.
 - **Images:** fetched from Twitch's emote CDN by id, with a format (static/animated), a theme (light/dark)
   and a scale. Cache them in memory and on disk with an expiry.
-  - Fetching emotes from the Twitch CDN is implied consent when the user connects with the Twitch
-    profile. It does not go through the per-domain prompt used for [inline media](../features/search-and-urls.md#inline-media),
-    but it can be turned off (setting: show emotes as text).
+  - Emote and badge images load only if the network's **remote media** setting is on (see
+    [inline media](../features/search-and-urls.md#inline-media)). When it is off, emotes and badges are
+    shown as text.
+  - The Twitch preset sets remote media **on by default**. Two reasons:
+    - The emote and badge CDNs are Twitch's own, so they learn nothing the chat connection hasn't already
+      told Twitch.
+    - The image URLs are **built by the client** from a fixed CDN host template and the emote id from the tag.
+      They are never taken from message text, so chat content cannot direct a fetch elsewhere. Emote ids
+      are validated (`[A-Za-z0-9_]`) before they go into a URL.
+
+    The
+    [setup wizard](../configuration/forms.md#example-twitch-setup-wizard) shows this as a pre-checked
+    checkbox the user can untick.
 - **Animated emotes:** a setting chooses between animate always, on hover, or never. **P2**
 - **Own messages:** Twitch only tags emotes on messages it sends to us. For our own messages (echoed via
   `USERSTATE`, without positions), match words against the emote sets we own from `USERSTATE`/`GLOBALUSERSTATE`.
   This needs the emote-set contents from Helix. **P2**
 - **Emote picker and completion:** complete `Kappa<Tab>` style names from available emotes and offer a
   picker. Needs Helix for the emote lists. **P2**
-- **Third-party emotes** (BetterTTV, FrankerFaceZ, 7TV): an opt-in per provider. Load the global and per-channel
+- **Third-party emotes** (BetterTTV, FrankerFaceZ, 7TV): an additional opt-in per provider and network, on top of remote media. Load the global and per-channel
   emote sets from each provider's public API, then replace whole-word matches in incoming messages. Native
   Twitch emotes take precedence. **P2**
 

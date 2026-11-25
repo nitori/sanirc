@@ -43,7 +43,7 @@ end in something runnable.
 - Ignore list, notify list, away handling.
 - Channel operator actions, ban/exempt/invite/quiet list management, the channel list browser.
 - Configurable keybindings.
-- A settings UI covering the catalogue.
+- The form engine, with schema validation. The settings UI and network editor are built from TOML forms.
 - Text event templates.
 - The full IRCv3 P1 set: server-time, echo-message, chghost, setname, account-*, away-notify, multi-prefix, …
 
@@ -58,7 +58,9 @@ end in something runnable.
 
 - The Twitch network profile: token login, twitch.tv caps, display names and colours, text badges,
   USERNOTICE/ROOMSTATE/CLEARCHAT/CLEARMSG handling, the Twitch rate-limit profile.
-- Native Twitch emotes rendered inline. This needs the inline-image rendering path in the message view.
+- Native Twitch emotes rendered inline, gated by the per-network remote media switch. This needs the
+  inline-image rendering path in the message view.
+- The Twitch setup wizard (form-based), starting with token pasting.
 - After that (P2): OAuth device flow, Helix-backed moderation commands, image badges, third-party emotes.
 - See [twitch](../protocol/twitch.md).
 

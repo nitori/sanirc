@@ -18,7 +18,10 @@ A fast, native, keyboard-friendly IRC client for Linux, macOS and Windows. It tr
 5. **Secure and private by default.**
    - Passwords live in the OS keyring.
    - Certificates are validated.
-   - Remote media is never fetched without consent.
+   - Remote media from third parties is never fetched without consent. The switch is per network.
+     First-party media of the service you connected to, such as Twitch's emote CDN, may be on by default:
+     that service already sees your connection, and the client builds those URLs itself instead of taking
+     them from messages. It stays visible and can be switched off.
    - The CTCP VERSION reply can be minimised.
 6. **Extensible.** A plugin/scripting API lets users add behaviour without forking.
 7. **Predictable configuration.** Settings are human-readable, layered (global → network → channel), and
