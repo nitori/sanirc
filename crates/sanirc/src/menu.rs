@@ -57,6 +57,8 @@ pub enum MenuItem {
         disabled: bool,
     },
     Separator,
+    /// A dim, non-selectable title for the section below it.
+    Header(SharedString),
 }
 
 impl MenuItem {
@@ -81,10 +83,14 @@ impl MenuItem {
         Self::Separator
     }
 
+    pub fn header(label: impl Into<SharedString>) -> Self {
+        Self::Header(label.into())
+    }
+
     pub fn disabled(mut self, value: bool) -> Self {
         match &mut self {
             Self::Action { disabled, .. } | Self::Submenu { disabled, .. } => *disabled = value,
-            Self::Separator => {}
+            Self::Separator | Self::Header(_) => {}
         }
         self
     }
@@ -100,7 +106,7 @@ impl MenuItem {
     fn selectable(&self) -> bool {
         match self {
             Self::Action { disabled, .. } | Self::Submenu { disabled, .. } => !disabled,
-            Self::Separator => false,
+            Self::Separator | Self::Header(_) => false,
         }
     }
 
@@ -299,6 +305,15 @@ impl PopupMenu {
                     .flex()
                     .items_center()
                     .child(div().h(px(1.)).w_full().bg(theme::border())),
+                MenuItem::Header(label) => div()
+                    .h(px(ROW_HEIGHT))
+                    .mx(px(PADDING))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_color(theme::dim())
+                    .whitespace_nowrap()
+                    .child(label.clone()),
                 MenuItem::Action {
                     label,
                     action,

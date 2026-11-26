@@ -23,6 +23,7 @@ actions!(
         CloseBuffer,
         ClearBuffer,
         ClearSelection,
+        CopySelection,
         ResetMarker,
         JumpToMarker,
         // Scrollback.
@@ -46,6 +47,7 @@ actions!(
         ToggleMenuBar,
         // App.
         ShowHelp,
+        ShowTestBuffer,
         About,
         Quit,
     ]
@@ -78,6 +80,20 @@ pub struct RunCommand {
 #[action(namespace = sanirc, no_json)]
 pub struct InsertText {
     pub text: String,
+}
+
+/// Open a URL with the system handler.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sanirc, no_json)]
+pub struct OpenUrl {
+    pub url: String,
+}
+
+/// Switch to a channel of the current network, joining it if needed.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sanirc, no_json)]
+pub struct OpenChannel {
+    pub name: String,
 }
 
 /// Put text on the clipboard.

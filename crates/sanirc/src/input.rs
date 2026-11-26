@@ -37,6 +37,8 @@ actions!(
 pub enum InputEvent {
     /// Text with several lines was pasted; the owner decides what to do.
     PasteLines(Vec<String>),
+    /// Right-click at this window position.
+    ContextMenu(Point<Pixels>),
 }
 
 impl gpui::EventEmitter<InputEvent> for TextInput {}
@@ -66,6 +68,10 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.selected_range.is_empty()
     }
 
     pub fn text(&self) -> &str {
@@ -649,6 +655,12 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                    cx.emit(InputEvent::ContextMenu(ev.position))
+                }),
+            )
             .child(TextElement { input: cx.entity() })
     }
 }

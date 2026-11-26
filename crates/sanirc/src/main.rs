@@ -3,9 +3,11 @@
 mod actions;
 mod buffer;
 mod input;
+mod links;
 mod menu;
 mod network;
 mod selection;
+mod testbuffer;
 mod theme;
 mod workspace;
 

@@ -49,6 +49,8 @@ pub struct Line {
     pub text: SharedString,
     pub kind: LineKind,
     pub highlight: bool,
+    /// Sender of a message, notice or action, for nick context actions.
+    pub nick: Option<SharedString>,
 }
 
 impl Line {
@@ -64,6 +66,7 @@ impl Line {
             text: text.into(),
             kind,
             highlight: false,
+            nick: None,
         }
     }
 
@@ -82,6 +85,11 @@ impl Line {
 
     pub fn colored(mut self, color: Hsla) -> Self {
         self.prefix_color = Some(color);
+        self
+    }
+
+    pub fn with_nick(mut self, nick: impl Into<SharedString>) -> Self {
+        self.nick = Some(nick.into());
         self
     }
 

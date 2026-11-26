@@ -52,6 +52,11 @@ pub fn error() -> Hsla {
     rgb(0xf23f43).into()
 }
 
+/// Detected links in messages.
+pub fn link() -> Hsla {
+    rgb(0x00a8fc).into()
+}
+
 /// The marker line above the first unseen line.
 pub fn marker() -> Hsla {
     rgb(0xf23f43).into()

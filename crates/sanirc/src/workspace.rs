@@ -21,6 +21,7 @@ use sanirc_net::{TlsMode, TransportEvent};
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
+use crate::links::{self, Link, LinkKind};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{Network, NetworkSpec, RAW_TARGET};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
@@ -48,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "reconnect",
     "reload",
     "server",
+    "testbuffer",
     "topic",
     "whois",
 ];
@@ -68,7 +70,12 @@ enum Scroll {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selection {
     Status,
-    Buffer { net: u64, target: Vec<u8> },
+    /// The local test buffer (`/testbuffer`).
+    Test,
+    Buffer {
+        net: u64,
+        target: Vec<u8>,
+    },
 }
 
 struct Completion {
@@ -87,6 +94,8 @@ pub struct Workspace {
     paths: Option<Paths>,
     config: Config,
     status: Buffer,
+    /// Local sample buffer for testing rendering and menus.
+    test: Option<Buffer>,
     networks: Vec<Network>,
     selected: Selection,
     next_id: u64,
@@ -107,6 +116,10 @@ pub struct Workspace {
     show_menubar: bool,
     /// A multi-line paste waiting for the user's choice.
     paste: Option<Vec<String>>,
+    /// Scrollback line whose link is under the mouse (pointer cursor).
+    hover_link: Option<u64>,
+    /// Link under the mouse button; opened if the click doesn't become a drag.
+    pressed_link: Option<Link>,
     window_active: bool,
     _subscriptions: Vec<Subscription>,
     /// Where the menu bar titles were painted.
@@ -147,9 +160,16 @@ impl Workspace {
     pub fn new(paths: Option<Paths>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Type a message or /command", cx));
         let subscriptions = vec![
-            cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
-                InputEvent::PasteLines(lines) => this.on_paste_lines(lines.clone(), cx),
-            }),
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::PasteLines(lines) => this.on_paste_lines(lines.clone(), cx),
+                    InputEvent::ContextMenu(position) => {
+                        this.input_context_menu(*position, window, cx)
+                    }
+                },
+            ),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
                 // Leaving a buffer read to the bottom: what arrives next is new.
@@ -173,6 +193,7 @@ impl Workspace {
             paths,
             config: Config::default(),
             status,
+            test: None,
             networks: Vec::new(),
             selected: Selection::Status,
             next_id: 1,
@@ -188,6 +209,8 @@ impl Workspace {
             menu: None,
             show_menubar: true,
             paste: None,
+            hover_link: None,
+            pressed_link: None,
             window_active: true,
             _subscriptions: subscriptions,
             bar_titles: Rc::default(),
@@ -214,8 +237,9 @@ impl Workspace {
     }
 
     fn status_line(&mut self, line: Line) {
-        let seen = self.is_seen(None);
-        self.status.push(line, Activity::None, true, seen);
+        let shown = self.selected == Selection::Status;
+        let seen = shown && self.window_active && self.status.at_bottom();
+        self.status.push(line, Activity::None, shown, seen);
     }
 
     /// (Re)read the configuration files. Open networks pick up changes on their
@@ -342,7 +366,7 @@ impl Workspace {
 
     fn current_net(&self) -> Option<usize> {
         match &self.selected {
-            Selection::Status => None,
+            Selection::Status | Selection::Test => None,
             Selection::Buffer { net, .. } => self.net_index(*net),
         }
     }
@@ -350,7 +374,7 @@ impl Workspace {
     /// `(network index, buffer index)` of the selected buffer.
     fn current(&self) -> Option<(usize, usize)> {
         match &self.selected {
-            Selection::Status => None,
+            Selection::Status | Selection::Test => None,
             Selection::Buffer { net, target } => {
                 let ni = self.net_index(*net)?;
                 let bi = self.networks[ni].find(target)?;
@@ -362,14 +386,20 @@ impl Workspace {
     fn current_buffer(&self) -> &Buffer {
         match self.current() {
             Some((ni, bi)) => &self.networks[ni].buffers[bi],
-            None => &self.status,
+            None => match (&self.selected, &self.test) {
+                (Selection::Test, Some(test)) => test,
+                _ => &self.status,
+            },
         }
     }
 
     fn current_buffer_mut(&mut self) -> &mut Buffer {
         match self.current() {
             Some((ni, bi)) => &mut self.networks[ni].buffers[bi],
-            None => &mut self.status,
+            None => match (&self.selected, &mut self.test) {
+                (Selection::Test, Some(test)) => test,
+                _ => &mut self.status,
+            },
         }
     }
 
@@ -408,6 +438,9 @@ impl Workspace {
 
     fn entries(&self) -> Vec<Selection> {
         let mut v = vec![Selection::Status];
+        if self.test.is_some() {
+            v.push(Selection::Test);
+        }
         for (ni, net) in self.networks.iter().enumerate() {
             for bi in 0..net.buffers.len() {
                 v.push(self.selection_for(ni, bi));
@@ -431,6 +464,12 @@ impl Workspace {
     /// Scrollback position under `pos` (window coordinates), clamped to the
     /// nearest painted line, plus that line's displayed text.
     fn hit_test(&self, pos: Point<Pixels>) -> Option<(TextPos, String)> {
+        self.hit_info(pos).map(|(p, plain, _)| (p, plain))
+    }
+
+    /// Like `hit_test`, plus whether `pos` is left of the text (time and nick
+    /// columns) on the line's own row.
+    fn hit_info(&self, pos: Point<Pixels>) -> Option<(TextPos, String, bool)> {
         let hits = self.hits.borrow();
         let dist = |b: &Bounds<Pixels>| {
             if pos.y < b.top() {
@@ -445,6 +484,7 @@ impl Workspace {
             .iter()
             .min_by(|a, b| dist(&a.row).total_cmp(&dist(&b.row)))?;
         let plain = formatting::strip(&self.current_buffer().line(hit.line)?.text);
+        let on_row = pos.y >= hit.row.top() && pos.y <= hit.row.bottom();
         let offset = if pos.y < hit.row.top() {
             0
         } else if pos.y > hit.row.bottom() {
@@ -452,7 +492,70 @@ impl Workspace {
         } else {
             text_offset(&hit.text, &plain, pos)
         };
-        Some((TextPos::new(hit.line, offset), plain))
+        let in_columns = on_row && pos.x < hit.text.bounds().left();
+        Some((TextPos::new(hit.line, offset), plain, in_columns))
+    }
+
+    /// Links in a line's displayed text. Raw protocol lines are not linked.
+    fn links_in(&self, kind: LineKind, plain: &str) -> Vec<Link> {
+        if kind == LineKind::Raw {
+            return Vec::new();
+        }
+        let chantypes = match self.current_net() {
+            Some(ni) => self.networks[ni].conn.state().isupport.chantypes().to_vec(),
+            None => b"#&".to_vec(),
+        };
+        links::detect(plain, &chantypes)
+    }
+
+    /// The link under `pos` in the scrollback, if the pointer is on the text.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<(u64, Link)> {
+        let (p, plain, in_columns) = self.hit_info(pos)?;
+        if in_columns {
+            return None;
+        }
+        let line = self.current_buffer().line(p.line)?;
+        // The offset is clamped to the nearest line; make sure we're on it.
+        let hits = self.hits.borrow();
+        let hit = hits.iter().find(|h| h.line == p.line)?;
+        if !hit.text.bounds().contains(&pos) {
+            return None;
+        }
+        let links = self.links_in(line.kind, &plain);
+        links::link_at(&links, p.offset)
+            .cloned()
+            .map(|l| (p.line, l))
+    }
+
+    fn scrollback_hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging {
+            return;
+        }
+        let hover = self.link_at(ev.position).map(|(line, _)| line);
+        if hover != self.hover_link {
+            self.hover_link = hover;
+            cx.notify();
+        }
+    }
+
+    fn open_link(&mut self, link: &Link, cx: &mut Context<Self>) {
+        match link.kind {
+            LinkKind::Url => cx.open_url(&link.target),
+            LinkKind::Channel => self.open_channel(&link.target, cx),
+        }
+    }
+
+    /// Switch to `name` if we're in it, else join it.
+    fn open_channel(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(ni) = self.require_net() else { return };
+        let net = &self.networks[ni];
+        match net.find(name.as_bytes()) {
+            Some(bi) if net.buffers[bi].joined => {
+                let sel = self.selection_for(ni, bi);
+                self.select(sel, cx);
+            }
+            _ => self.execute(&format!("/join {name}"), cx),
+        }
     }
 
     fn scrollback_mouse_down(
@@ -464,6 +567,9 @@ impl Workspace {
         let Some((pos, plain)) = self.hit_test(ev.position) else {
             return;
         };
+        self.pressed_link = (ev.click_count == 1 && !ev.modifiers.shift)
+            .then(|| self.link_at(ev.position).map(|(_, l)| l))
+            .flatten();
         let granularity = match ev.click_count {
             0 | 1 => Granularity::Char,
             2 => Granularity::Word,
@@ -509,11 +615,231 @@ impl Workspace {
             return;
         }
         let buf = self.current_buffer_mut();
-        if buf.selection.as_ref().is_some_and(TextSelection::is_empty) {
+        let clicked = buf.selection.as_ref().is_none_or(TextSelection::is_empty);
+        if clicked {
             buf.selection = None;
+        }
+        // A click (no drag) on a link opens it.
+        if let Some(link) = self.pressed_link.take()
+            && clicked
+        {
+            self.open_link(&link, cx);
         }
         self.focus_input(window, cx);
         cx.notify();
+    }
+
+    /// Right-click in the scrollback: a menu for what is under the pointer
+    /// (selection, link, nick) followed by actions on the line.
+    fn scrollback_context_menu(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut sections: Vec<Vec<MenuItem>> = Vec::new();
+        let buf = self.current_buffer();
+        if buf.selection.as_ref().is_some_and(|s| !s.is_empty()) {
+            sections.push(vec![
+                MenuItem::action("Copy", CopySelection),
+                MenuItem::action("Clear selection", ClearSelection),
+            ]);
+        }
+        if let Some((_, link)) = self.link_at(ev.position) {
+            sections.push(match link.kind {
+                LinkKind::Url => vec![
+                    MenuItem::header(truncate_label(&link.target, 50)),
+                    MenuItem::action(
+                        "Open link",
+                        OpenUrl {
+                            url: link.target.clone(),
+                        },
+                    ),
+                    MenuItem::action(
+                        "Copy link",
+                        CopyText {
+                            text: link.target.clone(),
+                        },
+                    ),
+                ],
+                LinkKind::Channel => {
+                    let joined = self.current_net().is_some_and(|ni| {
+                        let net = &self.networks[ni];
+                        net.find(link.target.as_bytes())
+                            .is_some_and(|bi| net.buffers[bi].joined)
+                    });
+                    vec![
+                        MenuItem::header(link.target.clone()),
+                        MenuItem::action(
+                            if joined {
+                                "Switch to channel"
+                            } else {
+                                "Join channel"
+                            },
+                            OpenChannel {
+                                name: link.target.clone(),
+                            },
+                        )
+                        .disabled(
+                            !self
+                                .current_net()
+                                .is_some_and(|ni| self.networks[ni].is_online()),
+                        ),
+                        MenuItem::action(
+                            "Copy channel name",
+                            CopyText {
+                                text: link.target.clone(),
+                            },
+                        ),
+                    ]
+                }
+            });
+        }
+        let info = self.hit_info(ev.position);
+        if let Some(nick) = info
+            .as_ref()
+            .and_then(|(p, plain, in_columns)| self.nick_at(p.line, plain, p.offset, *in_columns))
+        {
+            let mask = self.mask_of(&nick);
+            let mut items = vec![MenuItem::header(nick.clone())];
+            items.extend(self.nick_menu(&nick, mask.as_deref(), cx));
+            sections.push(items);
+        }
+        if let Some((p, _, _)) = &info
+            && let Some(line) = self.current_buffer().line(p.line)
+        {
+            let text = selection::copy_text(
+                &[CopyLine {
+                    time: &line.time,
+                    prefix: &line.prefix,
+                    is_message: line.kind == LineKind::Message,
+                    text: &formatting::strip(&line.text),
+                    span: selection::LineSpan {
+                        text: 0..formatting::strip(&line.text).len(),
+                        whole: true,
+                    },
+                }],
+                "\n",
+            );
+            sections.push(vec![MenuItem::action("Copy line", CopyText { text })]);
+        }
+        sections.push(vec![MenuItem::action("Clear buffer", ClearBuffer)]);
+
+        let mut items = Vec::new();
+        for (i, section) in sections.into_iter().enumerate() {
+            if i > 0 {
+                items.push(MenuItem::separator());
+            }
+            items.extend(section);
+        }
+        self.open_menu(items, ev.position, window, cx);
+    }
+
+    /// The nick a scrollback position refers to: the sender when pointing at
+    /// the nick column, or a word in the text naming a member of the channel
+    /// (or the other side of a query).
+    fn nick_at(&self, line: u64, plain: &str, offset: usize, in_columns: bool) -> Option<String> {
+        // The sender is stored on the line, so this works in any buffer.
+        if in_columns {
+            let line = self.current_buffer().line(line)?;
+            return line.nick.as_ref().map(|n| n.to_string());
+        }
+        // Names in the text are checked against the channel's members.
+        let (ni, bi) = self.current()?;
+        let net = &self.networks[ni];
+        let buf = &net.buffers[bi];
+        let range = selection::word_at(plain, offset);
+        let word = plain[range].trim_start_matches(['@', '+', '%', '~', '&']);
+        if word.is_empty() {
+            return None;
+        }
+        let known = match buf.kind {
+            BufferKind::Channel => net
+                .conn
+                .state()
+                .members(&buf.target)
+                .iter()
+                .any(|(u, _)| net.same_name(&u.nick, word.as_bytes())),
+            BufferKind::Query => net.same_name(&buf.target, word.as_bytes()),
+            _ => false,
+        };
+        known.then(|| word.to_string())
+    }
+
+    /// `nick!user@host` if the client knows it.
+    fn mask_of(&self, nick: &str) -> Option<String> {
+        let net = &self.networks[self.current_net()?];
+        let u = net.conn.state().user(nick.as_bytes())?;
+        Some(format!(
+            "{nick}!{}@{}",
+            net.decode(u.user.as_ref()?),
+            net.decode(u.host.as_ref()?)
+        ))
+    }
+
+    /// Right-click on the input line.
+    fn input_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = self.input.read(cx);
+        let has_selection = input.has_selection();
+        let empty = input.text().is_empty();
+        let items = vec![
+            MenuItem::action("Cut", input::Cut).disabled(!has_selection),
+            MenuItem::action("Copy", input::Copy).disabled(!has_selection),
+            MenuItem::action("Paste", input::Paste),
+            MenuItem::separator(),
+            MenuItem::action("Select all", input::SelectAll).disabled(empty),
+        ];
+        self.open_menu(items, position, window, cx);
+    }
+
+    /// Right-click on the title row.
+    fn header_context_menu(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut items = Vec::new();
+        if let Some((ni, bi)) = self.current() {
+            let net = &self.networks[ni];
+            let b = &net.buffers[bi];
+            if b.kind == BufferKind::Channel {
+                let topic = net
+                    .conn
+                    .state()
+                    .channel(&b.target)
+                    .and_then(|c| c.topic.as_deref())
+                    .map(|t| net.decode(t))
+                    .unwrap_or_default();
+                items.push(
+                    MenuItem::action(
+                        "Copy topic",
+                        CopyText {
+                            text: formatting::strip(&topic),
+                        },
+                    )
+                    .disabled(topic.is_empty()),
+                );
+                items.push(
+                    MenuItem::action(
+                        "Edit topic…",
+                        SetInput {
+                            text: format!("/topic {topic}"),
+                        },
+                    )
+                    .disabled(!b.joined),
+                );
+                items.push(MenuItem::separator());
+            }
+        }
+        items.push(MenuItem::action("Clear buffer", ClearBuffer));
+        items.push(MenuItem::action("Close", CloseBuffer).disabled(self.current().is_none()));
+        self.open_menu(items, ev.position, window, cx);
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -600,7 +926,7 @@ impl Workspace {
             && self.current() == buffer
             && match buffer {
                 Some((ni, bi)) => self.networks[ni].buffers[bi].at_bottom(),
-                None => self.status.at_bottom(),
+                None => self.current_buffer().at_bottom(),
             }
     }
 
@@ -615,7 +941,8 @@ impl Workspace {
             Some((ni, bi)) => self.push(ni, bi, line, Activity::Events),
             None => {
                 let seen = self.is_seen(None);
-                self.status.push(line, Activity::None, true, seen)
+                self.current_buffer_mut()
+                    .push(line, Activity::None, true, seen)
             }
         }
     }
@@ -1352,11 +1679,15 @@ impl Workspace {
         let color = theme::nick_color(&nick_bytes);
         let (line, level) = match &m.kind {
             MessageKind::Privmsg => (
-                Line::new(LineKind::Message, nick, text).colored(color),
+                Line::new(LineKind::Message, nick.clone(), text)
+                    .colored(color)
+                    .with_nick(nick.clone()),
                 Activity::Messages,
             ),
             MessageKind::Action => (
-                Line::new(LineKind::Action, "*", format!("{nick} {text}")).colored(color),
+                Line::new(LineKind::Action, "*", format!("{nick} {text}"))
+                    .colored(color)
+                    .with_nick(nick.clone()),
                 Activity::Messages,
             ),
             MessageKind::Notice => {
@@ -1365,10 +1696,13 @@ impl Workspace {
                 } else {
                     format!("-{nick}-")
                 };
-                (
-                    Line::new(LineKind::Notice, prefix, text).colored(color),
-                    Activity::Messages,
-                )
+                let line = Line::new(LineKind::Notice, prefix, text).colored(color);
+                let line = if nick.is_empty() || from_server {
+                    line
+                } else {
+                    line.with_nick(nick.clone())
+                };
+                (line, Activity::Messages)
             }
             MessageKind::Ctcp { command } => {
                 let cmd = String::from_utf8_lossy(command);
@@ -1756,6 +2090,7 @@ impl Workspace {
             "close" => self.close_current(cx),
             "clear" => self.current_buffer_mut().clear(),
             "help" => self.show_help(),
+            "testbuffer" => self.show_test_buffer(),
             _ => {
                 let Some(ni) = self.require_net() else { return };
                 self.send(ni, ClientCommand::Raw(rest.as_bytes().to_vec()), cx);
@@ -1816,6 +2151,22 @@ impl Workspace {
         }
     }
 
+    /// Open the local test buffer, refilled with fresh sample lines.
+    fn show_test_buffer(&mut self) {
+        let own = match self.current_net() {
+            Some(ni) => self.networks[ni].decode(&self.networks[ni].conn.state().nick),
+            None => self.default_nick.clone(),
+        };
+        let (lines, marker) = crate::testbuffer::lines(&own);
+        let mut buf = Buffer::new(BufferKind::Status, Vec::new(), "test buffer");
+        for line in lines {
+            buf.push(line, Activity::None, true, true);
+        }
+        buf.marker = Some(buf.line_id(marker));
+        self.test = Some(buf);
+        self.set_selection(Selection::Test);
+    }
+
     fn show_help(&mut self) {
         self.push_current(Line::event(format!("Commands: /{}", COMMANDS.join(" /"))));
         self.push_current(Line::event(
@@ -1854,6 +2205,7 @@ impl Workspace {
             .unwrap_or(0);
         let activity = |sel: &Selection| match sel {
             Selection::Status => self.status.activity,
+            Selection::Test => self.test.as_ref().map(|b| b.activity).unwrap_or_default(),
             Selection::Buffer { net, target } => self
                 .net_index(*net)
                 .and_then(|ni| {
@@ -1952,7 +2304,12 @@ impl Workspace {
 
     fn close_current(&mut self, cx: &mut Context<Self>) {
         match self.current() {
-            None => {}
+            None => {
+                if self.selected == Selection::Test {
+                    self.test = None;
+                    self.set_selection(Selection::Status);
+                }
+            }
             Some((ni, 0)) => {
                 self.quit_now(ni, None);
                 self.networks.remove(ni);
@@ -2026,6 +2383,13 @@ impl Workspace {
             .on_action(run(cx, |this, _: &JumpToMarker, _, _| {
                 this.jump_to_marker()
             }))
+            .on_action(run(cx, |this, _: &CopySelection, _, cx| {
+                this.copy_selection(cx)
+            }))
+            .on_action(run(cx, |_, a: &OpenUrl, _, cx| cx.open_url(&a.url)))
+            .on_action(run(cx, |this, a: &OpenChannel, _, cx| {
+                this.open_channel(&a.name, cx)
+            }))
             .on_action(run(cx, |this, _: &ClearSelection, _, cx| {
                 this.clear_selection(cx)
             }))
@@ -2069,6 +2433,9 @@ impl Workspace {
                 window.toggle_fullscreen()
             }))
             .on_action(run(cx, |this, _: &ShowHelp, _, _| this.show_help()))
+            .on_action(run(cx, |this, _: &ShowTestBuffer, _, _| {
+                this.show_test_buffer()
+            }))
             .on_action(run(cx, |this, _: &About, _, _| {
                 this.push_current(Line::event(format!(
                     "sanirc {} — an IRC client built with GPUI.",
@@ -2380,6 +2747,7 @@ impl Workspace {
             ],
             _ => vec![
                 MenuItem::action("Commands", ShowHelp),
+                MenuItem::action("Test buffer", ShowTestBuffer),
                 MenuItem::separator(),
                 MenuItem::action("About sanirc", About),
             ],
@@ -2424,6 +2792,14 @@ impl Workspace {
     /// Context menu for the selected buffer.
     fn buffer_menu(&self) -> Vec<MenuItem> {
         let clear = || MenuItem::action("Clear", ClearBuffer);
+        if self.selected == Selection::Test {
+            return vec![
+                MenuItem::action("Refill", ShowTestBuffer),
+                clear(),
+                MenuItem::separator(),
+                MenuItem::action("Close", CloseBuffer),
+            ];
+        }
         let Some((ni, bi)) = self.current() else {
             return vec![
                 MenuItem::action("Networks", ListNetworks),
@@ -2531,7 +2907,9 @@ impl Workspace {
                 .collect(),
         ));
 
-        if let Some((ni, bi)) = self.current() {
+        if let Some((ni, bi)) = self.current()
+            && self.networks[ni].buffers[bi].kind == BufferKind::Channel
+        {
             let net = &self.networks[ni];
             let chan = net.decode(&net.buffers[bi].target);
             let st = net.conn.state();
@@ -2585,6 +2963,18 @@ impl Workspace {
             cx,
         ));
         let mut ix = 1;
+        if let Some(test) = &self.test {
+            items.push(self.sidebar_item(
+                ix,
+                Selection::Test,
+                test.title.clone(),
+                1,
+                test.activity,
+                true,
+                cx,
+            ));
+            ix += 1;
+        }
         for (ni, net) in self.networks.iter().enumerate() {
             for (bi, b) in net.buffers.iter().enumerate() {
                 let (label, indent, active) = if bi == 0 {
@@ -2669,7 +3059,7 @@ impl Workspace {
     /// Title, topic and lag of the selected buffer.
     fn buffer_info(&self) -> gpui::Div {
         let (title, topic, lag) = match self.current() {
-            None => (SharedString::from("sanirc"), String::new(), None),
+            None => (self.current_buffer().title.clone(), String::new(), None),
             Some((ni, bi)) => {
                 let net = &self.networks[ni];
                 let b = &net.buffers[bi];
@@ -2719,7 +3109,7 @@ impl Workspace {
             }))
     }
 
-    fn render_header(&self) -> impl IntoElement {
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .flex_none()
@@ -2730,6 +3120,7 @@ impl Workspace {
             .border_b_1()
             .border_color(theme::border())
             .child(self.buffer_info())
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::header_context_menu))
     }
 
     fn render_line(
@@ -2758,7 +3149,16 @@ impl Workspace {
             LineKind::Event => theme::dim(),
             _ => theme::text(),
         });
-        let text = styled_text(plain, &spans, text_color, span.map(|s| s.text), window);
+        let links = self.links_in(line.kind, &plain);
+        let hover_link = self.hover_link == Some(id);
+        let text = styled_text(
+            plain,
+            &spans,
+            text_color,
+            span.map(|s| s.text),
+            &links,
+            window,
+        );
         let layout = text.layout().clone();
         let hits = self.hits.clone();
         let selected_bg = |d: gpui::Div| d.when(whole, |d| d.bg(theme::text_selection()));
@@ -2770,7 +3170,11 @@ impl Workspace {
             .gap_2()
             .px_3()
             .py(px(1.))
-            .cursor(CursorStyle::IBeam)
+            .cursor(if hover_link {
+                CursorStyle::PointingHand
+            } else {
+                CursorStyle::IBeam
+            })
             .when(line.highlight, |d| d.bg(theme::highlight_bg()))
             .child(selected_bg(
                 div()
@@ -3001,7 +3405,7 @@ impl Render for Workspace {
                                             .flex_col()
                                             .flex_1()
                                             .min_w_0()
-                                            .child(self.render_header())
+                                            .child(self.render_header(cx))
                                             .child(
                                                 div()
                                                     .relative()
@@ -3010,6 +3414,13 @@ impl Render for Workspace {
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(Self::scrollback_mouse_down),
+                                                    )
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        cx.listener(Self::scrollback_context_menu),
+                                                    )
+                                                    .on_mouse_move(
+                                                        cx.listener(Self::scrollback_hover),
                                                     )
                                                     .child(self.scrollback_overlay(cx))
                                                     .child(
@@ -3077,6 +3488,7 @@ fn styled_text(
     spans: &[formatting::Span],
     base: Hsla,
     selected: Option<Range<usize>>,
+    links: &[Link],
     window: &Window,
 ) -> StyledText {
     if plain.is_empty() {
@@ -3121,19 +3533,32 @@ fn styled_text(
                     color: None,
                 }),
             };
-            // Split the run where the selection starts and ends.
+            // Split the run where the selection and links start and end.
             let r = &span.range;
-            let cuts = [
-                r.start,
-                sel.start.clamp(r.start, r.end),
-                sel.end.clamp(r.start, r.end),
-                r.end,
-            ];
+            let mut cuts = vec![r.start, r.end];
+            for b in [sel.start, sel.end]
+                .into_iter()
+                .chain(links.iter().flat_map(|l| [l.range.start, l.range.end]))
+            {
+                cuts.push(b.clamp(r.start, r.end));
+            }
+            cuts.sort_unstable();
+            cuts.dedup();
             cuts.windows(2)
-                .filter(|w| w[1] > w[0])
                 .map(|w| {
                     let mut part = run.clone();
                     part.len = w[1] - w[0];
+                    if links
+                        .iter()
+                        .any(|l| w[0] >= l.range.start && w[1] <= l.range.end)
+                    {
+                        part.color = theme::link();
+                        part.underline = Some(UnderlineStyle {
+                            thickness: px(1.),
+                            color: None,
+                            wavy: false,
+                        });
+                    }
                     if w[0] >= sel.start && w[1] <= sel.end {
                         part.background_color = Some(theme::text_selection());
                     }
@@ -3143,6 +3568,16 @@ fn styled_text(
         })
         .collect();
     StyledText::new(plain).with_runs(runs)
+}
+
+/// `s` shortened to `max` characters with an ellipsis, for menu headers.
+fn truncate_label(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max - 1).collect();
+    out.push('…');
+    out
 }
 
 /// Whole-word, case-insensitive mention of `nick` in `text`.
