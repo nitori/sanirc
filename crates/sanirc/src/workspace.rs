@@ -1,12 +1,16 @@
 //! The main window: buffer list, scrollback, user list and input line.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight,
-    Hsla, KeyBinding, SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle,
-    Window, actions, div, list, prelude::*, px, uniform_list,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase,
+    Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle,
+    StyledText, TextLayout, TextRun, UnderlineStyle, Window, actions, canvas, div, list, point,
+    prelude::*, px, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::proto::{Command, Message};
@@ -17,6 +21,7 @@ use sanirc_net::{TlsMode, TransportEvent};
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, TextInput};
 use crate::network::{Network, NetworkSpec, RAW_TARGET};
+use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::theme;
 
 actions!(
@@ -28,6 +33,7 @@ actions!(
         Complete,
         NextBuffer,
         PrevBuffer,
+        ClearSelection,
         Quit
     ]
 );
@@ -81,6 +87,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-pageup", PrevBuffer, ws),
         KeyBinding::new("alt-down", NextBuffer, ws),
         KeyBinding::new("alt-up", PrevBuffer, ws),
+        KeyBinding::new("secondary-c", input::Copy, ws),
+        KeyBinding::new("escape", ClearSelection, ws),
         KeyBinding::new("secondary-q", Quit, None),
     ]);
 }
@@ -117,6 +125,17 @@ pub struct Workspace {
     completion: Option<Completion>,
     /// User list of the current channel, rebuilt on render.
     userlist: Vec<(SharedString, Hsla)>,
+    /// Scrollback lines painted in the last frame, for mouse hit testing.
+    hits: Rc<RefCell<Vec<Hit>>>,
+    /// A mouse selection drag is in progress in the scrollback.
+    dragging: bool,
+}
+
+/// Where a scrollback line was painted.
+struct Hit {
+    line: u64,
+    row: Bounds<Pixels>,
+    text: TextLayout,
 }
 
 impl Focusable for Workspace {
@@ -146,6 +165,8 @@ impl Workspace {
             history_draft: String::new(),
             completion: None,
             userlist: Vec::new(),
+            hits: Rc::default(),
+            dragging: false,
         };
         match &ws.paths {
             Some(paths) => match sanirc_config::create_networks_file(paths, &ws.default_nick) {
@@ -337,6 +358,8 @@ impl Workspace {
     fn set_selection(&mut self, sel: Selection) {
         self.selected = sel;
         self.completion = None;
+        self.dragging = false;
+        self.hits.borrow_mut().clear();
         self.current_buffer_mut().activity = Activity::None;
     }
 
@@ -371,6 +394,171 @@ impl Workspace {
             .unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(entries.len() as isize) as usize;
         self.select(entries[next].clone(), cx);
+    }
+
+    // ------------------------------------------------------- text selection
+
+    /// Scrollback position under `pos` (window coordinates), clamped to the
+    /// nearest painted line, plus that line's displayed text.
+    fn hit_test(&self, pos: Point<Pixels>) -> Option<(TextPos, String)> {
+        let hits = self.hits.borrow();
+        let dist = |b: &Bounds<Pixels>| {
+            if pos.y < b.top() {
+                f32::from(b.top() - pos.y)
+            } else if pos.y > b.bottom() {
+                f32::from(pos.y - b.bottom())
+            } else {
+                0.
+            }
+        };
+        let hit = hits
+            .iter()
+            .min_by(|a, b| dist(&a.row).total_cmp(&dist(&b.row)))?;
+        let plain = formatting::strip(&self.current_buffer().line(hit.line)?.text);
+        let offset = if pos.y < hit.row.top() {
+            0
+        } else if pos.y > hit.row.bottom() {
+            plain.len()
+        } else {
+            text_offset(&hit.text, &plain, pos)
+        };
+        Some((TextPos::new(hit.line, offset), plain))
+    }
+
+    fn scrollback_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((pos, plain)) = self.hit_test(ev.position) else {
+            return;
+        };
+        let granularity = match ev.click_count {
+            0 | 1 => Granularity::Char,
+            2 => Granularity::Word,
+            _ => Granularity::Line,
+        };
+        let (from, to) = selection_unit(granularity, pos, &plain);
+        let buf = self.current_buffer_mut();
+        match &mut buf.selection {
+            Some(sel) if ev.modifiers.shift => sel.extend_from_far_end(from, to),
+            sel => *sel = Some(TextSelection::new(granularity, from, to)),
+        }
+        self.dragging = true;
+        // Only one selection at a time, so Ctrl+C copies this one.
+        self.input.update(cx, |i, cx| i.collapse_selection(cx));
+        cx.notify();
+    }
+
+    fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        // Scroll when dragging past the top or bottom edge.
+        let list = self.current_buffer().list.clone();
+        let view = list.viewport_bounds();
+        let limit = px(60.);
+        if position.y < view.top() {
+            list.scroll_by((position.y - view.top()).max(-limit));
+        } else if position.y > view.bottom() {
+            list.scroll_by((position.y - view.bottom()).min(limit));
+        }
+        let Some((pos, plain)) = self.hit_test(position) else {
+            return;
+        };
+        if let Some(sel) = &mut self.current_buffer_mut().selection {
+            let (from, to) = selection_unit(sel.granularity, pos, &plain);
+            sel.extend(from, to);
+            cx.notify();
+        }
+    }
+
+    fn end_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.dragging) {
+            return;
+        }
+        let buf = self.current_buffer_mut();
+        if buf.selection.as_ref().is_some_and(TextSelection::is_empty) {
+            buf.selection = None;
+        }
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.current_buffer_mut().selection.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        let buf = self.current_buffer();
+        let Some(sel) = &buf.selection else {
+            return;
+        };
+        let Some((first, last)) = sel.lines() else {
+            return;
+        };
+        let plains: Vec<(u64, &Line, String)> = (first..=last)
+            .filter_map(|id| buf.line(id).map(|l| (id, l, formatting::strip(&l.text))))
+            .collect();
+        let lines: Vec<CopyLine<'_>> = plains
+            .iter()
+            .filter_map(|(id, l, plain)| {
+                Some(CopyLine {
+                    time: &l.time,
+                    prefix: &l.prefix,
+                    is_message: l.kind == LineKind::Message,
+                    text: plain,
+                    span: sel.span(*id, plain.len())?,
+                })
+            })
+            .collect();
+        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+        let text = selection::copy_text(&lines, newline);
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Invisible element ahead of the scrollback list: forgets last frame's line
+    /// positions before the list records new ones, and follows the mouse
+    /// window-wide while a selection drag is in progress.
+    fn scrollback_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let hits = self.hits.clone();
+        let dragging = self.dragging;
+        let ws = cx.entity().downgrade();
+        canvas(
+            move |_, _, _| hits.borrow_mut().clear(),
+            move |_, _, window, _| {
+                if !dragging {
+                    return;
+                }
+                let w = ws.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    w.update(cx, |this, cx| {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            this.drag_to(ev.position, cx);
+                        } else {
+                            // The button was released outside the window.
+                            this.end_drag(window, cx);
+                        }
+                    })
+                    .ok();
+                });
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                        ws.update(cx, |this, cx| this.end_drag(window, cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     // --------------------------------------------------------------- output
@@ -1676,9 +1864,14 @@ impl Workspace {
         window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(line) = self.current_buffer().lines.get(ix) else {
+        let buf = self.current_buffer();
+        let Some(line) = buf.lines.get(ix) else {
             return div().into_any_element();
         };
+        let id = buf.line_id(ix);
+        let (plain, spans) = formatting::parse(&line.text);
+        let span = buf.selection.as_ref().and_then(|s| s.span(id, plain.len()));
+        let whole = span.as_ref().is_some_and(|s| s.whole);
         let text_color = match line.kind {
             LineKind::Event => theme::dim(),
             LineKind::Raw => theme::text(),
@@ -1690,20 +1883,26 @@ impl Workspace {
             LineKind::Event => theme::dim(),
             _ => theme::text(),
         });
+        let text = styled_text(plain, &spans, text_color, span.map(|s| s.text), window);
+        let layout = text.layout().clone();
+        let hits = self.hits.clone();
+        let selected_bg = |d: gpui::Div| d.when(whole, |d| d.bg(theme::text_selection()));
         div()
+            .relative()
             .flex()
             .flex_row()
             .w_full()
             .gap_2()
             .px_3()
             .py(px(1.))
+            .cursor(CursorStyle::IBeam)
             .when(line.highlight, |d| d.bg(theme::highlight_bg()))
-            .child(
+            .child(selected_bg(
                 div()
                     .flex_none()
                     .text_color(theme::dim())
                     .child(line.time.clone()),
-            )
+            ))
             .child(
                 div()
                     .flex_none()
@@ -1713,14 +1912,25 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(prefix_color)
-                    .child(line.prefix.clone()),
+                    .child(selected_bg(div()).child(line.prefix.clone())),
             )
+            .child(div().flex_1().min_w_0().text_color(text_color).child(text))
+            // Records where this line was painted, for hit testing.
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(text_color)
-                    .child(styled_text(&line.text, text_color, window)),
+                canvas(
+                    move |row, _, _| {
+                        hits.borrow_mut().push(Hit {
+                            line: id,
+                            row,
+                            text: layout,
+                        })
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .into_any_element()
     }
@@ -1837,6 +2047,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextBuffer, _, cx| this.cycle(1, cx)))
             .on_action(cx.listener(|this, _: &PrevBuffer, _, cx| this.cycle(-1, cx)))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy_selection(cx)))
+            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -1859,15 +2071,24 @@ impl Render for Workspace {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div().flex_1().min_h_0().child(
-                                    list(
-                                        list_state,
-                                        cx.processor(|this, ix: usize, window, cx| {
-                                            this.render_line(ix, window, cx)
-                                        }),
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(Self::scrollback_mouse_down),
                                     )
-                                    .size_full(),
-                                ),
+                                    .child(self.scrollback_overlay(cx))
+                                    .child(
+                                        list(
+                                            list_state,
+                                            cx.processor(|this, ix: usize, window, cx| {
+                                                this.render_line(ix, window, cx)
+                                            }),
+                                        )
+                                        .size_full(),
+                                    ),
                             )
                             .child(self.render_input_bar()),
                     )
@@ -1876,8 +2097,50 @@ impl Render for Workspace {
     }
 }
 
-fn styled_text(text: &str, base: Hsla, window: &Window) -> StyledText {
-    let (plain, spans) = formatting::parse(text);
+/// Byte offset in a painted line's text closest to `pos`.
+fn text_offset(layout: &TextLayout, plain: &str, pos: Point<Pixels>) -> usize {
+    let b = layout.bounds();
+    let x = pos.x.max(b.left());
+    let y = pos.y.min(b.bottom() - px(1.)).max(b.top());
+    let offset = if plain.contains('\n') {
+        layout.index_for_position(point(x, y))
+    } else {
+        match layout.line_layout_for_index(0) {
+            Some(line) => line
+                .closest_index_for_position(point(x - b.left(), y - b.top()), layout.line_height()),
+            None => Ok(0),
+        }
+    };
+    let mut offset = offset.unwrap_or_else(|e| e).min(plain.len());
+    while !plain.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// The selection unit at `pos` for the given granularity.
+fn selection_unit(g: Granularity, pos: TextPos, plain: &str) -> (TextPos, TextPos) {
+    match g {
+        Granularity::Char => (pos, pos),
+        Granularity::Word => {
+            let r = selection::word_at(plain, pos.offset);
+            (
+                TextPos::new(pos.line, r.start),
+                TextPos::new(pos.line, r.end),
+            )
+        }
+        Granularity::Line => (TextPos::new(pos.line, 0), TextPos::new(pos.line + 1, 0)),
+    }
+}
+
+/// Displayed text with formatting runs; `selected` gets the selection background.
+fn styled_text(
+    plain: String,
+    spans: &[formatting::Span],
+    base: Hsla,
+    selected: Option<Range<usize>>,
+    window: &Window,
+) -> StyledText {
     if plain.is_empty() {
         return StyledText::new(SharedString::default());
     }
@@ -1886,9 +2149,10 @@ fn styled_text(text: &str, base: Hsla, window: &Window) -> StyledText {
         Color::Palette(n) => theme::irc_color(n),
         Color::Rgb(v) => Some(theme::rgb_color(v)),
     };
+    let sel = selected.unwrap_or(0..0);
     let runs = spans
         .iter()
-        .map(|span| {
+        .flat_map(|span| {
             let s = span.style;
             let mut f = font.clone();
             if s.bold {
@@ -1904,7 +2168,7 @@ fn styled_text(text: &str, base: Hsla, window: &Window) -> StyledText {
                 fg = fg.or(Some(theme::background()));
                 bg = bg.or(Some(base));
             }
-            TextRun {
+            let run = TextRun {
                 len: span.range.len(),
                 font: f,
                 color: fg.unwrap_or(base),
@@ -1918,7 +2182,26 @@ fn styled_text(text: &str, base: Hsla, window: &Window) -> StyledText {
                     thickness: px(1.),
                     color: None,
                 }),
-            }
+            };
+            // Split the run where the selection starts and ends.
+            let r = &span.range;
+            let cuts = [
+                r.start,
+                sel.start.clamp(r.start, r.end),
+                sel.end.clamp(r.start, r.end),
+                r.end,
+            ];
+            cuts.windows(2)
+                .filter(|w| w[1] > w[0])
+                .map(|w| {
+                    let mut part = run.clone();
+                    part.len = w[1] - w[0];
+                    if w[0] >= sel.start && w[1] <= sel.end {
+                        part.background_color = Some(theme::text_selection());
+                    }
+                    part
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
     StyledText::new(plain).with_runs(runs)

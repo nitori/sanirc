@@ -85,6 +85,15 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Drop the selection, keeping the cursor where it is.
+    pub fn collapse_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.selected_range.is_empty() {
+            let c = self.cursor_offset();
+            self.selected_range = c..c;
+            cx.notify();
+        }
+    }
+
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.set_text_with_cursor(text, usize::MAX, cx);
     }
@@ -171,8 +180,11 @@ impl TextInput {
         }
     }
 
+    /// Nothing selected here: let the scrollback copy its selection instead.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if self.selected_range.is_empty() {
+            cx.propagate();
+        } else {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));

@@ -3,6 +3,7 @@
 mod buffer;
 mod input;
 mod network;
+mod selection;
 mod theme;
 mod workspace;
 

@@ -31,6 +31,11 @@ pub fn selection() -> Hsla {
     rgb(0x404249).into()
 }
 
+/// Background of selected scrollback text.
+pub fn text_selection() -> Hsla {
+    hsla(0.65, 0.6, 0.55, 0.45)
+}
+
 pub fn text() -> Hsla {
     rgb(0xdbdee1).into()
 }

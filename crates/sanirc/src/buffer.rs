@@ -6,6 +6,8 @@ use gpui::{Hsla, ListAlignment, ListState, SharedString, px};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ZonedDateTime};
 
+use crate::selection::{TextPos, TextSelection};
+
 const MAX_LINES: usize = 5000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,7 +105,10 @@ pub struct Buffer {
     pub target: Vec<u8>,
     pub title: SharedString,
     pub lines: VecDeque<Line>,
+    /// Id of `lines[0]`; ids stay stable when old lines are dropped.
+    pub first_id: u64,
     pub list: ListState,
+    pub selection: Option<TextSelection>,
     pub activity: Activity,
     /// Channels: currently joined.
     pub joined: bool,
@@ -116,7 +121,9 @@ impl Buffer {
             target,
             title: title.into(),
             lines: VecDeque::new(),
+            first_id: 0,
             list: ListState::new(0, ListAlignment::Bottom, px(512.)),
+            selection: None,
             activity: Activity::None,
             joined: false,
         }
@@ -130,6 +137,8 @@ impl Buffer {
         if self.lines.len() > MAX_LINES {
             self.lines.pop_front();
             self.list.splice(0..1, 0);
+            self.first_id += 1;
+            self.trim_selection();
         }
         if !visible {
             self.activity = self.activity.max(level);
@@ -137,7 +146,30 @@ impl Buffer {
     }
 
     pub fn clear(&mut self) {
+        self.first_id += self.lines.len() as u64;
         self.lines.clear();
         self.list.reset(0);
+        self.selection = None;
+    }
+
+    pub fn line_id(&self, ix: usize) -> u64 {
+        self.first_id + ix as u64
+    }
+
+    pub fn line(&self, id: u64) -> Option<&Line> {
+        let ix = usize::try_from(id.checked_sub(self.first_id)?).ok()?;
+        self.lines.get(ix)
+    }
+
+    /// Keep the selection inside the lines that still exist.
+    fn trim_selection(&mut self) {
+        let first = TextPos::new(self.first_id, 0);
+        if let Some(sel) = &mut self.selection {
+            if sel.end <= first {
+                self.selection = None;
+            } else if sel.start < first {
+                sel.start = first;
+            }
+        }
     }
 }
