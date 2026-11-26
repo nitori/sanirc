@@ -6,6 +6,8 @@ mod network;
 mod theme;
 mod workspace;
 
+use std::path::PathBuf;
+
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
@@ -13,7 +15,20 @@ use gpui::{
 use workspace::Workspace;
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    // `--config-dir <path>` overrides the configuration directory; anything else
+    // is `/server` arguments.
+    let mut config_dir = None;
+    let mut server_args = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--config-dir" => config_dir = args.next().map(PathBuf::from),
+            _ => server_args.push(arg),
+        }
+    }
+    let paths = sanirc_config::Paths::resolve(config_dir);
+
+    Application::new().run(move |cx: &mut App| {
         workspace::bind_keys(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
@@ -33,19 +48,21 @@ fn main() {
         };
         let window = cx
             .open_window(options, |window, cx| {
-                let ws = cx.new(Workspace::new);
+                let ws = cx.new(|cx| Workspace::new(paths.clone(), cx));
                 ws.update(cx, |ws, cx| ws.focus_input(window, cx));
                 ws
             })
             .expect("failed to open window");
 
-        // `sanirc <host> [port] [-plain|-insecure]` connects right away.
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if !args.is_empty() {
-            let _ = window.update(cx, |ws, _window, cx| {
-                ws.execute(&format!("/server {}", args.join(" ")), cx)
-            });
-        }
+        // `sanirc <host|network> [port] [-plain|-insecure]` connects right away;
+        // otherwise the networks marked `autoconnect` do.
+        let _ = window.update(cx, |ws, _window, cx| {
+            if server_args.is_empty() {
+                ws.autoconnect(cx);
+            } else {
+                ws.execute(&format!("/server {}", server_args.join(" ")), cx);
+            }
+        });
         cx.activate(true);
     });
 }

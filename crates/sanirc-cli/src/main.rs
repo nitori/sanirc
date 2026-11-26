@@ -7,7 +7,10 @@ use clap::Parser;
 use jiff::ZonedDateTime;
 use jiff::tz::TimeZone;
 use sanirc_client::proto::Message;
-use sanirc_client::{ClientCommand, ConnectionConfig, Decoder, Event, MessageEvent, MessageKind};
+use sanirc_client::{
+    ClientCommand, ConnectionConfig, Decoder, Event, MessageEvent, MessageKind, SaslConfig,
+    SaslMechanism,
+};
 use sanirc_net::{NetConfig, NetEvent, TlsMode};
 
 #[derive(Parser)]
@@ -26,6 +29,9 @@ struct Args {
     /// Server password (PASS).
     #[arg(long)]
     pass: Option<String>,
+    /// SASL PLAIN account; the password is read from $SANIRC_SASL_PASSWORD.
+    #[arg(long)]
+    sasl: Option<String>,
     /// Plain TCP instead of TLS.
     #[arg(long)]
     plain: bool,
@@ -56,7 +62,24 @@ fn main() {
         cfg.realname = r.clone();
     }
     cfg.password = args.pass.clone();
-    cfg.autojoin = args.join.iter().map(|c| (c.clone(), None)).collect();
+    if let Some(account) = &args.sasl {
+        let Ok(password) = std::env::var("SANIRC_SASL_PASSWORD") else {
+            eprintln!("--sasl needs the password in $SANIRC_SASL_PASSWORD");
+            std::process::exit(2);
+        };
+        cfg.sasl = Some(SaslConfig {
+            mechanism: SaslMechanism::Plain {
+                username: account.clone(),
+                password,
+            },
+            required: false,
+        });
+    }
+    cfg.autojoin = args
+        .join
+        .iter()
+        .map(|c| (c.clone().into_bytes(), None))
+        .collect();
 
     // The buffer plain text goes to: the last joined channel or /query target.
     let current: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
@@ -201,6 +224,8 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::RawIn(_) | Event::RawOut(_) => {}
             Event::Registered { nick } => println!("{ts} * registered as {}", d(nick)),
             Event::Caps { enabled } => println!("{ts} * capabilities: {}", enabled.join(" ")),
+            Event::SaslSucceeded => println!("{ts} * SASL authentication succeeded"),
+            Event::SaslFailed { reason } => println!("{ts} ! SASL failed: {reason}"),
             Event::Message(m) => print_message(m, dec),
             Event::Joined {
                 channel,

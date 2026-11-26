@@ -10,14 +10,13 @@ use gpui::{
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::proto::{Command, Message};
-use sanirc_client::{
-    ClientCommand, Connection, ConnectionConfig, Event, MessageEvent, MessageKind,
-};
-use sanirc_net::{NetConfig, TlsMode, TransportEvent};
+use sanirc_client::{ClientCommand, Connection, Event, MessageEvent, MessageKind};
+use sanirc_config::{Config, Paths, Server};
+use sanirc_net::{TlsMode, TransportEvent};
 
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, TextInput};
-use crate::network::Network;
+use crate::network::{Network, NetworkSpec, RAW_TARGET};
 use crate::theme;
 
 actions!(
@@ -34,8 +33,27 @@ actions!(
 );
 
 const COMMANDS: &[&str] = &[
-    "clear", "close", "help", "join", "me", "msg", "nick", "notice", "part", "query", "quit",
-    "quote", "raw", "server", "topic",
+    "clear",
+    "close",
+    "connect",
+    "disconnect",
+    "help",
+    "join",
+    "me",
+    "msg",
+    "networks",
+    "nick",
+    "notice",
+    "part",
+    "query",
+    "quit",
+    "quote",
+    "raw",
+    "rawlog",
+    "reconnect",
+    "reload",
+    "server",
+    "topic",
 ];
 const HISTORY_MAX: usize = 500;
 
@@ -86,6 +104,8 @@ struct Completion {
 pub struct Workspace {
     focus_handle: FocusHandle,
     input: Entity<TextInput>,
+    paths: Option<Paths>,
+    config: Config,
     status: Buffer,
     networks: Vec<Network>,
     selected: Selection,
@@ -106,21 +126,16 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(paths: Option<Paths>, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Type a message or /command", cx));
         let nick = default_nick();
         let mut status = Buffer::new(BufferKind::Status, Vec::new(), "sanirc");
         status.push(Line::event("Welcome to sanirc."), Activity::None, true);
-        status.push(
-            Line::event(format!(
-                "Connect with /server <host> [port] [-plain] [-insecure]. Your nick is {nick} (change it with /nick)."
-            )),
-            Activity::None,
-            true,
-        );
-        Self {
+        let mut ws = Self {
             focus_handle: cx.focus_handle(),
             input,
+            paths,
+            config: Config::default(),
             status,
             networks: Vec::new(),
             selected: Selection::Status,
@@ -131,6 +146,141 @@ impl Workspace {
             history_draft: String::new(),
             completion: None,
             userlist: Vec::new(),
+        };
+        match &ws.paths {
+            Some(paths) => match sanirc_config::create_networks_file(paths, &ws.default_nick) {
+                Ok(true) => ws.status_line(Line::event(format!(
+                    "Created {} with a starter network list.",
+                    paths.networks().display()
+                ))),
+                Ok(false) => {}
+                Err(e) => ws.status_line(Line::error(format!(
+                    "Cannot create {}: {e}",
+                    paths.networks().display()
+                ))),
+            },
+            None => ws.status_line(Line::error(
+                "No configuration directory found; set SANIRC_CONFIG_DIR. Using defaults.",
+            )),
+        }
+        ws.load_config();
+        ws.networks_hint();
+        ws
+    }
+
+    fn status_line(&mut self, line: Line) {
+        self.status.push(line, Activity::None, true);
+    }
+
+    /// (Re)read the configuration files. Open networks pick up changes on their
+    /// next connection.
+    fn load_config(&mut self) {
+        let Some(paths) = self.paths.clone() else {
+            return;
+        };
+        let (config, warnings, errors) = Config::load(&paths);
+        for e in errors {
+            for line in e.to_string().lines() {
+                self.status_line(Line::error(line.to_string()));
+            }
+            self.status_line(Line::error(
+                "The file was left untouched; using defaults until it is fixed (then /reload).",
+            ));
+        }
+        for w in warnings {
+            self.status_line(Line::new(LineKind::Event, "warn", w).colored(theme::warning()));
+        }
+        if let Some(nick) = &config.networks.identity.nick {
+            self.default_nick = nick.clone();
+        }
+        self.config = config;
+        for ni in 0..self.networks.len() {
+            let Some(name) = self.networks[ni].spec.name.clone() else {
+                continue;
+            };
+            match self.spec_for(&name) {
+                Some(Ok(spec)) => self.networks[ni].spec = spec,
+                Some(Err(e)) => self.push(ni, 0, Line::error(e), Activity::Highlight),
+                None => {}
+            }
+        }
+    }
+
+    fn networks_hint(&mut self) {
+        let names: Vec<&str> = self
+            .config
+            .networks
+            .networks
+            .iter()
+            .map(|n| n.name.as_str())
+            .collect();
+        let line = if names.is_empty() {
+            "No networks configured.".to_string()
+        } else {
+            format!(
+                "Networks: {}. Connect with /connect <name>.",
+                names.join(", ")
+            )
+        };
+        self.status_line(Line::event(line));
+        self.status_line(Line::event(format!(
+            "Or connect anywhere with /server <host> [port] [-plain] [-insecure] as {}.",
+            self.default_nick
+        )));
+        if let Some(paths) = &self.paths {
+            let text = format!(
+                "Networks live in {}; edit it and /reload.",
+                paths.networks().display()
+            );
+            self.status_line(Line::event(text));
+        }
+    }
+
+    /// Connect every network marked `autoconnect`.
+    pub fn autoconnect(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .config
+            .networks
+            .networks
+            .iter()
+            .filter(|n| n.autoconnect)
+            .map(|n| n.name.clone())
+            .collect();
+        for name in names {
+            self.connect_named(&name, cx);
+        }
+    }
+
+    /// Connection settings for a configured network; `None` if there is none by that name.
+    fn spec_for(&self, name: &str) -> Option<Result<NetworkSpec, String>> {
+        let entry = self.config.networks.find(name)?;
+        let client = entry.connection_config(
+            &self.config.networks.identity,
+            &self.config.secrets,
+            &self.default_nick,
+        );
+        Some(client.map(|client| NetworkSpec {
+            name: Some(entry.name.clone()),
+            servers: entry.servers.clone(),
+            accept_invalid_cert: entry.accept_invalid_cert,
+            client,
+            reconnect: entry.reconnect,
+        }))
+    }
+
+    fn adhoc_spec(&self, host: String, port: Option<u16>, tls: TlsMode) -> NetworkSpec {
+        let mut client = self.config.networks.adhoc_config(&self.default_nick);
+        client.nick = self.default_nick.clone();
+        NetworkSpec {
+            name: None,
+            servers: vec![Server {
+                host,
+                port,
+                tls: tls != TlsMode::Off,
+            }],
+            accept_invalid_cert: tls == TlsMode::Insecure,
+            client,
+            reconnect: true,
         }
     }
 
@@ -247,59 +397,119 @@ impl Workspace {
 
     // ----------------------------------------------------------- connection
 
-    fn connect(&mut self, host: String, port: Option<u16>, tls: TlsMode, cx: &mut Context<Self>) {
+    /// Connect a configured network by name. Returns `false` if there is none.
+    fn connect_named(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        match self.spec_for(name) {
+            None => false,
+            Some(Ok(spec)) => {
+                self.open_network(spec, cx);
+                true
+            }
+            Some(Err(e)) => {
+                self.push_current(Line::error(e));
+                true
+            }
+        }
+    }
+
+    /// Open a network and connect it. A configured network that is already open
+    /// is reused (and reconnected if it is offline).
+    fn open_network(&mut self, spec: NetworkSpec, cx: &mut Context<Self>) {
+        let existing = spec.name.as_ref().and_then(|name| {
+            self.networks.iter().position(|n| {
+                n.spec
+                    .name
+                    .as_ref()
+                    .is_some_and(|m| m.eq_ignore_ascii_case(name))
+            })
+        });
+        if let Some(ni) = existing {
+            let sel = self.selection_for(ni, 0);
+            self.set_selection(sel);
+            let net = &mut self.networks[ni];
+            net.spec = spec;
+            if net.is_online() || net.connecting {
+                self.push_current(Line::event(
+                    "Already connected. Use /reconnect to start over.",
+                ));
+            } else {
+                net.attempts = 0;
+                self.start_connection(ni, cx);
+            }
+            cx.notify();
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
-        let net_cfg = NetConfig::new(host.clone(), port, tls);
-        let conn = Connection::new(
-            ConnectionConfig::new(self.default_nick.clone()),
-            Instant::now(),
-        );
-        let mut network = Network::new(id, host.clone(), conn);
-        let note = match tls {
+        self.networks.push(Network::new(id, spec));
+        let ni = self.networks.len() - 1;
+        let sel = self.selection_for(ni, 0);
+        self.set_selection(sel);
+        self.start_connection(ni, cx);
+    }
+
+    /// Start a fresh connection attempt to the network's current server.
+    fn start_connection(&mut self, ni: usize, cx: &mut Context<Self>) {
+        let generation = self.next_id;
+        self.next_id += 1;
+        let net = &mut self.networks[ni];
+        net.reconnect = None;
+        let Some(server) = net.server().cloned() else {
+            self.push(
+                ni,
+                0,
+                Line::error("No servers configured."),
+                Activity::Highlight,
+            );
+            return;
+        };
+        let net_cfg = net.spec.net_config(&server);
+        net.host = server.host.clone();
+        net.generation = generation;
+        net.connecting = true;
+        net.registered = false;
+        net.out = None;
+        net.timer = None;
+        net.timer_deadline = None;
+        net.lag = None;
+        net.conn = Connection::new(net.client_config(), Instant::now());
+        let id = net.id;
+        let note = match net_cfg.tls {
             TlsMode::Off => "plain text, not encrypted",
             TlsMode::Verified => "TLS",
             TlsMode::Insecure => "TLS, certificate NOT verified",
         };
-        network.buffers[0].push(
-            Line::event(format!("Connecting to {host}:{} ({note})…", net_cfg.port)),
-            Activity::None,
-            true,
-        );
-        self.networks.push(network);
-        let ni = self.networks.len() - 1;
-        let sel = self.selection_for(ni, 0);
-        self.set_selection(sel);
+        let text = format!("Connecting to {}:{} ({note})…", net_cfg.host, net_cfg.port);
+        self.push(ni, 0, Line::event(text), Activity::None);
 
         let (out_tx, out_rx) = async_channel::unbounded::<Vec<u8>>();
         let (in_tx, in_rx) = async_channel::unbounded::<TransportEvent>();
         let bg = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let connect_cfg = net_cfg.clone();
             let result = bg
-                .spawn(async move { sanirc_net::connect(&connect_cfg).await })
+                .spawn(async move { sanirc_net::connect(&net_cfg).await })
                 .await;
             match result {
                 Ok(transport) => {
                     bg.spawn(sanirc_net::pump(transport, in_tx, out_rx))
                         .detach();
-                    if this
-                        .update(cx, |ws, cx| ws.on_connected(id, out_tx, cx))
-                        .is_err()
-                    {
+                    let update =
+                        this.update(cx, |ws, cx| ws.on_connected(id, generation, out_tx, cx));
+                    if update.is_err() {
                         return;
                     }
                     while let Ok(ev) = in_rx.recv().await {
-                        if this
-                            .update(cx, |ws, cx| ws.on_transport(id, ev, cx))
-                            .is_err()
-                        {
+                        let update =
+                            this.update(cx, |ws, cx| ws.on_transport(id, generation, ev, cx));
+                        if update.is_err() {
                             break;
                         }
                     }
                 }
                 Err(e) => {
-                    let _ = this.update(cx, |ws, cx| ws.on_connect_failed(id, e.to_string(), cx));
+                    let _ = this.update(cx, |ws, cx| {
+                        ws.on_connect_failed(id, generation, e.to_string(), cx)
+                    });
                 }
             }
         })
@@ -307,21 +517,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The network `id` if `generation` is still its current connection attempt.
+    fn live(&self, id: u64, generation: u64) -> Option<usize> {
+        self.net_index(id)
+            .filter(|&ni| self.networks[ni].generation == generation)
+    }
+
     fn on_connected(
         &mut self,
         id: u64,
+        generation: u64,
         out: async_channel::Sender<Vec<u8>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(ni) = self.net_index(id) else { return };
-        self.networks[ni].out = Some(out);
+        // A stale attempt drops `out` here, which closes its transport.
+        let Some(ni) = self.live(id, generation) else {
+            return;
+        };
+        let net = &mut self.networks[ni];
+        net.connecting = false;
+        net.out = Some(out);
+        net.conn.handle_connected(Instant::now());
         self.push(ni, 0, Line::event("Connected."), Activity::Events);
-        self.networks[ni].conn.handle_connected(Instant::now());
         self.drive(ni, cx);
     }
 
-    fn on_transport(&mut self, id: u64, ev: TransportEvent, cx: &mut Context<Self>) {
-        let Some(ni) = self.net_index(id) else { return };
+    fn on_transport(
+        &mut self,
+        id: u64,
+        generation: u64,
+        ev: TransportEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ni) = self.live(id, generation) else {
+            return;
+        };
         let conn = &mut self.networks[ni].conn;
         match ev {
             TransportEvent::Data(bytes) => conn.handle_bytes(&bytes, Instant::now()),
@@ -332,15 +562,63 @@ impl Workspace {
         self.drive(ni, cx);
     }
 
-    fn on_connect_failed(&mut self, id: u64, err: String, cx: &mut Context<Self>) {
-        let Some(ni) = self.net_index(id) else { return };
-        self.push(
-            ni,
-            0,
-            Line::error(format!("Connection failed: {err}")),
-            Activity::Highlight,
-        );
+    fn on_connect_failed(&mut self, id: u64, generation: u64, err: String, cx: &mut Context<Self>) {
+        let Some(ni) = self.live(id, generation) else {
+            return;
+        };
+        self.networks[ni].connecting = false;
+        let line = Line::error(format!("Connection failed: {err}"));
+        self.push(ni, 0, line, Activity::Highlight);
+        self.networks[ni].next_server();
+        self.schedule_reconnect(ni, cx);
         cx.notify();
+    }
+
+    /// Try again later, with exponential backoff, if the network wants that.
+    fn schedule_reconnect(&mut self, ni: usize, cx: &mut Context<Self>) {
+        let net = &mut self.networks[ni];
+        if !net.spec.reconnect {
+            return;
+        }
+        let delay = net.reconnect_delay();
+        net.attempts += 1;
+        let (id, generation) = (net.id, net.generation);
+        net.reconnect = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |ws, cx| {
+                if let Some(ni) = ws.live(id, generation) {
+                    // This task is running; let it finish instead of dropping it.
+                    if let Some(task) = ws.networks[ni].reconnect.take() {
+                        task.detach();
+                    }
+                    ws.start_connection(ni, cx);
+                }
+            });
+        }));
+        let text = format!(
+            "Reconnecting in {} s (attempt {}). /disconnect cancels.",
+            delay.as_secs(),
+            self.networks[ni].attempts
+        );
+        self.push(ni, 0, Line::event(text), Activity::Events);
+    }
+
+    /// Send QUIT right away (bypassing the event loop) and hand it to the transport.
+    fn quit_now(&mut self, ni: usize, reason: Option<String>) {
+        let net = &mut self.networks[ni];
+        if !net.is_online() {
+            return;
+        }
+        if net.registered {
+            net.rejoin = net.conn.rejoin_list();
+        }
+        net.conn.command(ClientCommand::Quit(reason));
+        let now = Instant::now();
+        while let Some(bytes) = net.conn.poll_transmit(now) {
+            if let Some(out) = &net.out {
+                let _ = out.try_send(bytes);
+            }
+        }
     }
 
     fn on_timer(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -372,7 +650,7 @@ impl Workspace {
             }
         }
         for ev in events {
-            self.apply_event(ni, ev);
+            self.apply_event(ni, ev, cx);
         }
         self.schedule_timer(ni, cx);
         cx.notify();
@@ -397,15 +675,30 @@ impl Workspace {
 
     // --------------------------------------------------------------- events
 
-    fn apply_event(&mut self, ni: usize, ev: Event) {
+    fn apply_event(&mut self, ni: usize, ev: Event, cx: &mut Context<Self>) {
         let net = &self.networks[ni];
         let d = |b: &[u8]| net.decode(b);
         match ev {
-            Event::RawIn(_) | Event::RawOut(_) | Event::Names { .. } => {}
+            Event::RawIn(bytes) => self.raw_line(ni, "<<", &bytes, theme::dim()),
+            Event::RawOut(bytes) => self.raw_line(ni, ">>", &bytes, theme::accent()),
+            Event::Names { .. } | Event::SaslSucceeded => {}
             Event::Away { .. } | Event::Account { .. } | Event::HostChanged { .. } => {}
             Event::Registered { nick } => {
                 let line = Line::event(format!("Registered as {}.", d(&nick)));
+                let net = &mut self.networks[ni];
+                net.registered = true;
+                net.attempts = 0;
                 self.push(ni, 0, line, Activity::Events);
+            }
+            Event::SaslFailed { reason } => {
+                let required = net.spec.client.sasl.as_ref().is_some_and(|s| s.required);
+                let next = if required {
+                    "Disconnecting (sasl_required)."
+                } else {
+                    "Continuing without authentication."
+                };
+                let line = Line::error(format!("SASL authentication failed: {reason}. {next}"));
+                self.push(ni, 0, line, Activity::Highlight);
             }
             Event::Caps { enabled } => {
                 let line = Line::event(format!("Capabilities: {}", enabled.join(" ")));
@@ -599,18 +892,54 @@ impl Workspace {
                 let bi = self.current_or_server(ni);
                 self.push(ni, bi, Line::error(e), Activity::Highlight);
             }
-            Event::Disconnected { reason, .. } => {
+            Event::Disconnected {
+                reason,
+                requested,
+                channels,
+            } => {
                 let text = format!("Disconnected: {reason}");
                 let net = &mut self.networks[ni];
+                let was_registered = net.registered;
+                if was_registered {
+                    net.rejoin = channels;
+                }
+                net.registered = false;
                 net.out = None;
+                net.lag = None;
                 for b in &mut net.buffers {
                     b.joined = false;
                 }
                 for bi in 0..self.networks[ni].buffers.len() {
                     self.push(ni, bi, Line::error(text.clone()), Activity::Events);
                 }
+                if !requested {
+                    // Failing before registration suggests trying another server.
+                    if !was_registered {
+                        self.networks[ni].next_server();
+                    }
+                    self.schedule_reconnect(ni, cx);
+                }
             }
         }
+    }
+
+    /// Append a protocol line to the raw log, if it is open. Control characters
+    /// are shown as symbols instead of being interpreted as formatting.
+    fn raw_line(&mut self, ni: usize, prefix: &'static str, bytes: &[u8], color: Hsla) {
+        let Some(bi) = self.networks[ni].find(RAW_TARGET) else {
+            return;
+        };
+        let text: String = self.networks[ni]
+            .decode(bytes)
+            .chars()
+            .map(|c| match c {
+                '\x00'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or(c),
+                '\x7f' => '\u{2421}',
+                c => c,
+            })
+            .collect();
+        let line = Line::new(LineKind::Raw, prefix, text).colored(color);
+        self.push(ni, bi, line, Activity::None);
     }
 
     fn on_message(&mut self, ni: usize, m: MessageEvent) {
@@ -879,6 +1208,9 @@ impl Workspace {
 
         match name.to_ascii_lowercase().as_str() {
             "server" | "connect" => {
+                if !arg1.is_empty() && tail.is_empty() && self.connect_named(arg1, cx) {
+                    return;
+                }
                 let mut tls = TlsMode::Verified;
                 let mut positional = Vec::new();
                 for tok in args.split_whitespace() {
@@ -891,7 +1223,7 @@ impl Workspace {
                 }
                 let Some(host) = positional.first() else {
                     return self.push_current(Line::error(
-                        "Usage: /server <host> [port] [-plain] [-insecure]",
+                        "Usage: /connect <network> or /server <host> [port] [-plain] [-insecure]",
                     ));
                 };
                 let port = match positional
@@ -902,14 +1234,67 @@ impl Workspace {
                     Some(Err(_)) => return self.push_current(Line::error("Invalid port")),
                     None => None,
                 };
-                self.connect(host.to_string(), port, tls, cx);
+                let spec = self.adhoc_spec(host.to_string(), port, tls);
+                self.open_network(spec, cx);
+            }
+            "disconnect" => {
+                let Some(ni) = self.require_net() else { return };
+                let net = &mut self.networks[ni];
+                let had_reconnect = net.reconnect.take().is_some();
+                net.attempts = 0;
+                if net.is_online() {
+                    self.send(ni, ClientCommand::Quit(opt(args)), cx);
+                } else if net.connecting {
+                    // Invalidate the attempt; its transport is dropped when it arrives.
+                    net.generation = 0;
+                    net.connecting = false;
+                    self.push_current(Line::event("Connection attempt cancelled."));
+                } else if had_reconnect {
+                    self.push_current(Line::event("Reconnect cancelled."));
+                } else {
+                    self.push_current(Line::error("Not connected."));
+                }
+            }
+            "reconnect" => {
+                let Some(ni) = self.require_net() else { return };
+                self.quit_now(ni, Some(opt(args).unwrap_or_else(|| "Reconnecting".into())));
+                let net = &mut self.networks[ni];
+                for b in &mut net.buffers {
+                    b.joined = false;
+                }
+                net.attempts = 0;
+                self.start_connection(ni, cx);
+            }
+            "networks" => self.list_networks(),
+            "reload" => {
+                self.load_config();
+                self.push_current(Line::event(
+                    "Configuration reloaded. Open networks use it from their next connection.",
+                ));
+                self.list_networks();
+            }
+            "rawlog" => {
+                let Some(ni) = self.require_net() else { return };
+                let bi = self.networks[ni].buffer_for(BufferKind::Raw, RAW_TARGET);
+                let sel = self.selection_for(ni, bi);
+                self.set_selection(sel);
+                if self.networks[ni].buffers[bi].lines.is_empty() {
+                    self.push(
+                        ni,
+                        bi,
+                        Line::event(
+                            "Protocol lines from now on: << received, >> sent (secrets hidden).",
+                        ),
+                        Activity::None,
+                    );
+                }
             }
             "nick" => {
                 if arg1.is_empty() {
                     return self.push_current(Line::error("Usage: /nick <nick>"));
                 }
                 match self.current_net() {
-                    Some(ni) if !self.networks[ni].conn.is_closed() => {
+                    Some(ni) if self.networks[ni].is_online() => {
                         self.send(ni, ClientCommand::Nick(arg1.into()), cx)
                     }
                     _ => {
@@ -1036,6 +1421,9 @@ impl Workspace {
             "clear" => self.current_buffer_mut().clear(),
             "help" => {
                 self.push_current(Line::event(format!("Commands: /{}", COMMANDS.join(" /"))));
+                self.push_current(Line::event(
+                    "/connect <network> uses networks.toml; /server <host> connects anywhere.",
+                ));
                 self.push_current(Line::event("Anything else is sent to the server as-is."));
             }
             _ => {
@@ -1045,10 +1433,50 @@ impl Workspace {
         }
     }
 
+    fn list_networks(&mut self) {
+        let entries = &self.config.networks.networks;
+        if entries.is_empty() {
+            return self.push_current(Line::event("No networks configured."));
+        }
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let servers: Vec<String> = e
+                    .servers
+                    .iter()
+                    .map(|s| {
+                        let tls = if s.tls { "" } else { " (plain)" };
+                        format!("{}:{}{tls}", s.host, s.port())
+                    })
+                    .collect();
+                let open = self.networks.iter().find(|n| {
+                    n.spec
+                        .name
+                        .as_ref()
+                        .is_some_and(|m| m.eq_ignore_ascii_case(&e.name))
+                });
+                let state = match open {
+                    Some(n) if n.is_online() => " [connected]",
+                    Some(n) if n.connecting => " [connecting]",
+                    Some(n) if n.reconnect.is_some() => " [waiting to reconnect]",
+                    Some(_) => " [disconnected]",
+                    None => "",
+                };
+                let auto = if e.autoconnect { " autoconnect" } else { "" };
+                format!("{} — {}{auto}{state}", e.name, servers.join(", "))
+            })
+            .collect();
+        for line in lines {
+            self.push_current(Line::event(line));
+        }
+    }
+
     fn require_net(&mut self) -> Option<usize> {
         let ni = self.current_net();
         if ni.is_none() {
-            self.push_current(Line::error("Not connected. Use /server <host> first."));
+            self.push_current(Line::error(
+                "No network here. Use /connect <network> or /server <host> first.",
+            ));
         }
         ni
     }
@@ -1066,21 +1494,16 @@ impl Workspace {
         match self.current() {
             None => {}
             Some((ni, 0)) => {
-                let net = &mut self.networks[ni];
-                if !net.conn.is_closed() {
-                    net.conn.command(ClientCommand::Quit(None));
-                    let now = Instant::now();
-                    while let Some(bytes) = net.conn.poll_transmit(now) {
-                        if let Some(out) = &net.out {
-                            let _ = out.try_send(bytes);
-                        }
-                    }
-                }
+                self.quit_now(ni, None);
                 self.networks.remove(ni);
                 self.set_selection(Selection::Status);
             }
             Some((ni, bi)) => {
-                let buf = &self.networks[ni].buffers[bi];
+                let net = &mut self.networks[ni];
+                let target = net.buffers[bi].target.clone();
+                let cm = net.conn.state().casemapping();
+                net.rejoin.retain(|(c, _)| !cm.eq(c, &target));
+                let buf = &net.buffers[bi];
                 if buf.kind == BufferKind::Channel && buf.joined {
                     let channel = buf.target.clone();
                     self.send(
@@ -1102,16 +1525,7 @@ impl Workspace {
 
     fn quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
         for ni in 0..self.networks.len() {
-            if !self.networks[ni].conn.is_closed() {
-                self.networks[ni].conn.command(ClientCommand::Quit(None));
-                let now = Instant::now();
-                let net = &mut self.networks[ni];
-                while let Some(bytes) = net.conn.poll_transmit(now) {
-                    if let Some(out) = &net.out {
-                        let _ = out.try_send(bytes);
-                    }
-                }
-            }
+            self.quit_now(ni, None);
         }
         cx.quit();
     }
@@ -1133,9 +1547,14 @@ impl Workspace {
         for (ni, net) in self.networks.iter().enumerate() {
             for (bi, b) in net.buffers.iter().enumerate() {
                 let (label, indent, active) = if bi == 0 {
-                    (net.label(), 0, !net.conn.is_closed())
+                    (net.label(), 0, net.is_online())
                 } else {
-                    (b.title.clone(), 1, b.joined || b.kind == BufferKind::Query)
+                    let active = match b.kind {
+                        BufferKind::Channel => b.joined,
+                        BufferKind::Raw => net.is_online(),
+                        _ => true,
+                    };
+                    (b.title.clone(), 1, active)
                 };
                 let sel = self.selection_for(ni, bi);
                 items.push(self.sidebar_item(ix, sel, label, indent, b.activity, active, cx));
@@ -1262,6 +1681,7 @@ impl Workspace {
         };
         let text_color = match line.kind {
             LineKind::Event => theme::dim(),
+            LineKind::Raw => theme::text(),
             LineKind::Error => theme::error(),
             _ => theme::text(),
         };

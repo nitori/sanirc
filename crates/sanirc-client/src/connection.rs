@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use jiff::Timestamp;
@@ -13,6 +13,7 @@ use crate::command::ClientCommand;
 use crate::config::ConnectionConfig;
 use crate::decode::Decoder;
 use crate::event::{Event, MessageEvent, MessageKind};
+use crate::sasl;
 use crate::state::{Channel, Member, State};
 use crate::throttle::Throttle;
 
@@ -30,6 +31,16 @@ enum Phase {
     Registering,
     Registered,
     Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaslState {
+    /// Not started (or not configured).
+    Idle,
+    /// `AUTHENTICATE <mechanism>` sent; waiting for the server.
+    Started,
+    Succeeded,
+    Failed,
 }
 
 #[derive(Debug, Default)]
@@ -66,6 +77,9 @@ pub struct Connection {
     welcomed: bool,
     quit_requested: bool,
     names_in_progress: HashSet<IrcKey>,
+    sasl: SaslState,
+    /// Keys used when joining channels, for rejoining after a reconnect.
+    join_keys: HashMap<IrcKey, Vec<u8>>,
 }
 
 impl Connection {
@@ -95,6 +109,8 @@ impl Connection {
             welcomed: false,
             quit_requested: false,
             names_in_progress: HashSet::new(),
+            sasl: SaslState::Idle,
+            join_keys: HashMap::new(),
         }
     }
 
@@ -211,6 +227,9 @@ impl Connection {
         }
         match cmd {
             ClientCommand::Join { channel, key } => {
+                if let Some(keys) = &key {
+                    self.remember_keys(&channel, keys);
+                }
                 let mut params = vec![channel];
                 params.extend(key);
                 self.enqueue(Message::new("JOIN", params), false);
@@ -321,7 +340,25 @@ impl Connection {
         }
     }
 
+    /// The channels we are in, with their keys if known (from `+k` or from our
+    /// own JOIN), sorted by name. Feed it to the next connection's auto-join.
+    pub fn rejoin_list(&self) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
+        let mut channels: Vec<_> = self
+            .state
+            .channels
+            .iter()
+            .map(|(key, c)| {
+                let chan_key = c.modes.get(&b'k').cloned().flatten();
+                let key = chan_key.or_else(|| self.join_keys.get(key).cloned());
+                (c.name.clone(), key)
+            })
+            .collect();
+        channels.sort();
+        channels
+    }
+
     fn close(&mut self, reason: String) {
+        let channels = self.rejoin_list();
         self.phase = Phase::Closed;
         self.priority.clear();
         self.queue.clear();
@@ -331,6 +368,7 @@ impl Connection {
         self.events.push_back(Event::Disconnected {
             reason,
             requested: self.quit_requested,
+            channels,
         });
     }
 
@@ -411,6 +449,7 @@ impl Connection {
                     }
                 }
                 "CAP" => self.handle_cap(&msg),
+                "AUTHENTICATE" => self.handle_authenticate(&msg),
                 "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg),
                 "JOIN" => self.handle_join(msg),
                 "PART" => self.handle_part(msg),
@@ -457,12 +496,33 @@ impl Connection {
                     return;
                 }
                 let offered = std::mem::take(&mut self.cap.ls_names);
-                let wanted = self.wanted_from(&offered);
+                let mut wanted = self.wanted_from(&offered);
                 if self.phase == Phase::Registering && !self.cap.ended {
-                    if wanted.is_empty() {
-                        self.end_cap();
-                    } else {
+                    let mut failure = None;
+                    if self.sasl == SaslState::Idle
+                        && let Some(cfg) = &self.config.sasl
+                    {
+                        let name = cfg.mechanism.name();
+                        match self.state.offered_caps.get("sasl") {
+                            None => failure = Some("the server does not offer SASL".to_string()),
+                            Some(Some(mechs))
+                                if !mechs.split(',').any(|m| m.eq_ignore_ascii_case(name)) =>
+                            {
+                                failure = Some(format!(
+                                    "the server does not support SASL {name} (offers {mechs})"
+                                ));
+                            }
+                            _ if !self.state.has_cap("sasl") => wanted.push("sasl".into()),
+                            _ => {}
+                        }
+                    }
+                    // Request first, so a SASL failure cannot end negotiation early.
+                    if !wanted.is_empty() {
                         self.request_caps(wanted);
+                    }
+                    match failure {
+                        Some(reason) => self.sasl_failed(reason),
+                        None => self.maybe_end_cap(),
                     }
                 }
             }
@@ -564,8 +624,66 @@ impl Connection {
     }
 
     fn maybe_end_cap(&mut self) {
-        if self.phase == Phase::Registering && !self.cap.ended && self.cap.pending.is_empty() {
+        if self.phase != Phase::Registering || self.cap.ended || !self.cap.pending.is_empty() {
+            return;
+        }
+        if self.config.sasl.is_some() && self.sasl == SaslState::Idle {
+            if self.state.has_cap("sasl") {
+                return self.start_sasl();
+            }
+            self.sasl_failed("the server rejected the sasl capability".into());
+        }
+        if self.sasl != SaslState::Started && !self.cap.ended {
             self.end_cap();
+        }
+    }
+
+    // ----------------------------------------------------------------- SASL
+
+    fn start_sasl(&mut self) {
+        let Some(cfg) = &self.config.sasl else { return };
+        let name = cfg.mechanism.name();
+        self.sasl = SaslState::Started;
+        self.enqueue(Message::new("AUTHENTICATE", [name]), false);
+    }
+
+    fn handle_authenticate(&mut self, msg: &Message) {
+        if self.sasl != SaslState::Started || msg.param(0) != Some(b"+") {
+            return;
+        }
+        let Some(cfg) = &self.config.sasl else { return };
+        let response = sasl::initial_response(&cfg.mechanism);
+        for chunk in response {
+            self.enqueue(Message::new("AUTHENTICATE", [chunk]), false);
+        }
+    }
+
+    fn sasl_succeeded(&mut self) {
+        if self.sasl == SaslState::Succeeded {
+            return;
+        }
+        self.sasl = SaslState::Succeeded;
+        self.events.push_back(Event::SaslSucceeded);
+        self.maybe_end_cap();
+    }
+
+    /// Give up on SASL: continue unauthenticated, or quit if it is required.
+    fn sasl_failed(&mut self, reason: String) {
+        if matches!(self.sasl, SaslState::Failed | SaslState::Succeeded) {
+            return;
+        }
+        self.sasl = SaslState::Failed;
+        self.events.push_back(Event::SaslFailed {
+            reason: reason.clone(),
+        });
+        if self.config.sasl.as_ref().is_some_and(|c| c.required) {
+            // Reconnecting would not help, so this counts as a requested quit.
+            self.cap.ended = true;
+            self.quit_requested = true;
+            let quit = Message::new("QUIT", [format!("SASL authentication failed: {reason}")]);
+            self.enqueue(quit, true);
+        } else {
+            self.maybe_end_cap();
         }
     }
 
@@ -586,6 +704,11 @@ impl Connection {
             RPL_WELCOME => {
                 if let Some(nick) = msg.param(0) {
                     self.state.nick = nick.to_vec();
+                }
+                if self.config.sasl.is_some()
+                    && matches!(self.sasl, SaslState::Idle | SaslState::Started)
+                {
+                    self.sasl_failed("registration finished without SASL".into());
                 }
                 self.welcomed = true;
                 self.cap.ended = true;
@@ -611,6 +734,21 @@ impl Connection {
                 self.emit_text(msg);
                 if self.phase == Phase::Registering && !self.welcomed {
                     self.try_next_nick();
+                }
+            }
+            RPL_SASLSUCCESS | ERR_SASLALREADY => {
+                self.emit_text(msg);
+                self.sasl_succeeded();
+            }
+            ERR_NICKLOCKED | ERR_SASLFAIL | ERR_SASLTOOLONG | ERR_SASLABORTED => {
+                let reason = msg
+                    .params
+                    .last()
+                    .map(|p| self.decode(p).into_owned())
+                    .unwrap_or_else(|| format!("error {n}"));
+                self.emit_text(msg);
+                if self.sasl == SaslState::Started {
+                    self.sasl_failed(reason);
                 }
             }
             RPL_TOPIC => {
@@ -703,10 +841,15 @@ impl Connection {
 
     fn autojoin(&mut self) {
         let mut entries = self.config.autojoin.clone();
+        for (chan, key) in &entries {
+            if let Some(key) = key {
+                self.remember_keys(chan, key);
+            }
+        }
         // Keyed channels first so keys line up positionally.
         entries.sort_by_key(|(_, key)| key.is_none());
-        let mut chans: Vec<String> = Vec::new();
-        let mut keys: Vec<String> = Vec::new();
+        let mut chans: Vec<Vec<u8>> = Vec::new();
+        let mut keys: Vec<Vec<u8>> = Vec::new();
         let mut len = 0;
         for (chan, key) in entries {
             let add = chan.len() + key.as_ref().map_or(0, |k| k.len() + 1) + 1;
@@ -723,14 +866,26 @@ impl Connection {
         }
     }
 
-    fn send_join(&mut self, chans: &mut Vec<String>, keys: &mut Vec<String>) {
-        let mut params = vec![chans.join(",")];
+    fn send_join(&mut self, chans: &mut Vec<Vec<u8>>, keys: &mut Vec<Vec<u8>>) {
+        let mut params = vec![chans.join(&b","[..])];
         if !keys.is_empty() {
-            params.push(keys.join(","));
+            params.push(keys.join(&b","[..]));
         }
         chans.clear();
         keys.clear();
         self.enqueue(Message::new("JOIN", params), false);
+    }
+
+    /// Pair a comma-separated channel list with its comma-separated keys.
+    fn remember_keys(&mut self, channels: &[u8], keys: &[u8]) {
+        let chans = channels.split(|&b| b == b',');
+        let keys = keys.split(|&b| b == b',');
+        for (chan, key) in chans.zip(keys) {
+            if !chan.is_empty() && !key.is_empty() {
+                let k = self.state.key(chan);
+                self.join_keys.insert(k, key.to_vec());
+            }
+        }
     }
 
     fn try_next_nick(&mut self) {
@@ -1132,11 +1287,15 @@ fn redact(bytes: &[u8]) -> Vec<u8> {
         return b"PASS ****".to_vec();
     }
     if msg.command.is("AUTHENTICATE") {
+        const MECHANISMS: &[&[u8]] = &[
+            b"PLAIN",
+            b"EXTERNAL",
+            b"SCRAM-SHA-1",
+            b"SCRAM-SHA-256",
+            b"SCRAM-SHA-512",
+        ];
         let p = param(&msg, 0);
-        let is_mech = !p.is_empty()
-            && p.iter()
-                .all(|b| b.is_ascii_uppercase() || *b == b'-' || b.is_ascii_digit());
-        if p == b"+" || p == b"*" || is_mech {
+        if p == b"+" || p == b"*" || MECHANISMS.contains(&p) {
             return line.to_vec();
         }
         return b"AUTHENTICATE ****".to_vec();

@@ -4,8 +4,10 @@
 //!
 //! ```text
 //! config k=v …     nick, alt=a,b, user, real, pass, autojoin=#a,#b:key,
-//!                  throttle=off, ping_interval=30s, ping_timeout=120s
+//!                  throttle=off, ping_interval=30s, ping_timeout=120s,
+//!                  sasl=plain:user:pass | sasl=external, sasl_required=true
 //! connect          transport connected
+//! closed <reason>  transport closed
 //! S: <line>        server sends a line (\xHH escapes allowed)
 //! C: <line>        expect the client to transmit this line now (\xHH allowed)
 //! C!               expect nothing more to transmit right now
@@ -20,7 +22,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use sanirc_client::{ClientCommand, Connection, ConnectionConfig, Event, MessageKind};
+use sanirc_client::{
+    ClientCommand, Connection, ConnectionConfig, Event, MessageKind, SaslConfig, SaslMechanism,
+};
 
 #[test]
 fn fixtures() {
@@ -92,6 +96,8 @@ fn step(h: &mut Harness, line: &str) -> Result<(), String> {
         h.conn = Some(Connection::new(parse_config(rest.trim())?, h.base));
     } else if line == "connect" {
         h.conn().handle_connected(now);
+    } else if let Some(reason) = line.strip_prefix("closed ") {
+        h.conn().handle_closed(reason);
     } else if let Some(rest) = line.strip_prefix("S: ") {
         let mut bytes = unescape(rest);
         bytes.extend_from_slice(b"\r\n");
@@ -170,12 +176,30 @@ fn parse_config(spec: &str) -> Result<ConnectionConfig, String> {
                 cfg.autojoin = v
                     .split(',')
                     .map(|c| match c.split_once(':') {
-                        Some((c, k)) => (c.to_string(), Some(k.to_string())),
-                        None => (c.to_string(), None),
+                        Some((c, k)) => (c.into(), Some(k.into())),
+                        None => (c.into(), None),
                     })
                     .collect()
             }
             "throttle" if v == "off" => cfg.throttle = None,
+            "sasl" => {
+                let mechanism = match v.split(':').collect::<Vec<_>>().as_slice() {
+                    ["plain", user, pass] => SaslMechanism::Plain {
+                        username: user.to_string(),
+                        password: pass.to_string(),
+                    },
+                    ["external"] => SaslMechanism::External,
+                    _ => return Err(format!("bad sasl spec {v:?}")),
+                };
+                cfg.sasl = Some(SaslConfig {
+                    mechanism,
+                    required: false,
+                });
+            }
+            "sasl_required" => {
+                let sasl = cfg.sasl.as_mut().ok_or("sasl_required before sasl")?;
+                sasl.required = v == "true";
+            }
             "ping_interval" => cfg.ping_interval = parse_duration(v)?,
             "ping_timeout" => cfg.ping_timeout = parse_duration(v)?,
             _ => return Err(format!("unknown config key {k:?}")),
@@ -280,6 +304,8 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         Event::RawOut(b) => format!("RawOut {}", d(b)),
         Event::Registered { nick } => format!("Registered {}", d(nick)),
         Event::Caps { enabled } => format!("Caps {}", enabled.join(" ")),
+        Event::SaslSucceeded => "SaslSucceeded".to_string(),
+        Event::SaslFailed { reason } => format!("SaslFailed {reason}"),
         Event::Message(m) => {
             let kind = match &m.kind {
                 MessageKind::Privmsg => "PRIVMSG".to_string(),
@@ -400,7 +426,27 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         Event::Lag(rtt) => format!("Lag {}ms", rtt.as_millis()),
         Event::ServerText(m) => format!("ServerText {}", m.command),
         Event::Error(e) => format!("Error {e}"),
-        Event::Disconnected { reason, .. } => format!("Disconnected {reason}"),
+        Event::Disconnected {
+            reason,
+            requested,
+            channels,
+        } => {
+            let mut s = format!("Disconnected {reason}");
+            if *requested {
+                s.push_str(" (requested)");
+            }
+            if !channels.is_empty() {
+                let list: Vec<String> = channels
+                    .iter()
+                    .map(|(c, k)| match k {
+                        Some(k) => format!("{}:{}", d(c), d(k)),
+                        None => d(c),
+                    })
+                    .collect();
+                s.push_str(&format!(" rejoin={}", list.join(",")));
+            }
+            s
+        }
     }
 }
 

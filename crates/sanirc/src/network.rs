@@ -1,18 +1,62 @@
-//! One IRC connection as seen by the UI: the sans-IO `Connection` (owned on the UI
-//! thread) plus its buffers and the channel to the background I/O task.
+//! One IRC network as seen by the UI: how to reach it (`NetworkSpec`), the current
+//! sans-IO `Connection` (owned on the UI thread), its buffers, and the channel to
+//! the background I/O task. The `Network` outlives individual connections, so
+//! buffers survive reconnects.
 
 use std::time::{Duration, Instant};
 
 use async_channel::Sender;
 use gpui::{SharedString, Task};
-use sanirc_client::Connection;
+use sanirc_client::{Connection, ConnectionConfig};
+use sanirc_config::Server;
+use sanirc_net::{NetConfig, TlsMode};
 
 use crate::buffer::{Buffer, BufferKind};
 
+/// Target of the raw log buffer. NUL never occurs in IRC names, so this cannot
+/// collide with a channel or nick.
+pub const RAW_TARGET: &[u8] = b"\0raw";
+
+/// First reconnect delay; doubles per failed attempt up to `RECONNECT_MAX`.
+const RECONNECT_BASE: Duration = Duration::from_secs(5);
+const RECONNECT_MAX: Duration = Duration::from_secs(300);
+
+/// Everything needed to (re)connect.
+#[derive(Clone, Debug)]
+pub struct NetworkSpec {
+    /// Name in `networks.toml`; `None` for ad-hoc `/server` connections.
+    pub name: Option<String>,
+    pub servers: Vec<Server>,
+    pub accept_invalid_cert: bool,
+    pub client: ConnectionConfig,
+    pub reconnect: bool,
+}
+
+impl NetworkSpec {
+    pub fn net_config(&self, server: &Server) -> NetConfig {
+        let tls = match (server.tls, self.accept_invalid_cert) {
+            (false, _) => TlsMode::Off,
+            (true, true) => TlsMode::Insecure,
+            (true, false) => TlsMode::Verified,
+        };
+        NetConfig::new(server.host.clone(), Some(server.port()), tls)
+    }
+}
+
 pub struct Network {
     pub id: u64,
+    pub spec: NetworkSpec,
+    /// Index into `spec.servers` of the server used (or to use) next.
+    pub server_index: usize,
+    /// Host of the current server.
     pub host: String,
     pub conn: Connection,
+    /// Identifies the current connection attempt; results of older ones are ignored.
+    pub generation: u64,
+    /// A transport connect is in flight.
+    pub connecting: bool,
+    /// Registration completed on the current connection.
+    pub registered: bool,
     /// Bytes to the I/O task. `None` until the transport is up.
     pub out: Option<Sender<Vec<u8>>>,
     /// `buffers[0]` is always the server buffer.
@@ -22,25 +66,47 @@ pub struct Network {
     pub lag: Option<Duration>,
     /// Channels the user asked to join; their buffers take focus when joined.
     pub pending_focus: Vec<Vec<u8>>,
+    /// Channels to rejoin on the next connection.
+    pub rejoin: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Failed attempts since the last successful registration.
+    pub attempts: u32,
+    pub reconnect: Option<Task<()>>,
 }
 
 impl Network {
-    pub fn new(id: u64, host: String, conn: Connection) -> Self {
-        let server = Buffer::new(BufferKind::Server, Vec::new(), host.clone());
+    pub fn new(id: u64, spec: NetworkSpec) -> Self {
+        let host = spec
+            .servers
+            .first()
+            .map(|s| s.host.clone())
+            .unwrap_or_default();
+        let title = spec.name.clone().unwrap_or_else(|| host.clone());
+        let conn = Connection::new(spec.client.clone(), Instant::now());
         Self {
             id,
+            spec,
+            server_index: 0,
             host,
             conn,
+            generation: 0,
+            connecting: false,
+            registered: false,
             out: None,
-            buffers: vec![server],
+            buffers: vec![Buffer::new(BufferKind::Server, Vec::new(), title)],
             timer: None,
             timer_deadline: None,
             lag: None,
             pending_focus: Vec::new(),
+            rejoin: Vec::new(),
+            attempts: 0,
+            reconnect: None,
         }
     }
 
     pub fn label(&self) -> SharedString {
+        if let Some(name) = &self.spec.name {
+            return name.clone().into();
+        }
         self.conn
             .state()
             .isupport
@@ -48,6 +114,47 @@ impl Network {
             .map(|n| n.to_string())
             .unwrap_or_else(|| self.host.clone())
             .into()
+    }
+
+    /// The transport is up and the connection has not closed.
+    pub fn is_online(&self) -> bool {
+        self.out.is_some() && !self.conn.is_closed()
+    }
+
+    /// The server to try next.
+    pub fn server(&self) -> Option<&Server> {
+        let n = self.spec.servers.len();
+        (n > 0).then(|| &self.spec.servers[self.server_index % n])
+    }
+
+    pub fn next_server(&mut self) {
+        self.server_index = self.server_index.wrapping_add(1);
+    }
+
+    /// Protocol config for the next connection: the configured auto-join list plus
+    /// the channels we were in.
+    pub fn client_config(&self) -> ConnectionConfig {
+        let mut cfg = self.spec.client.clone();
+        for (chan, key) in &self.rejoin {
+            match cfg
+                .autojoin
+                .iter_mut()
+                .find(|(c, _)| c.eq_ignore_ascii_case(chan))
+            {
+                Some((_, k)) => {
+                    if k.is_none() {
+                        k.clone_from(key);
+                    }
+                }
+                None => cfg.autojoin.push((chan.clone(), key.clone())),
+            }
+        }
+        cfg
+    }
+
+    pub fn reconnect_delay(&self) -> Duration {
+        let factor = 1u32 << self.attempts.min(6);
+        (RECONNECT_BASE * factor).min(RECONNECT_MAX)
     }
 
     pub fn decode(&self, bytes: &[u8]) -> String {
@@ -70,17 +177,22 @@ impl Network {
             .map(|i| i + 1)
     }
 
-    /// Find or create a channel/query buffer, keeping channels before queries,
-    /// each group sorted by name.
+    /// Find or create a buffer. Order after the server buffer: raw log, channels,
+    /// queries; each group sorted by name.
     pub fn buffer_for(&mut self, kind: BufferKind, target: &[u8]) -> usize {
         if let Some(i) = self.find(target) {
             return i;
         }
-        let title = self.decode(target);
+        let title = if kind == BufferKind::Raw {
+            "raw log".to_string()
+        } else {
+            self.decode(target)
+        };
         let cm = self.conn.state().casemapping();
         let rank = |k: BufferKind| match k {
-            BufferKind::Channel => 0,
-            _ => 1,
+            BufferKind::Raw => 0,
+            BufferKind::Channel => 1,
+            _ => 2,
         };
         let key = cm.fold(target);
         let pos = self

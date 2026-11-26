@@ -33,6 +33,44 @@ impl Default for ThrottleConfig {
     }
 }
 
+/// A SASL mechanism and its credentials.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SaslMechanism {
+    /// `PLAIN`: account name and password, sent base64-encoded (only over TLS, please).
+    Plain { username: String, password: String },
+    /// `EXTERNAL`: the TLS client certificate identifies the account.
+    External,
+}
+
+impl SaslMechanism {
+    pub fn name(&self) -> &'static str {
+        match self {
+            SaslMechanism::Plain { .. } => "PLAIN",
+            SaslMechanism::External => "EXTERNAL",
+        }
+    }
+}
+
+impl std::fmt::Debug for SaslMechanism {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SaslMechanism::Plain { username, .. } => f
+                .debug_struct("Plain")
+                .field("username", username)
+                .field("password", &"****")
+                .finish(),
+            SaslMechanism::External => f.write_str("External"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SaslConfig {
+    pub mechanism: SaslMechanism,
+    /// Disconnect if authentication fails instead of continuing unauthenticated.
+    pub required: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectionConfig {
     pub nick: String,
@@ -41,6 +79,8 @@ pub struct ConnectionConfig {
     pub realname: String,
     /// Server password (`PASS`).
     pub password: Option<String>,
+    /// Authenticate with SASL during registration.
+    pub sasl: Option<SaslConfig>,
     pub wanted_caps: Vec<String>,
     /// `None` disables outgoing throttling.
     pub throttle: Option<ThrottleConfig>,
@@ -50,8 +90,9 @@ pub struct ConnectionConfig {
     pub ping_timeout: Duration,
     /// Decoding fallback for parameters that are not valid UTF-8.
     pub fallback_encoding: &'static Encoding,
-    /// Channels (with optional keys) joined after registration.
-    pub autojoin: Vec<(String, Option<String>)>,
+    /// Channels (with optional keys) joined after registration. Bytes, so names
+    /// learned from the server in a legacy encoding round-trip exactly.
+    pub autojoin: Vec<(Vec<u8>, Option<Vec<u8>>)>,
 }
 
 impl ConnectionConfig {
@@ -63,6 +104,7 @@ impl ConnectionConfig {
             realname: nick.clone(),
             nick,
             password: None,
+            sasl: None,
             wanted_caps: DEFAULT_CAPS.iter().map(|s| s.to_string()).collect(),
             throttle: Some(ThrottleConfig::default()),
             ping_interval: Duration::from_secs(30),

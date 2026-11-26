@@ -23,6 +23,8 @@ pub enum BufferKind {
     Server,
     Channel,
     Query,
+    /// Protocol lines of one network, for debugging.
+    Raw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,7 @@ pub enum LineKind {
     Notice,
     Event,
     Error,
+    Raw,
 }
 
 #[derive(Clone, Debug)]

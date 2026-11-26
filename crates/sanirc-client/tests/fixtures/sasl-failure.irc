@@ -1,0 +1,64 @@
+# Optional SASL: a failure is reported and registration continues.
+config nick=alice sasl=plain:alice:wrong throttle=off
+connect
+C*
+S: :srv CAP * LS :sasl
+C: CAP REQ sasl
+S: :srv CAP alice ACK sasl
+E: Caps sasl
+C: AUTHENTICATE PLAIN
+S: AUTHENTICATE +
+C: AUTHENTICATE YWxpY2UAYWxpY2UAd3Jvbmc=
+S: :srv 904 alice :SASL authentication failed
+E: SaslFailed SASL authentication failed
+C: CAP END
+C!
+
+# Required SASL: the client quits instead, and asks not to be reconnected.
+config nick=alice sasl=plain:alice:wrong sasl_required=true throttle=off
+connect
+C*
+S: :srv CAP * LS :sasl
+C: CAP REQ sasl
+S: :srv CAP alice ACK sasl
+E: Caps sasl
+C: AUTHENTICATE PLAIN
+S: AUTHENTICATE +
+C: AUTHENTICATE YWxpY2UAYWxpY2UAd3Jvbmc=
+S: :srv 904 alice :SASL authentication failed
+E: SaslFailed SASL authentication failed
+C: QUIT :SASL authentication failed: SASL authentication failed
+C!
+S: ERROR :Closing Link
+closed connection closed by server
+E: Disconnected connection closed by server (requested)
+
+# The server offers SASL but not our mechanism: fail early, without requesting it.
+config nick=alice sasl=plain:alice:pw throttle=off
+connect
+C*
+S: :srv CAP * LS :multi-prefix sasl=EXTERNAL
+C: CAP REQ multi-prefix
+E: SaslFailed the server does not support SASL PLAIN (offers EXTERNAL)
+C!
+S: :srv CAP alice ACK multi-prefix
+E: Caps multi-prefix
+C: CAP END
+
+# No SASL on offer at all.
+config nick=alice sasl=external throttle=off
+connect
+C*
+S: :srv CAP * LS :multi-prefix
+C: CAP REQ multi-prefix
+E: SaslFailed the server does not offer SASL
+S: :srv CAP alice ACK multi-prefix
+E: Caps multi-prefix
+C: CAP END
+
+# A server without CAP support: SASL never happened.
+config nick=alice sasl=external throttle=off
+connect
+C*
+S: :srv 001 alice :Welcome
+E: SaslFailed registration finished without SASL

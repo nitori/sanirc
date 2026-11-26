@@ -1,0 +1,15 @@
+[package]
+name = "sanirc-config"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+dirs = "7.0.0"
+encoding_rs = "0.8.44"
+sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_ignored = "0.1.14"
+toml = "1.2.3"
+
+[lints]
+workspace = true

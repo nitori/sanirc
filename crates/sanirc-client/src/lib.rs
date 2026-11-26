@@ -10,11 +10,12 @@ mod config;
 mod connection;
 mod decode;
 mod event;
+mod sasl;
 mod state;
 mod throttle;
 
 pub use command::ClientCommand;
-pub use config::{ConnectionConfig, ThrottleConfig};
+pub use config::{ConnectionConfig, SaslConfig, SaslMechanism, ThrottleConfig};
 pub use connection::Connection;
 pub use decode::Decoder;
 pub use event::{Event, MessageEvent, MessageKind};

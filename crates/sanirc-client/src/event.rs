@@ -46,6 +46,13 @@ pub enum Event {
     Caps {
         enabled: Vec<String>,
     },
+    /// SASL authentication succeeded (903 or 907).
+    SaslSucceeded,
+    /// SASL authentication failed or was impossible. If SASL is required the
+    /// connection quits; otherwise registration continues unauthenticated.
+    SaslFailed {
+        reason: String,
+    },
     Message(MessageEvent),
     Joined {
         channel: Vec<u8>,
@@ -119,8 +126,12 @@ pub enum Event {
     ServerText(Message),
     /// A local problem: invalid command, encoding error, …
     Error(String),
+    /// `requested`: we asked to leave (QUIT, or SASL required but failed), so the
+    /// application should not reconnect automatically.
     Disconnected {
         reason: String,
         requested: bool,
+        /// Channels we were in, with their keys if known, for rejoining.
+        channels: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     },
 }

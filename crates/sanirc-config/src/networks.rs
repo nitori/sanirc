@@ -1,0 +1,380 @@
+//! `networks.toml`: the network list and the global identity.
+
+use sanirc_client::{ConnectionConfig, SaslConfig, SaslMechanism};
+use serde::Deserialize;
+
+use crate::secrets::SecretsFile;
+
+pub const NETWORKS_VERSION: u32 = 1;
+
+fn yes() -> bool {
+    true
+}
+
+fn version() -> u32 {
+    NETWORKS_VERSION
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NetworksFile {
+    #[serde(default = "version")]
+    pub version: u32,
+    /// Global defaults for every network that does not override them.
+    #[serde(default)]
+    pub identity: Identity,
+    #[serde(default, rename = "network")]
+    pub networks: Vec<NetworkEntry>,
+}
+
+impl Default for NetworksFile {
+    fn default() -> Self {
+        Self {
+            version: NETWORKS_VERSION,
+            identity: Identity::default(),
+            networks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Identity {
+    pub nick: Option<String>,
+    pub alt_nicks: Option<Vec<String>>,
+    pub username: Option<String>,
+    pub realname: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Server {
+    pub host: String,
+    /// Defaults to 6697 with TLS, 6667 without.
+    pub port: Option<u16>,
+    #[serde(default = "yes")]
+    pub tls: bool,
+}
+
+impl Server {
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(if self.tls { 6697 } else { 6667 })
+    }
+}
+
+/// `"#chan"` or `{ channel = "#chan", key = "…" }`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum AutoJoin {
+    Channel(String),
+    Keyed {
+        channel: String,
+        key: Option<String>,
+    },
+}
+
+impl AutoJoin {
+    pub fn channel(&self) -> &str {
+        match self {
+            AutoJoin::Channel(c) | AutoJoin::Keyed { channel: c, .. } => c,
+        }
+    }
+
+    pub fn key(&self) -> Option<&str> {
+        match self {
+            AutoJoin::Channel(_) => None,
+            AutoJoin::Keyed { key, .. } => key.as_deref(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Login {
+    #[default]
+    None,
+    /// `PASS` before registration (bouncers, some networks).
+    ServerPassword,
+    SaslPlain,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NetworkEntry {
+    pub name: String,
+    /// Tried in order; a failed connection moves on to the next one.
+    pub servers: Vec<Server>,
+    #[serde(default)]
+    pub autoconnect: bool,
+    pub nick: Option<String>,
+    pub alt_nicks: Option<Vec<String>>,
+    pub username: Option<String>,
+    pub realname: Option<String>,
+    #[serde(default)]
+    pub login: Login,
+    /// SASL account name; defaults to the nick.
+    pub sasl_username: Option<String>,
+    /// Disconnect instead of continuing unauthenticated when SASL fails.
+    #[serde(default)]
+    pub sasl_required: bool,
+    #[serde(default)]
+    pub autojoin: Vec<AutoJoin>,
+    /// Reconnect automatically after an unexpected disconnect.
+    #[serde(default = "yes")]
+    pub reconnect: bool,
+    #[serde(default = "yes")]
+    pub throttle: bool,
+    /// Skip TLS certificate validation. Dangerous; for self-signed test servers.
+    #[serde(default)]
+    pub accept_invalid_cert: bool,
+    /// Fallback for text that is not valid UTF-8 (default `windows-1252`).
+    pub encoding: Option<String>,
+}
+
+impl NetworksFile {
+    /// Find a network by name, ignoring case.
+    pub fn find(&self, name: &str) -> Option<&NetworkEntry> {
+        self.networks
+            .iter()
+            .find(|n| n.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Problems that make individual entries unusable, for display.
+    pub fn validate(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        if self.version > NETWORKS_VERSION {
+            problems.push(format!(
+                "version {} is newer than this sanirc understands ({NETWORKS_VERSION})",
+                self.version
+            ));
+        }
+        for (i, n) in self.networks.iter().enumerate() {
+            if n.name.trim().is_empty() {
+                problems.push(format!("network #{} has no name", i + 1));
+            }
+            if self.networks[..i]
+                .iter()
+                .any(|m| m.name.eq_ignore_ascii_case(&n.name))
+            {
+                problems.push(format!("network name `{}` is used twice", n.name));
+            }
+            if n.servers.is_empty() {
+                problems.push(format!("network `{}` has no servers", n.name));
+            }
+            if n.servers.iter().any(|s| s.host.trim().is_empty()) {
+                problems.push(format!("network `{}` has a server without host", n.name));
+            }
+        }
+        problems
+    }
+
+    /// Connection settings for an ad-hoc connection (`/server host`).
+    pub fn adhoc_config(&self, fallback_nick: &str) -> ConnectionConfig {
+        identity_config(&self.identity, &Identity::default(), fallback_nick)
+    }
+}
+
+impl NetworkEntry {
+    fn identity(&self) -> Identity {
+        Identity {
+            nick: self.nick.clone(),
+            alt_nicks: self.alt_nicks.clone(),
+            username: self.username.clone(),
+            realname: self.realname.clone(),
+        }
+    }
+
+    /// Build the protocol configuration, pulling credentials from `secrets`.
+    pub fn connection_config(
+        &self,
+        global: &Identity,
+        secrets: &SecretsFile,
+        fallback_nick: &str,
+    ) -> Result<ConnectionConfig, String> {
+        let mut cfg = identity_config(global, &self.identity(), fallback_nick);
+        let secret = secrets.network(&self.name);
+        let missing = |what: &str| {
+            format!(
+                "network `{}` uses login = {:?} but secrets.toml has no {what} for it",
+                self.name, self.login
+            )
+        };
+        match self.login {
+            Login::None => {}
+            Login::ServerPassword => {
+                let pw = secret.and_then(|s| s.server_password.clone());
+                cfg.password = Some(pw.ok_or_else(|| missing("server_password"))?);
+            }
+            Login::SaslPlain => {
+                let pw = secret.and_then(|s| s.sasl_password.clone());
+                cfg.sasl = Some(SaslConfig {
+                    mechanism: SaslMechanism::Plain {
+                        username: self
+                            .sasl_username
+                            .clone()
+                            .unwrap_or_else(|| cfg.nick.clone()),
+                        password: pw.ok_or_else(|| missing("sasl_password"))?,
+                    },
+                    required: self.sasl_required,
+                });
+            }
+        }
+        // A server password can accompany any login method (e.g. a bouncer).
+        if cfg.password.is_none() {
+            cfg.password = secret.and_then(|s| s.server_password.clone());
+        }
+        if !self.throttle {
+            cfg.throttle = None;
+        }
+        if let Some(label) = &self.encoding {
+            cfg.fallback_encoding = encoding_rs::Encoding::for_label(label.as_bytes())
+                .ok_or_else(|| format!("network `{}`: unknown encoding `{label}`", self.name))?;
+        }
+        cfg.autojoin = self
+            .autojoin
+            .iter()
+            .map(|a| (a.channel().into(), a.key().map(Into::into)))
+            .collect();
+        Ok(cfg)
+    }
+}
+
+/// Per-network values win over global ones, which win over the fallback nick.
+fn identity_config(global: &Identity, local: &Identity, fallback_nick: &str) -> ConnectionConfig {
+    let nick = local
+        .nick
+        .clone()
+        .or_else(|| global.nick.clone())
+        .unwrap_or_else(|| fallback_nick.to_string());
+    let mut cfg = ConnectionConfig::new(nick.clone());
+    cfg.alt_nicks = local
+        .alt_nicks
+        .clone()
+        .or_else(|| global.alt_nicks.clone())
+        .unwrap_or_default();
+    cfg.username = local
+        .username
+        .clone()
+        .or_else(|| global.username.clone())
+        .unwrap_or_else(|| nick.clone());
+    cfg.realname = local
+        .realname
+        .clone()
+        .or_else(|| global.realname.clone())
+        .unwrap_or(nick);
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::parse;
+
+    fn networks(text: &str) -> crate::Loaded<NetworksFile> {
+        parse(text, Path::new("networks.toml")).unwrap()
+    }
+
+    const SAMPLE: &str = r##"
+version = 1
+[identity]
+nick = "alice"
+alt_nicks = ["alice_"]
+
+[[network]]
+name = "Example"
+servers = [{ host = "irc.example.org" }, { host = "irc2.example.org", port = 6667, tls = false }]
+autojoin = ["#one", { channel = "#two", key = "k" }]
+login = "sasl-plain"
+sasl_username = "alice-account"
+nick = "alice2"
+encoding = "latin1"
+throttle = false
+"##;
+
+    #[test]
+    fn parses_and_resolves() {
+        let l = networks(SAMPLE);
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+        let file = l.value;
+        assert!(file.validate().is_empty());
+        let net = file.find("example").unwrap();
+        assert_eq!(net.servers[0].port(), 6697);
+        assert_eq!(net.servers[1].port(), 6667);
+
+        let secrets: SecretsFile = parse(
+            "[network.Example]\nsasl_password = \"pw\"\n",
+            Path::new("secrets.toml"),
+        )
+        .unwrap()
+        .value;
+        let cfg = net
+            .connection_config(&file.identity, &secrets, "fallback")
+            .unwrap();
+        assert_eq!(cfg.nick, "alice2");
+        assert_eq!(cfg.alt_nicks, vec!["alice_"]);
+        assert_eq!(cfg.username, "alice2");
+        assert!(cfg.throttle.is_none());
+        assert_eq!(cfg.fallback_encoding, encoding_rs::WINDOWS_1252);
+        assert_eq!(
+            cfg.autojoin,
+            vec![
+                (b"#one".to_vec(), None),
+                (b"#two".to_vec(), Some(b"k".to_vec()))
+            ]
+        );
+        let sasl = cfg.sasl.unwrap();
+        assert_eq!(
+            sasl.mechanism,
+            SaslMechanism::Plain {
+                username: "alice-account".into(),
+                password: "pw".into()
+            }
+        );
+    }
+
+    #[test]
+    fn missing_secret_is_an_error() {
+        let file = networks(SAMPLE).value;
+        let err = file.networks[0]
+            .connection_config(&file.identity, &SecretsFile::default(), "x")
+            .unwrap_err();
+        assert!(err.contains("sasl_password"), "{err}");
+    }
+
+    #[test]
+    fn unknown_keys_are_warnings() {
+        let l = networks(
+            "[identity]\nnikc = \"x\"\n[[network]]\nname = \"A\"\nservers = [{ host = \"h\", prot = 1 }]\n",
+        );
+        assert_eq!(l.warnings.len(), 2, "{:?}", l.warnings);
+        assert!(l.warnings[0].contains("identity.nikc"));
+        assert!(l.warnings[1].contains("prot"));
+    }
+
+    #[test]
+    fn type_errors_have_a_location() {
+        let err = parse::<NetworksFile>(
+            "[[network]]\nname = \"A\"\nservers = \"nope\"\n",
+            Path::new("networks.toml"),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("line 3"), "{err}");
+    }
+
+    #[test]
+    fn validation() {
+        let file = networks(
+            "[[network]]\nname = \"A\"\nservers = []\n[[network]]\nname = \"a\"\nservers = [{ host = \"h\" }]\n",
+        )
+        .value;
+        let problems = file.validate();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn adhoc_uses_global_identity() {
+        let file = networks("[identity]\nnick = \"bob\"\nrealname = \"Bob\"\n").value;
+        let cfg = file.adhoc_config("fallback");
+        assert_eq!((cfg.nick.as_str(), cfg.realname.as_str()), ("bob", "Bob"));
+        let cfg = NetworksFile::default().adhoc_config("fallback");
+        assert_eq!(cfg.nick, "fallback");
+    }
+}

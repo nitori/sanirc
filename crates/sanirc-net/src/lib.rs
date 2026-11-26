@@ -22,6 +22,8 @@ use sanirc_client::{ClientCommand, Connection, ConnectionConfig, Event};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_BUF: usize = 16 * 1024;
+/// How long [`pump`] keeps reading after the application hung up.
+pub const LINGER: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TlsMode {
@@ -108,7 +110,8 @@ pub enum TransportEvent {
 ///
 /// Received bytes go to `incoming`; bytes from `outgoing` are written. When
 /// `outgoing` closes, the write side is shut down and reading continues until the
-/// server closes the connection.
+/// server closes the connection, for at most [`LINGER`] (a dead peer must not keep
+/// the socket alive).
 pub async fn pump(
     transport: Transport,
     incoming: Sender<TransportEvent>,
@@ -150,7 +153,8 @@ pub async fn pump(
             }
         }
         let _ = writer.close().await;
-        future::pending().await
+        Timer::after(LINGER).await;
+        Ok(())
     };
     let _ = future::or(read, write).await;
 }

@@ -1,0 +1,43 @@
+# SASL PLAIN inside CAP negotiation, then the rejoin snapshot on disconnect.
+config nick=alice sasl=plain:alice:hunter2 throttle=off
+connect
+C: CAP LS 302
+C: NICK alice
+C: USER alice 0 * alice
+C!
+
+S: :srv CAP * LS :multi-prefix sasl=PLAIN,EXTERNAL
+C: CAP REQ :multi-prefix sasl
+C!
+S: :srv CAP alice ACK :multi-prefix sasl
+E: Caps multi-prefix sasl
+# CAP END waits for authentication.
+C: AUTHENTICATE PLAIN
+C!
+S: AUTHENTICATE +
+C: AUTHENTICATE YWxpY2UAYWxpY2UAaHVudGVyMg==
+C!
+S: :srv 900 alice alice!alice@host alice :You are now logged in as alice
+S: :srv 903 alice :SASL authentication successful
+E: SaslSucceeded
+C: CAP END
+C!
+
+S: :srv 001 alice :Welcome
+S: :srv 376 alice :End of /MOTD command.
+E: Registered alice
+
+# Keys from our JOIN and from channel modes are kept for rejoining.
+X: join #a,#b k1
+C: JOIN #a,#b k1
+S: :alice!a@h JOIN #a
+E: Joined #a alice (self)
+S: :alice!a@h JOIN #b
+E: Joined #b alice (self)
+S: :alice!a@h JOIN #c
+E: Joined #c alice (self)
+S: :op!o@h MODE #c +k secret
+E: Mode #c +k secret
+closed connection reset by peer
+E: Disconnected connection reset by peer rejoin=#a:k1,#b,#c:secret
+E!
