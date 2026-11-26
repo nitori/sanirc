@@ -85,6 +85,21 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Insert `text` at the cursor, replacing any selection.
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let range = self.selected_range.clone();
+        let mut content = String::with_capacity(self.content.len() + text.len());
+        content.push_str(&self.content[..range.start]);
+        content.push_str(text);
+        content.push_str(&self.content[range.end..]);
+        self.content = content.into();
+        let c = range.start + text.len();
+        self.selected_range = c..c;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        cx.notify();
+    }
+
     /// Drop the selection, keeping the cursor where it is.
     pub fn collapse_selection(&mut self, cx: &mut Context<Self>) {
         if !self.selected_range.is_empty() {

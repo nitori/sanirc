@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyBinding, MouseButton,
+    Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListOffset, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle,
-    StyledText, TextLayout, TextRun, UnderlineStyle, Window, actions, canvas, div, list, point,
-    prelude::*, px, uniform_list,
+    StyledText, Subscription, TextLayout, TextRun, UnderlineStyle, Window, anchored, canvas,
+    deferred, div, list, point, prelude::*, px, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::proto::{Command, Message};
@@ -18,30 +18,19 @@ use sanirc_client::{ClientCommand, Connection, Event, MessageEvent, MessageKind}
 use sanirc_config::{Config, Paths, Server};
 use sanirc_net::{TlsMode, TransportEvent};
 
+use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, TextInput};
+use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{Network, NetworkSpec, RAW_TARGET};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::theme;
-
-actions!(
-    sanirc,
-    [
-        Submit,
-        HistoryPrev,
-        HistoryNext,
-        Complete,
-        NextBuffer,
-        PrevBuffer,
-        ClearSelection,
-        Quit
-    ]
-);
 
 const COMMANDS: &[&str] = &[
     "clear",
     "close",
     "connect",
+    "ctcp",
     "disconnect",
     "help",
     "join",
@@ -60,37 +49,16 @@ const COMMANDS: &[&str] = &[
     "reload",
     "server",
     "topic",
+    "whois",
 ];
 const HISTORY_MAX: usize = 500;
 
-pub fn bind_keys(cx: &mut App) {
-    let ti = Some("TextInput");
-    let ws = Some("Workspace");
-    cx.bind_keys([
-        KeyBinding::new("backspace", input::Backspace, ti),
-        KeyBinding::new("delete", input::Delete, ti),
-        KeyBinding::new("left", input::Left, ti),
-        KeyBinding::new("right", input::Right, ti),
-        KeyBinding::new("shift-left", input::SelectLeft, ti),
-        KeyBinding::new("shift-right", input::SelectRight, ti),
-        KeyBinding::new("secondary-a", input::SelectAll, ti),
-        KeyBinding::new("secondary-v", input::Paste, ti),
-        KeyBinding::new("secondary-c", input::Copy, ti),
-        KeyBinding::new("secondary-x", input::Cut, ti),
-        KeyBinding::new("home", input::Home, ti),
-        KeyBinding::new("end", input::End, ti),
-        KeyBinding::new("enter", Submit, ws),
-        KeyBinding::new("up", HistoryPrev, ws),
-        KeyBinding::new("down", HistoryNext, ws),
-        KeyBinding::new("tab", Complete, ws),
-        KeyBinding::new("ctrl-pagedown", NextBuffer, ws),
-        KeyBinding::new("ctrl-pageup", PrevBuffer, ws),
-        KeyBinding::new("alt-down", NextBuffer, ws),
-        KeyBinding::new("alt-up", PrevBuffer, ws),
-        KeyBinding::new("secondary-c", input::Copy, ws),
-        KeyBinding::new("escape", ClearSelection, ws),
-        KeyBinding::new("secondary-q", Quit, None),
-    ]);
+#[derive(Clone, Copy, Debug)]
+enum Scroll {
+    Lines(i32),
+    Pages(i32),
+    Top,
+    Bottom,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,11 +92,34 @@ pub struct Workspace {
     history_draft: String,
     completion: Option<Completion>,
     /// User list of the current channel, rebuilt on render.
-    userlist: Vec<(SharedString, Hsla)>,
+    userlist: Vec<UserRow>,
     /// Scrollback lines painted in the last frame, for mouse hit testing.
     hits: Rc<RefCell<Vec<Hit>>>,
     /// A mouse selection drag is in progress in the scrollback.
     dragging: bool,
+    show_userlist: bool,
+    /// The open popup menu, if any.
+    menu: Option<OpenMenu>,
+    show_menubar: bool,
+    /// Where the menu bar titles were painted.
+    bar_titles: Rc<RefCell<[Bounds<Pixels>; MENU_BAR.len()]>>,
+}
+
+struct OpenMenu {
+    menu: Entity<PopupMenu>,
+    position: Point<Pixels>,
+    /// Index into `MENU_BAR` when this is a menu bar menu.
+    bar: Option<usize>,
+    _events: Subscription,
+}
+
+struct UserRow {
+    /// Nick with its status symbol, as shown.
+    display: SharedString,
+    nick: String,
+    /// `nick!user@host`, when known.
+    mask: Option<String>,
+    color: Hsla,
 }
 
 /// Where a scrollback line was painted.
@@ -167,6 +158,10 @@ impl Workspace {
             userlist: Vec::new(),
             hits: Rc::default(),
             dragging: false,
+            show_userlist: true,
+            menu: None,
+            show_menubar: true,
+            bar_titles: Rc::default(),
         };
         match &ws.paths {
             Some(paths) => match sanirc_config::create_networks_file(paths, &ws.default_nick) {
@@ -1425,58 +1420,11 @@ impl Workspace {
                 let spec = self.adhoc_spec(host.to_string(), port, tls);
                 self.open_network(spec, cx);
             }
-            "disconnect" => {
-                let Some(ni) = self.require_net() else { return };
-                let net = &mut self.networks[ni];
-                let had_reconnect = net.reconnect.take().is_some();
-                net.attempts = 0;
-                if net.is_online() {
-                    self.send(ni, ClientCommand::Quit(opt(args)), cx);
-                } else if net.connecting {
-                    // Invalidate the attempt; its transport is dropped when it arrives.
-                    net.generation = 0;
-                    net.connecting = false;
-                    self.push_current(Line::event("Connection attempt cancelled."));
-                } else if had_reconnect {
-                    self.push_current(Line::event("Reconnect cancelled."));
-                } else {
-                    self.push_current(Line::error("Not connected."));
-                }
-            }
-            "reconnect" => {
-                let Some(ni) = self.require_net() else { return };
-                self.quit_now(ni, Some(opt(args).unwrap_or_else(|| "Reconnecting".into())));
-                let net = &mut self.networks[ni];
-                for b in &mut net.buffers {
-                    b.joined = false;
-                }
-                net.attempts = 0;
-                self.start_connection(ni, cx);
-            }
+            "disconnect" => self.disconnect(opt(args), cx),
+            "reconnect" => self.reconnect(opt(args), cx),
             "networks" => self.list_networks(),
-            "reload" => {
-                self.load_config();
-                self.push_current(Line::event(
-                    "Configuration reloaded. Open networks use it from their next connection.",
-                ));
-                self.list_networks();
-            }
-            "rawlog" => {
-                let Some(ni) = self.require_net() else { return };
-                let bi = self.networks[ni].buffer_for(BufferKind::Raw, RAW_TARGET);
-                let sel = self.selection_for(ni, bi);
-                self.set_selection(sel);
-                if self.networks[ni].buffers[bi].lines.is_empty() {
-                    self.push(
-                        ni,
-                        bi,
-                        Line::event(
-                            "Protocol lines from now on: << received, >> sent (secrets hidden).",
-                        ),
-                        Activity::None,
-                    );
-                }
-            }
+            "reload" => self.reload_config(),
+            "rawlog" => self.show_raw_log(),
             "nick" => {
                 if arg1.is_empty() {
                     return self.push_current(Line::error("Usage: /nick <nick>"));
@@ -1597,6 +1545,26 @@ impl Workspace {
                 ),
                 None => self.push_current(Line::error("/topic needs a channel")),
             },
+            "ctcp" => {
+                let Some(ni) = self.require_net() else { return };
+                let (cmd, cargs) = tail.split_once(' ').unwrap_or((tail, ""));
+                if arg1.is_empty() || cmd.is_empty() {
+                    return self
+                        .push_current(Line::error("Usage: /ctcp <target> <command> [args]"));
+                }
+                let cmd = cmd.to_ascii_uppercase();
+                let mut cargs = cargs.trim().to_string();
+                if cmd == "PING" && cargs.is_empty() {
+                    cargs = jiff::Timestamp::now().as_millisecond().to_string();
+                }
+                let body = if cargs.is_empty() {
+                    cmd
+                } else {
+                    format!("{cmd} {cargs}")
+                };
+                let line = format!("PRIVMSG {arg1} :\x01{body}\x01");
+                self.send(ni, ClientCommand::Raw(line.into_bytes()), cx);
+            }
             "quote" | "raw" => {
                 let Some(ni) = self.require_net() else { return };
                 self.send(ni, ClientCommand::Raw(args.as_bytes().to_vec()), cx);
@@ -1607,18 +1575,142 @@ impl Workspace {
             }
             "close" => self.close_current(cx),
             "clear" => self.current_buffer_mut().clear(),
-            "help" => {
-                self.push_current(Line::event(format!("Commands: /{}", COMMANDS.join(" /"))));
-                self.push_current(Line::event(
-                    "/connect <network> uses networks.toml; /server <host> connects anywhere.",
-                ));
-                self.push_current(Line::event("Anything else is sent to the server as-is."));
-            }
+            "help" => self.show_help(),
             _ => {
                 let Some(ni) = self.require_net() else { return };
                 self.send(ni, ClientCommand::Raw(rest.as_bytes().to_vec()), cx);
             }
         }
+    }
+
+    fn disconnect(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        let Some(ni) = self.require_net() else { return };
+        let net = &mut self.networks[ni];
+        let had_reconnect = net.reconnect.take().is_some();
+        net.attempts = 0;
+        if net.is_online() {
+            self.send(ni, ClientCommand::Quit(reason), cx);
+        } else if net.connecting {
+            // Invalidate the attempt; its transport is dropped when it arrives.
+            net.generation = 0;
+            net.connecting = false;
+            self.push_current(Line::event("Connection attempt cancelled."));
+        } else if had_reconnect {
+            self.push_current(Line::event("Reconnect cancelled."));
+        } else {
+            self.push_current(Line::error("Not connected."));
+        }
+    }
+
+    fn reconnect(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
+        let Some(ni) = self.require_net() else { return };
+        self.quit_now(ni, Some(reason.unwrap_or_else(|| "Reconnecting".into())));
+        let net = &mut self.networks[ni];
+        for b in &mut net.buffers {
+            b.joined = false;
+        }
+        net.attempts = 0;
+        self.start_connection(ni, cx);
+    }
+
+    fn reload_config(&mut self) {
+        self.load_config();
+        self.push_current(Line::event(
+            "Configuration reloaded. Open networks use it from their next connection.",
+        ));
+        self.list_networks();
+    }
+
+    fn show_raw_log(&mut self) {
+        let Some(ni) = self.require_net() else { return };
+        let bi = self.networks[ni].buffer_for(BufferKind::Raw, RAW_TARGET);
+        let sel = self.selection_for(ni, bi);
+        self.set_selection(sel);
+        if self.networks[ni].buffers[bi].lines.is_empty() {
+            self.push(
+                ni,
+                bi,
+                Line::event("Protocol lines from now on: << received, >> sent (secrets hidden)."),
+                Activity::None,
+            );
+        }
+    }
+
+    fn show_help(&mut self) {
+        self.push_current(Line::event(format!("Commands: /{}", COMMANDS.join(" /"))));
+        self.push_current(Line::event(
+            "/connect <network> uses networks.toml; /server <host> connects anywhere.",
+        ));
+        self.push_current(Line::event("Anything else is sent to the server as-is."));
+    }
+
+    fn open_config_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(paths) = &self.paths else {
+            return self.push_current(Line::error("No configuration directory."));
+        };
+        let dir = paths.config_dir.clone();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.push_current(Line::error(format!("Cannot create {}: {e}", dir.display())));
+        }
+        cx.open_with_system(&dir);
+    }
+
+    /// Put `text` into the input line, cursor at the end, and focus it.
+    fn set_input(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input
+            .update(cx, |i, cx| i.set_text(text.to_string(), cx));
+        self.completion = None;
+        self.history_pos = None;
+        self.focus_input(window, cx);
+    }
+
+    /// Jump to the buffer with the most important unread activity; among equals,
+    /// the nearest one after the current buffer.
+    fn jump_to_activity(&mut self, cx: &mut Context<Self>) {
+        let entries = self.entries();
+        let cur = entries
+            .iter()
+            .position(|s| *s == self.selected)
+            .unwrap_or(0);
+        let activity = |sel: &Selection| match sel {
+            Selection::Status => self.status.activity,
+            Selection::Buffer { net, target } => self
+                .net_index(*net)
+                .and_then(|ni| {
+                    let n = &self.networks[ni];
+                    n.find(target).map(|bi| n.buffers[bi].activity)
+                })
+                .unwrap_or_default(),
+        };
+        let n = entries.len();
+        let mut best: Option<(Activity, &Selection)> = None;
+        for d in 1..n {
+            let sel = &entries[(cur + d) % n];
+            let a = activity(sel);
+            if a > Activity::None && best.is_none_or(|(b, _)| a > b) {
+                best = Some((a, sel));
+            }
+        }
+        if let Some((_, sel)) = best {
+            let sel = sel.clone();
+            self.select(sel, cx);
+        }
+    }
+
+    fn scroll(&mut self, by: Scroll, cx: &mut Context<Self>) {
+        let list = self.current_buffer().list.clone();
+        let page = list.viewport_bounds().size.height;
+        let line = px(18.);
+        match by {
+            Scroll::Lines(n) => list.scroll_by(line * n as f32),
+            Scroll::Pages(n) => list.scroll_by((page - line * 2.).max(line) * n as f32),
+            Scroll::Top => list.scroll_to(ListOffset::default()),
+            Scroll::Bottom => list.scroll_to(ListOffset {
+                item_ix: usize::MAX,
+                offset_in_item: px(0.),
+            }),
+        }
+        cx.notify();
     }
 
     fn list_networks(&mut self) {
@@ -1711,11 +1803,593 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Handlers for the app actions in `actions.rs`.
+    fn register_actions(
+        &self,
+        el: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        // Most actions only touch state and need a re-render afterwards.
+        fn run<A: gpui::Action>(
+            cx: &mut Context<Workspace>,
+            f: impl Fn(&mut Workspace, &A, &mut Window, &mut Context<Workspace>) + 'static,
+        ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+            cx.listener(move |this, a: &A, window, cx| {
+                f(this, a, window, cx);
+                cx.notify();
+            })
+        }
+        el.on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::history_prev))
+            .on_action(cx.listener(Self::history_next))
+            .on_action(cx.listener(Self::complete))
+            .on_action(run(cx, |this, _: &NextBuffer, _, cx| this.cycle(1, cx)))
+            .on_action(run(cx, |this, _: &PrevBuffer, _, cx| this.cycle(-1, cx)))
+            .on_action(run(cx, |this, a: &SwitchToBuffer, _, cx| {
+                if let Some(sel) = this.entries().get(a.index) {
+                    this.select(sel.clone(), cx);
+                }
+            }))
+            .on_action(run(cx, |this, _: &JumpToActivity, _, cx| {
+                this.jump_to_activity(cx)
+            }))
+            .on_action(run(cx, |this, _: &CloseBuffer, _, cx| {
+                this.close_current(cx)
+            }))
+            .on_action(run(cx, |this, _: &ClearBuffer, _, _| {
+                this.current_buffer_mut().clear()
+            }))
+            .on_action(run(cx, |this, _: &input::Copy, _, cx| {
+                this.copy_selection(cx)
+            }))
+            .on_action(run(cx, |this, _: &ClearSelection, _, cx| {
+                this.clear_selection(cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollPageUp, _, cx| {
+                this.scroll(Scroll::Pages(-1), cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollPageDown, _, cx| {
+                this.scroll(Scroll::Pages(1), cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollLineUp, _, cx| {
+                this.scroll(Scroll::Lines(-1), cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollLineDown, _, cx| {
+                this.scroll(Scroll::Lines(1), cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollToTop, _, cx| {
+                this.scroll(Scroll::Top, cx)
+            }))
+            .on_action(run(cx, |this, _: &ScrollToBottom, _, cx| {
+                this.scroll(Scroll::Bottom, cx)
+            }))
+            .on_action(run(cx, |this, _: &NewConnection, window, cx| {
+                this.set_input("/server ", window, cx)
+            }))
+            .on_action(run(cx, |this, _: &Reconnect, _, cx| {
+                this.reconnect(None, cx)
+            }))
+            .on_action(run(cx, |this, _: &Disconnect, _, cx| {
+                this.disconnect(None, cx)
+            }))
+            .on_action(run(cx, |this, _: &ShowRawLog, _, _| this.show_raw_log()))
+            .on_action(run(cx, |this, _: &ListNetworks, _, _| this.list_networks()))
+            .on_action(run(cx, |this, _: &ReloadConfig, _, _| this.reload_config()))
+            .on_action(run(cx, |this, _: &OpenConfigFolder, _, cx| {
+                this.open_config_folder(cx)
+            }))
+            .on_action(run(cx, |this, _: &ToggleUserList, _, _| {
+                this.show_userlist = !this.show_userlist
+            }))
+            .on_action(run(cx, |_, _: &ToggleFullscreen, window, _| {
+                window.toggle_fullscreen()
+            }))
+            .on_action(run(cx, |this, _: &ShowHelp, _, _| this.show_help()))
+            .on_action(run(cx, |this, _: &About, _, _| {
+                this.push_current(Line::event(format!(
+                    "sanirc {} — an IRC client built with GPUI.",
+                    env!("CARGO_PKG_VERSION")
+                )))
+            }))
+            .on_action(run(cx, |this, _: &ToggleMenuBar, _, _| {
+                this.show_menubar = !this.show_menubar
+            }))
+            .on_action(run(cx, |this, a: &OpenMenuBar, window, cx| {
+                if a.index < MENU_BAR.len() {
+                    this.open_bar_menu(a.index, true, window, cx)
+                }
+            }))
+            .on_action(run(cx, |this, a: &RunCommand, _, cx| {
+                for line in a.command.lines() {
+                    this.execute(line, cx);
+                }
+            }))
+            .on_action(run(cx, |this, a: &InsertText, window, cx| {
+                this.input.update(cx, |i, cx| i.insert(&a.text, cx));
+                this.focus_input(window, cx);
+            }))
+            .on_action(run(cx, |_, a: &CopyText, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(a.text.clone()))
+            }))
+            .on_action(run(cx, |this, a: &SetInput, window, cx| {
+                this.set_input(&a.text, window, cx)
+            }))
+            .on_action(cx.listener(Self::quit))
+    }
+
     fn quit(&mut self, _: &Quit, _window: &mut Window, cx: &mut Context<Self>) {
         for ni in 0..self.networks.len() {
             self.quit_now(ni, None);
         }
         cx.quit();
+    }
+
+    // ---------------------------------------------------------------- menus
+
+    fn open_menu(
+        &mut self,
+        items: Vec<MenuItem>,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<PopupMenu> {
+        let menu = cx.new(|cx| PopupMenu::new(items, cx));
+        let events = cx.subscribe_in(&menu, window, |this, _, ev: &MenuEvent, window, cx| {
+            match ev {
+                MenuEvent::Dismiss => this.close_menu(window, cx),
+                MenuEvent::Neighbor(delta) => {
+                    if let Some(i) = this.menu.as_ref().and_then(|m| m.bar) {
+                        let n = MENU_BAR.len() as isize;
+                        let next = (i as isize + delta).rem_euclid(n) as usize;
+                        this.open_bar_menu(next, true, window, cx);
+                    }
+                }
+                MenuEvent::Activate(action) => {
+                    let action = action.boxed_clone();
+                    // Focus goes back to the input first, so the action is
+                    // dispatched from there and reaches the workspace.
+                    this.close_menu(window, cx);
+                    window.dispatch_action(action, cx);
+                }
+            }
+        });
+        window.focus(&menu.focus_handle(cx));
+        self.menu = Some(OpenMenu {
+            menu: menu.clone(),
+            position,
+            bar: None,
+            _events: events,
+        });
+        cx.notify();
+        menu
+    }
+
+    /// Open menu bar menu `index` below its title. `keyboard`: highlight the
+    /// first item, as when opened with Alt+letter, F10 or the arrow keys.
+    fn open_bar_menu(
+        &mut self,
+        index: usize,
+        keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self.bar_titles.borrow()[index];
+        let position = if self.show_menubar && title.size.width > px(0.) {
+            title.bottom_left()
+        } else {
+            point(px(4.), px(4.))
+        };
+        let items = self.bar_menu(index, cx);
+        // Replace any open menu without moving focus back to the input.
+        self.menu = None;
+        let menu = self.open_menu(items, position, window, cx);
+        if keyboard {
+            menu.update(cx, |m, cx| m.select_first(cx));
+        }
+        if let Some(open) = &mut self.menu {
+            open.bar = Some(index);
+        }
+    }
+
+    /// The menu bar title under `pos`, if any.
+    fn bar_title_at(&self, pos: Point<Pixels>) -> Option<usize> {
+        if !self.show_menubar {
+            return None;
+        }
+        self.bar_titles
+            .borrow()
+            .iter()
+            .position(|b| b.contains(&pos))
+    }
+
+    fn backdrop_mouse_down(
+        &mut self,
+        ev: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open_bar = self.menu.as_ref().and_then(|m| m.bar);
+        match self.bar_title_at(ev.position) {
+            // Clicking another title switches menus; the open one's closes it.
+            Some(i) if open_bar.is_some() && open_bar != Some(i) => {
+                self.open_bar_menu(i, false, window, cx)
+            }
+            Some(i) if open_bar.is_none() && ev.button == MouseButton::Left => {
+                self.close_menu(window, cx);
+                self.open_bar_menu(i, false, window, cx)
+            }
+            _ => self.close_menu(window, cx),
+        }
+    }
+
+    /// With a menu bar menu open, hovering another title opens that one.
+    fn backdrop_mouse_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(open_bar) = self.menu.as_ref().and_then(|m| m.bar) else {
+            return;
+        };
+        if let Some(i) = self.bar_title_at(ev.position)
+            && i != open_bar
+        {
+            self.open_bar_menu(i, false, window, cx);
+        }
+    }
+
+    fn render_menubar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let open_bar = self.menu.as_ref().and_then(|m| m.bar);
+        div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .px_1()
+            .py(px(2.))
+            .bg(theme::panel())
+            .border_b_1()
+            .border_color(theme::border())
+            .children(MENU_BAR.iter().enumerate().map(|(i, (name, _))| {
+                let titles = self.bar_titles.clone();
+                let (first, rest) = name.split_at(1);
+                div()
+                    .id(("menubar", i))
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .px_2()
+                    .py(px(1.))
+                    .rounded_sm()
+                    .when(open_bar == Some(i), |d| d.bg(theme::selection()))
+                    .hover(|s| s.bg(theme::selection()))
+                    .child(div().underline().child(first.to_string()))
+                    .child(rest.to_string())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            this.open_bar_menu(i, false, window, cx)
+                        }),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| titles.borrow_mut()[i] = bounds,
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+            }))
+            .child(
+                self.buffer_info()
+                    .ml_4()
+                    .pl_3()
+                    .pr_2()
+                    .border_l_1()
+                    .border_color(theme::border()),
+            )
+    }
+
+    /// Contents of menu bar menu `index`, reflecting the current state.
+    fn bar_menu(&self, index: usize, cx: &App) -> Vec<MenuItem> {
+        let net = self.current_net().map(|ni| &self.networks[ni]);
+        let online = net.is_some_and(Network::is_online);
+        let run = |command: String| RunCommand { command };
+        match index {
+            0 => {
+                let networks: Vec<MenuItem> = self
+                    .config
+                    .networks
+                    .networks
+                    .iter()
+                    .map(|e| MenuItem::action(e.name.clone(), run(format!("/connect {}", e.name))))
+                    .collect();
+                let connect = if networks.is_empty() {
+                    MenuItem::submenu(
+                        "Connect",
+                        vec![
+                            MenuItem::action("No networks configured", ListNetworks).disabled(true),
+                        ],
+                    )
+                } else {
+                    MenuItem::submenu("Connect", networks)
+                };
+                vec![
+                    connect,
+                    MenuItem::action("New connection…", NewConnection),
+                    MenuItem::separator(),
+                    MenuItem::action("Networks", ListNetworks),
+                    MenuItem::action("Reload configuration", ReloadConfig),
+                    MenuItem::action("Open configuration folder", OpenConfigFolder)
+                        .disabled(self.paths.is_none()),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit", Quit),
+                ]
+            }
+            1 => {
+                let busy =
+                    net.is_some_and(|n| n.is_online() || n.connecting || n.reconnect.is_some());
+                vec![
+                    MenuItem::action("Reconnect", Reconnect).disabled(net.is_none()),
+                    MenuItem::action("Disconnect", Disconnect).disabled(!busy),
+                    MenuItem::action("Raw log", ShowRawLog).disabled(net.is_none()),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "Join channel…",
+                        SetInput {
+                            text: "/join #".into(),
+                        },
+                    )
+                    .disabled(!online),
+                    MenuItem::action(
+                        "Change nick…",
+                        SetInput {
+                            text: "/nick ".into(),
+                        },
+                    ),
+                    MenuItem::separator(),
+                    MenuItem::action("List networks", ListNetworks),
+                ]
+            }
+            2 => {
+                let buf = self.current_buffer();
+                let channel = buf.kind == BufferKind::Channel;
+                let has_selection =
+                    buf.selection.is_some() || !self.input.read(cx).text().is_empty();
+                let mut items = vec![
+                    MenuItem::action("Copy", input::Copy).disabled(!has_selection),
+                    MenuItem::separator(),
+                    MenuItem::action("Next buffer", NextBuffer),
+                    MenuItem::action("Previous buffer", PrevBuffer),
+                    MenuItem::action("Jump to activity", JumpToActivity),
+                    MenuItem::separator(),
+                ];
+                if channel {
+                    let name = net.map(|n| n.decode(&buf.target)).unwrap_or_default();
+                    items.push(if buf.joined {
+                        MenuItem::action("Part", run(format!("/part {name}")))
+                    } else {
+                        MenuItem::action("Rejoin", run(format!("/join {name}"))).disabled(!online)
+                    });
+                    items.push(
+                        MenuItem::action(
+                            "Set topic…",
+                            SetInput {
+                                text: "/topic ".into(),
+                            },
+                        )
+                        .disabled(!buf.joined),
+                    );
+                    items.push(MenuItem::separator());
+                }
+                items.extend([
+                    MenuItem::action("Clear", ClearBuffer),
+                    MenuItem::action("Close", CloseBuffer).disabled(self.current().is_none()),
+                ]);
+                items
+            }
+            3 => vec![
+                MenuItem::action("Menu bar", ToggleMenuBar).checked(self.show_menubar),
+                MenuItem::action("User list", ToggleUserList).checked(self.show_userlist),
+                MenuItem::action("Fullscreen", ToggleFullscreen),
+                MenuItem::separator(),
+                MenuItem::action("Scroll to top", ScrollToTop),
+                MenuItem::action("Scroll to bottom", ScrollToBottom),
+            ],
+            _ => vec![
+                MenuItem::action("Commands", ShowHelp),
+                MenuItem::separator(),
+                MenuItem::action("About sanirc", About),
+            ],
+        }
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            self.focus_input(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The open menu over a transparent backdrop that closes it on any click
+    /// outside and keeps that click from reaching the UI underneath.
+    fn render_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open = self.menu.as_ref()?;
+        let size = window.viewport_size();
+        Some(
+            deferred(
+                anchored().position(point(px(0.), px(0.))).child(
+                    div()
+                        .id("menu-backdrop")
+                        .w(size.width)
+                        .h(size.height)
+                        .occlude()
+                        .on_any_mouse_down(cx.listener(Self::backdrop_mouse_down))
+                        .on_mouse_move(cx.listener(Self::backdrop_mouse_move))
+                        .child(
+                            anchored()
+                                .position(open.position)
+                                .snap_to_window_with_margin(px(4.))
+                                .child(open.menu.clone()),
+                        ),
+                ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    /// Context menu for the selected buffer.
+    fn buffer_menu(&self) -> Vec<MenuItem> {
+        let clear = || MenuItem::action("Clear", ClearBuffer);
+        let Some((ni, bi)) = self.current() else {
+            return vec![
+                MenuItem::action("Networks", ListNetworks),
+                MenuItem::action("Reload configuration", ReloadConfig),
+                MenuItem::action("Open configuration folder", OpenConfigFolder),
+                MenuItem::separator(),
+                clear(),
+            ];
+        };
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        let online = net.is_online();
+        let run = |command: String| RunCommand { command };
+        let mut items = match b.kind {
+            BufferKind::Server => {
+                let busy = online || net.connecting || net.reconnect.is_some();
+                return vec![
+                    MenuItem::action("Reconnect", Reconnect),
+                    MenuItem::action("Disconnect", Disconnect).disabled(!busy),
+                    MenuItem::action("Raw log", ShowRawLog),
+                    MenuItem::separator(),
+                    MenuItem::action(
+                        "Join channel…",
+                        SetInput {
+                            text: "/join #".into(),
+                        },
+                    )
+                    .disabled(!online),
+                    clear(),
+                    MenuItem::separator(),
+                    MenuItem::action("Close network", CloseBuffer),
+                ];
+            }
+            BufferKind::Channel => {
+                let name = net.decode(&b.target);
+                vec![
+                    if b.joined {
+                        MenuItem::action("Part", run(format!("/part {name}")))
+                    } else {
+                        MenuItem::action("Rejoin", run(format!("/join {name}"))).disabled(!online)
+                    },
+                    MenuItem::action(
+                        "Set topic…",
+                        SetInput {
+                            text: "/topic ".into(),
+                        },
+                    )
+                    .disabled(!b.joined),
+                ]
+            }
+            BufferKind::Query => {
+                let nick = net.decode(&b.target);
+                vec![MenuItem::action("Whois", run(format!("/whois {nick}"))).disabled(!online)]
+            }
+            BufferKind::Raw | BufferKind::Status => Vec::new(),
+        };
+        items.extend([
+            clear(),
+            MenuItem::separator(),
+            MenuItem::action("Close", CloseBuffer),
+        ]);
+        items
+    }
+
+    /// Context menu for a nick in the user list of the selected channel.
+    fn nick_menu(&self, nick: &str, mask: Option<&str>, cx: &App) -> Vec<MenuItem> {
+        let run = |command: String| RunCommand { command };
+        let mut items = vec![
+            MenuItem::action("Open query", run(format!("/query {nick}"))),
+            MenuItem::action("Whois", run(format!("/whois {nick}"))),
+            MenuItem::action(
+                "Mention",
+                InsertText {
+                    text: if self.input.read(cx).text().is_empty() {
+                        format!("{nick}: ")
+                    } else {
+                        nick.to_string()
+                    },
+                },
+            ),
+            MenuItem::separator(),
+            MenuItem::action(
+                "Copy nick",
+                CopyText {
+                    text: nick.to_string(),
+                },
+            ),
+        ];
+        if let Some(mask) = mask {
+            items.push(MenuItem::action(
+                "Copy hostmask",
+                CopyText {
+                    text: mask.to_string(),
+                },
+            ));
+        }
+        items.push(MenuItem::separator());
+        items.push(MenuItem::submenu(
+            "CTCP",
+            ["Version", "Ping", "Time"]
+                .into_iter()
+                .map(|c| {
+                    MenuItem::action(c, run(format!("/ctcp {nick} {}", c.to_ascii_uppercase())))
+                })
+                .collect(),
+        ));
+
+        if let Some((ni, bi)) = self.current() {
+            let net = &self.networks[ni];
+            let chan = net.decode(&net.buffers[bi].target);
+            let st = net.conn.state();
+            let own = &st.nick;
+            let can_op = st
+                .members(&net.buffers[bi].target)
+                .into_iter()
+                .find(|(u, _)| net.same_name(&u.nick, own))
+                .is_some_and(|(_, m)| m.modes.iter().any(|x| b"qaoh".contains(x)));
+            let ban = match mask.and_then(|m| m.split_once('@')) {
+                Some((_, host)) => format!("*!*@{host}"),
+                None => format!("{nick}!*@*"),
+            };
+            let mode = |flag: &str| run(format!("/quote MODE {chan} {flag} {nick}"));
+            items.push(
+                MenuItem::submenu(
+                    "Operator",
+                    vec![
+                        MenuItem::action("Op", mode("+o")),
+                        MenuItem::action("Deop", mode("-o")),
+                        MenuItem::action("Voice", mode("+v")),
+                        MenuItem::action("Devoice", mode("-v")),
+                        MenuItem::separator(),
+                        MenuItem::action("Kick", run(format!("/quote KICK {chan} {nick}"))),
+                        MenuItem::action("Ban", run(format!("/quote MODE {chan} +b {ban}"))),
+                        MenuItem::action(
+                            "Kick and ban",
+                            run(format!(
+                                "/quote MODE {chan} +b {ban}\n/quote KICK {chan} {nick}"
+                            )),
+                        ),
+                    ],
+                )
+                .disabled(!can_op),
+            );
+        }
+        items
     }
 
     // --------------------------------------------------------------- render
@@ -1795,14 +2469,27 @@ impl Workspace {
             .hover(|s| s.bg(theme::selection()))
             .cursor_pointer()
             .child(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.select(sel.clone(), cx);
-                this.focus_input(window, cx);
-            }))
+            .on_click({
+                let sel = sel.clone();
+                cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.select(sel.clone(), cx);
+                    this.focus_input(window, cx);
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.select(sel.clone(), cx);
+                    let items = this.buffer_menu();
+                    this.open_menu(items, ev.position, window, cx);
+                }),
+            )
             .into_any_element()
     }
 
-    fn render_header(&self) -> impl IntoElement {
+    /// Title, topic and lag of the selected buffer: the right part of the menu
+    /// bar, or a row of its own when the menu bar is hidden.
+    fn buffer_info(&self) -> gpui::Div {
         let (title, topic, lag) = match self.current() {
             None => (SharedString::from("sanirc"), String::new(), None),
             Some((ni, bi)) => {
@@ -1828,14 +2515,10 @@ impl Workspace {
         };
         div()
             .flex()
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap_3()
-            .h(px(36.))
-            .px_3()
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
             .child(
                 div()
                     .flex_none()
@@ -1856,6 +2539,19 @@ impl Workspace {
                     .text_color(theme::dim())
                     .child(format!("lag {} ms", l.as_millis()))
             }))
+    }
+
+    fn render_header(&self) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(px(30.))
+            .px_3()
+            .bg(theme::panel())
+            .border_b_1()
+            .border_color(theme::border())
+            .child(self.buffer_info())
     }
 
     fn render_line(
@@ -1936,6 +2632,9 @@ impl Workspace {
     }
 
     fn render_userlist(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.show_userlist {
+            return None;
+        }
         let (ni, bi) = self.current()?;
         let members = {
             let net = &self.networks[ni];
@@ -1945,7 +2644,7 @@ impl Workspace {
             }
             let st = net.conn.state();
             let prefix = st.isupport.prefix();
-            let mut members: Vec<(usize, String, SharedString, Hsla)> = st
+            let mut members: Vec<(usize, String, UserRow)> = st
                 .members(&b.target)
                 .into_iter()
                 .map(|(u, m)| {
@@ -1956,21 +2655,25 @@ impl Workspace {
                         .map(|s| (s as char).to_string())
                         .unwrap_or_default();
                     let nick = net.decode(&u.nick);
-                    (
-                        rank,
-                        nick.to_lowercase(),
-                        format!("{sym}{nick}").into(),
-                        theme::nick_color(&u.nick),
-                    )
+                    let mask = match (&u.user, &u.host) {
+                        (Some(user), Some(host)) => {
+                            Some(format!("{nick}!{}@{}", net.decode(user), net.decode(host)))
+                        }
+                        _ => None,
+                    };
+                    let row = UserRow {
+                        display: format!("{sym}{nick}").into(),
+                        color: theme::nick_color(&u.nick),
+                        nick,
+                        mask,
+                    };
+                    (rank, row.nick.to_lowercase(), row)
                 })
                 .collect();
             members.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
             members
         };
-        self.userlist = members
-            .into_iter()
-            .map(|(_, _, name, color)| (name, color))
-            .collect();
+        self.userlist = members.into_iter().map(|(_, _, row)| row).collect();
         let count = self.userlist.len();
         Some(
             div()
@@ -1992,15 +2695,41 @@ impl Workspace {
                     uniform_list(
                         "userlist",
                         count,
-                        cx.processor(|this, range: Range<usize>, _window, _cx| {
+                        cx.processor(|this, range: Range<usize>, _window, cx| {
                             range
                                 .filter_map(|i| this.userlist.get(i))
-                                .map(|(name, color)| {
+                                .map(|row| {
+                                    let nick = row.nick.clone();
+                                    let mask = row.mask.clone();
                                     div()
                                         .px_3()
                                         .truncate()
-                                        .text_color(*color)
-                                        .child(name.clone())
+                                        .text_color(row.color)
+                                        .hover(|s| s.bg(theme::selection()))
+                                        .child(row.display.clone())
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener({
+                                                let nick = nick.clone();
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    if ev.click_count == 2 {
+                                                        this.execute(&format!("/query {nick}"), cx);
+                                                        this.focus_input(window, cx);
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            cx.listener(
+                                                move |this, ev: &MouseDownEvent, window, cx| {
+                                                    let items =
+                                                        this.nick_menu(&nick, mask.as_deref(), cx);
+                                                    this.open_menu(items, ev.position, window, cx);
+                                                },
+                                            ),
+                                        )
                                 })
                                 .collect::<Vec<_>>()
                         }),
@@ -2033,22 +2762,14 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_state = self.current_buffer().list.clone();
         let userlist = self.render_userlist(cx);
-        div()
+        let root = div()
             .id("workspace")
             .key_context("Workspace")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::submit))
-            .on_action(cx.listener(Self::history_prev))
-            .on_action(cx.listener(Self::history_next))
-            .on_action(cx.listener(Self::complete))
-            .on_action(cx.listener(|this, _: &NextBuffer, _, cx| this.cycle(1, cx)))
-            .on_action(cx.listener(|this, _: &PrevBuffer, _, cx| this.cycle(-1, cx)))
-            .on_action(cx.listener(Self::quit))
-            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy_selection(cx)))
-            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| this.clear_selection(cx)))
+            .track_focus(&self.focus_handle);
+        self.register_actions(root, cx)
             .size_full()
             .flex()
             .flex_col()
@@ -2056,7 +2777,13 @@ impl Render for Workspace {
             .text_color(theme::text())
             .font_family(theme::font_family())
             .text_size(px(14.))
-            .child(self.render_header())
+            .map(|d| {
+                if self.show_menubar {
+                    d.child(self.render_menubar(cx))
+                } else {
+                    d.child(self.render_header())
+                }
+            })
             .child(
                 div()
                     .flex()
@@ -2094,6 +2821,7 @@ impl Render for Workspace {
                     )
                     .children(userlist),
             )
+            .children(self.render_menu(window, cx))
     }
 }
 

@@ -1,7 +1,9 @@
 //! sanirc — desktop IRC client.
 
+mod actions;
 mod buffer;
 mod input;
+mod menu;
 mod network;
 mod selection;
 mod theme;
@@ -30,7 +32,8 @@ fn main() {
     let paths = sanirc_config::Paths::resolve(config_dir);
 
     Application::new().run(move |cx: &mut App| {
-        workspace::bind_keys(cx);
+        actions::bind_keys(cx);
+        menu::bind_keys(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
