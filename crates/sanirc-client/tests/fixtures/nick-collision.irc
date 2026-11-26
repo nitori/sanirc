@@ -1,0 +1,28 @@
+# A server without CAP support, a server password, and nick fallbacks.
+config nick=alice alt=alice2 pass=hunter2 throttle=off
+connect
+C: CAP LS 302
+C: PASS hunter2
+C: NICK alice
+C: USER alice 0 * alice
+C!
+
+S: :srv 421 * CAP :Unknown command
+S: :srv 433 * alice :Nickname is already in use
+C: NICK alice2
+S: :srv 433 * alice2 :Nickname is already in use
+C: NICK alice_
+S: :srv 433 * alice_ :Nickname is already in use
+C: NICK alice__
+C!
+S: :srv 001 alice__ :Welcome
+S: :srv 422 alice__ :MOTD File is missing
+E: Registered alice__
+A: nick alice__
+
+# After registration, a nick clash is only reported.
+X: nick alice
+C: NICK alice
+S: :srv 433 alice__ alice :Nickname is already in use
+C!
+A: nick alice__

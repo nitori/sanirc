@@ -1,0 +1,126 @@
+use std::time::Duration;
+
+use jiff::Timestamp;
+use sanirc_proto::{Message, ModeChange, Source, Tags};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageKind {
+    Privmsg,
+    Notice,
+    Action,
+    /// A CTCP request (PRIVMSG) other than ACTION. `text` holds its parameters.
+    Ctcp {
+        command: Vec<u8>,
+    },
+    /// A CTCP reply (NOTICE). `text` holds its parameters.
+    CtcpReply {
+        command: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageEvent {
+    pub kind: MessageKind,
+    pub source: Option<Source>,
+    pub target: Vec<u8>,
+    pub text: Vec<u8>,
+    pub tags: Tags,
+    /// From the `time` tag (server-time), if present.
+    pub time: Option<Timestamp>,
+    /// Sent by us (e.g. echoed back by the server).
+    pub from_self: bool,
+}
+
+/// Everything the connection reports to the application.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// Every received line, for the raw log.
+    RawIn(Vec<u8>),
+    /// Every sent line (without CRLF), with secrets redacted.
+    RawOut(Vec<u8>),
+    /// Registration finished (end of MOTD).
+    Registered {
+        nick: Vec<u8>,
+    },
+    /// The set of enabled capabilities changed.
+    Caps {
+        enabled: Vec<String>,
+    },
+    Message(MessageEvent),
+    Joined {
+        channel: Vec<u8>,
+        source: Source,
+        account: Option<Vec<u8>>,
+        realname: Option<Vec<u8>>,
+        is_self: bool,
+    },
+    Parted {
+        channel: Vec<u8>,
+        source: Source,
+        reason: Option<Vec<u8>>,
+        is_self: bool,
+    },
+    Kicked {
+        channel: Vec<u8>,
+        by: Option<Source>,
+        target: Vec<u8>,
+        reason: Option<Vec<u8>>,
+        is_self: bool,
+    },
+    /// `channels`: the channels the user shared with us, for routing.
+    Quit {
+        source: Source,
+        reason: Option<Vec<u8>>,
+        channels: Vec<Vec<u8>>,
+    },
+    NickChanged {
+        old: Vec<u8>,
+        new: Vec<u8>,
+        is_self: bool,
+        channels: Vec<Vec<u8>>,
+    },
+    /// `changed`: a live TOPIC change rather than the topic sent on join.
+    Topic {
+        channel: Vec<u8>,
+        topic: Vec<u8>,
+        by: Option<Vec<u8>>,
+        changed: bool,
+    },
+    TopicWhoTime {
+        channel: Vec<u8>,
+        setter: Vec<u8>,
+        time: Option<Timestamp>,
+    },
+    Mode {
+        target: Vec<u8>,
+        source: Option<Source>,
+        changes: Vec<ModeChange>,
+    },
+    /// The member list of a channel is complete (end of NAMES).
+    Names {
+        channel: Vec<u8>,
+    },
+    Away {
+        source: Source,
+        message: Option<Vec<u8>>,
+    },
+    Account {
+        source: Source,
+        account: Option<Vec<u8>>,
+    },
+    HostChanged {
+        source: Source,
+        user: Vec<u8>,
+        host: Vec<u8>,
+    },
+    /// Round-trip time of a lag-check PING.
+    Lag(Duration),
+    /// Any other server message (numerics, MOTD, errors, …) for display.
+    ServerText(Message),
+    /// A local problem: invalid command, encoding error, …
+    Error(String),
+    Disconnected {
+        reason: String,
+        requested: bool,
+    },
+}

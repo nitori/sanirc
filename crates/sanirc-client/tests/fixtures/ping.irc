@@ -1,0 +1,22 @@
+# PING/PONG, lag measurement, and ping timeout.
+config nick=alice throttle=off ping_interval=30s ping_timeout=120s
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+S: PING :abc
+C: PONG abc
+
+T: +30s
+C: PING sanirc-lag-1
+T: +1s
+S: :srv PONG srv :sanirc-lag-1
+E: Lag 1000ms
+
+# Silence for longer than the timeout.
+T: +150s
+E: Disconnected ping timeout (120s)
+A: closed
+C!

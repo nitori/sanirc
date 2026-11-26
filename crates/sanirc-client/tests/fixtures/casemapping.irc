@@ -1,0 +1,20 @@
+# State is re-keyed when CASEMAPPING changes from the rfc1459 default to ascii.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :hi
+S: :alice!a@h JOIN #Chan[1]
+S: :srv 353 alice = #Chan[1] :alice Bob[x]
+S: :srv 366 alice #chan{1} :End of /NAMES list.
+E: Joined #Chan[1] alice (self)
+E: Names #chan{1}
+# rfc1459: [] and {} are the same.
+A: members #chan{1} Bob[x] alice
+
+S: :srv 005 alice CASEMAPPING=ascii :are supported
+A: members #chan[1] Bob[x] alice
+A: nochannel #chan{1}
+
+S: :BOB[X]!b@h NICK bobby
+E: Nick BOB[X] -> bobby
+A: members #CHAN[1] alice bobby

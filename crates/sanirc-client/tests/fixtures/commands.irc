@@ -1,0 +1,38 @@
+# Outgoing commands: newline splitting, actions, raw lines, local echo, and quit.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+X: msg #c first line\nsecond line
+C: PRIVMSG #c :first line
+C: PRIVMSG #c :second line
+E: Message PRIVMSG alice -> #c: first line (self)
+E: Message PRIVMSG alice -> #c: second line (self)
+
+X: me #c waves
+C: PRIVMSG #c :\x01ACTION waves\x01
+E: Message ACTION alice -> #c: waves (self)
+
+X: raw PRIVMSG #c :ok
+C: PRIVMSG #c ok
+X: raw :onlysource
+E: Error invalid raw line: missing command
+X: raw BAD-VERB x
+E: Error invalid raw line: invalid command
+
+X: join #secret key
+C: JOIN #secret key
+X: topic #secret new topic
+C: TOPIC #secret :new topic
+
+X: quit bye
+C: QUIT bye
+# A second quit is ignored.
+X: quit
+C!
+S: ERROR :Closing link
+A: open
+E!

@@ -1,0 +1,16 @@
+[package]
+name = "sanirc-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-channel = "2.5.0"
+async-io = "2.6.0"
+async-net = "2.0.0"
+futures-lite = "2.6.1"
+futures-rustls = { version = "0.26.0", default-features = false, features = ["ring", "tls12", "logging"] }
+rustls-platform-verifier = "0.7.1"
+sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
+
+[lints]
+workspace = true

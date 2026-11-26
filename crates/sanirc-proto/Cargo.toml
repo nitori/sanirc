@@ -1,0 +1,12 @@
+[package]
+name = "sanirc-proto"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+proptest = "1.12.0"

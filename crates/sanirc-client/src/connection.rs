@@ -1,0 +1,1197 @@
+use std::borrow::Cow;
+use std::collections::{HashSet, VecDeque};
+use std::time::Instant;
+
+use jiff::Timestamp;
+use sanirc_proto::isupport::ModeKind;
+use sanirc_proto::mode::{parse_channel_modes, parse_user_modes};
+use sanirc_proto::numeric::*;
+use sanirc_proto::split::{LINE_LIMIT, split_text, text_budget};
+use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, ctcp};
+
+use crate::command::ClientCommand;
+use crate::config::ConnectionConfig;
+use crate::decode::Decoder;
+use crate::event::{Event, MessageEvent, MessageKind};
+use crate::state::{Channel, Member, State};
+use crate::throttle::Throttle;
+
+/// Conservative size assumptions for our own prefix when it is not known yet.
+const ASSUMED_USER_LEN: usize = 10;
+const ASSUMED_HOST_LEN: usize = 63;
+/// Keep CAP REQ / JOIN lists well below the line limit.
+const LIST_LINE_BUDGET: usize = 400;
+/// Give up on automatic nick fallbacks after this many extra attempts.
+const MAX_NICK_FALLBACKS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Registering,
+    Registered,
+    Closed,
+}
+
+#[derive(Debug, Default)]
+struct CapState {
+    /// CAP LS entries accumulated across multi-line replies.
+    ls_names: Vec<String>,
+    /// Outstanding CAP REQ lines.
+    pending: Vec<Vec<String>>,
+    /// `CAP END` sent (or negotiation otherwise over).
+    ended: bool,
+}
+
+/// One IRC connection, from transport-connected to closed.
+///
+/// Drive it with the `handle_*` methods and drain [`poll_transmit`](Self::poll_transmit),
+/// [`poll_event`](Self::poll_event) and [`poll_timeout`](Self::poll_timeout) afterwards.
+#[derive(Debug)]
+pub struct Connection {
+    config: ConnectionConfig,
+    state: State,
+    phase: Phase,
+    lines: LineBuffer,
+    priority: VecDeque<Vec<u8>>,
+    queue: VecDeque<Vec<u8>>,
+    events: VecDeque<Event>,
+    throttle: Option<Throttle>,
+    decoder: Decoder,
+    last_recv: Instant,
+    next_lag_check: Option<Instant>,
+    lag_probe: Option<(String, Instant)>,
+    lag_seq: u64,
+    cap: CapState,
+    nick_attempt: usize,
+    welcomed: bool,
+    quit_requested: bool,
+    names_in_progress: HashSet<IrcKey>,
+}
+
+impl Connection {
+    pub fn new(config: ConnectionConfig, now: Instant) -> Self {
+        let throttle = config.throttle.map(|t| Throttle::new(t, now));
+        let decoder = Decoder::new(config.fallback_encoding);
+        let state = State {
+            nick: config.nick.as_bytes().to_vec(),
+            ..State::default()
+        };
+        Self {
+            config,
+            state,
+            phase: Phase::Idle,
+            lines: LineBuffer::new(),
+            priority: VecDeque::new(),
+            queue: VecDeque::new(),
+            events: VecDeque::new(),
+            throttle,
+            decoder,
+            last_recv: now,
+            next_lag_check: None,
+            lag_probe: None,
+            lag_seq: 0,
+            cap: CapState::default(),
+            nick_attempt: 0,
+            welcomed: false,
+            quit_requested: false,
+            names_in_progress: HashSet::new(),
+        }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    pub fn config(&self) -> &ConnectionConfig {
+        &self.config
+    }
+
+    pub fn decoder(&self) -> &Decoder {
+        &self.decoder
+    }
+
+    /// Decode bytes from this connection using its encoding policy.
+    pub fn decode<'a>(&self, bytes: &'a [u8]) -> Cow<'a, str> {
+        self.decoder.decode(bytes)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.phase == Phase::Closed
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(self.phase, Phase::Registering | Phase::Registered)
+    }
+
+    // ---------------------------------------------------------------- inputs
+
+    /// The transport is up: start registration.
+    pub fn handle_connected(&mut self, now: Instant) {
+        if self.phase != Phase::Idle {
+            return;
+        }
+        self.phase = Phase::Registering;
+        self.last_recv = now;
+        self.enqueue(Message::new("CAP", ["LS", "302"]), false);
+        if let Some(pass) = self.config.password.clone() {
+            self.enqueue(Message::new("PASS", [pass]), false);
+        }
+        let nick = self.config.nick.clone();
+        self.state.nick = nick.as_bytes().to_vec();
+        self.enqueue(Message::new("NICK", [nick]), false);
+        let user = Message::new(
+            "USER",
+            [
+                self.config.username.clone(),
+                "0".into(),
+                "*".into(),
+                self.config.realname.clone(),
+            ],
+        );
+        self.enqueue(user, false);
+    }
+
+    /// Bytes received from the transport.
+    pub fn handle_bytes(&mut self, data: &[u8], now: Instant) {
+        if !self.is_open() {
+            return;
+        }
+        self.last_recv = now;
+        self.lines.push(data);
+        while let Some(line) = self.lines.next_line() {
+            self.events.push_back(Event::RawIn(line.clone()));
+            match Message::parse(&line) {
+                Ok(msg) => self.handle_message(msg, now),
+                Err(e) => self
+                    .events
+                    .push_back(Event::Error(format!("unparseable line: {e}"))),
+            }
+            if !self.is_open() {
+                break;
+            }
+        }
+    }
+
+    /// The transport closed or failed.
+    pub fn handle_closed(&mut self, reason: impl Into<String>) {
+        if self.phase == Phase::Closed {
+            return;
+        }
+        self.close(reason.into());
+    }
+
+    /// Call when the deadline from [`poll_timeout`](Self::poll_timeout) is reached.
+    pub fn handle_timeout(&mut self, now: Instant) {
+        if !self.is_open() {
+            return;
+        }
+        if now >= self.last_recv + self.config.ping_timeout {
+            let secs = self.config.ping_timeout.as_secs();
+            self.close(format!("ping timeout ({secs}s)"));
+            return;
+        }
+        if let Some(due) = self.next_lag_check
+            && now >= due
+        {
+            if self.lag_probe.is_none() {
+                self.lag_seq += 1;
+                let token = format!("sanirc-lag-{}", self.lag_seq);
+                self.enqueue(Message::new("PING", [token.clone()]), true);
+                self.lag_probe = Some((token, now));
+            }
+            self.next_lag_check = Some(now + self.config.ping_interval);
+        }
+    }
+
+    /// Something the user wants to do.
+    pub fn command(&mut self, cmd: ClientCommand) {
+        if !self.is_open() {
+            self.events.push_back(Event::Error("not connected".into()));
+            return;
+        }
+        match cmd {
+            ClientCommand::Join { channel, key } => {
+                let mut params = vec![channel];
+                params.extend(key);
+                self.enqueue(Message::new("JOIN", params), false);
+            }
+            ClientCommand::Part { channel, reason } => {
+                let mut params = vec![channel];
+                params.extend(reason.map(String::into_bytes));
+                self.enqueue(Message::new("PART", params), false);
+            }
+            ClientCommand::Privmsg { target, text } => {
+                self.send_text("PRIVMSG", &target, &text, false)
+            }
+            ClientCommand::Notice { target, text } => {
+                self.send_text("NOTICE", &target, &text, false)
+            }
+            ClientCommand::Action { target, text } => {
+                self.send_text("PRIVMSG", &target, &text, true)
+            }
+            ClientCommand::Topic { channel, topic } => {
+                let mut params = vec![channel];
+                params.extend(topic.map(String::into_bytes));
+                self.enqueue(Message::new("TOPIC", params), false);
+            }
+            ClientCommand::Nick(nick) => {
+                if self.phase == Phase::Registering {
+                    self.state.nick = nick.as_bytes().to_vec();
+                }
+                self.enqueue(Message::new("NICK", [nick]), false);
+            }
+            ClientCommand::Quit(reason) => {
+                // Idempotent: e.g. the UI quits, then the driver sees the command channel close.
+                if self.quit_requested {
+                    return;
+                }
+                self.quit_requested = true;
+                let params: Vec<Vec<u8>> = reason.map(String::into_bytes).into_iter().collect();
+                self.enqueue(Message::new("QUIT", params), true);
+            }
+            ClientCommand::Raw(line) => {
+                if line.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+                    self.events
+                        .push_back(Event::Error("raw line contains CR, LF or NUL".into()));
+                    return;
+                }
+                match Message::parse(&line) {
+                    Ok(msg) => {
+                        if msg.command.is("QUIT") {
+                            self.quit_requested = true;
+                        }
+                        self.enqueue(msg, false)
+                    }
+                    Err(e) => self
+                        .events
+                        .push_back(Event::Error(format!("invalid raw line: {e}"))),
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- outputs
+
+    /// Next line to write to the transport, respecting the throttle.
+    pub fn poll_transmit(&mut self, now: Instant) -> Option<Vec<u8>> {
+        let bytes = if let Some(b) = self.priority.pop_front() {
+            b
+        } else if !self.queue.is_empty() && self.throttle.as_ref().is_none_or(|t| t.can_send(now)) {
+            self.queue.pop_front()?
+        } else {
+            return None;
+        };
+        if let Some(t) = &mut self.throttle {
+            t.consume(now);
+        }
+        self.events.push_back(Event::RawOut(redact(&bytes)));
+        Some(bytes)
+    }
+
+    pub fn poll_event(&mut self) -> Option<Event> {
+        self.events.pop_front()
+    }
+
+    /// When [`handle_timeout`](Self::handle_timeout) should be called next.
+    pub fn poll_timeout(&self) -> Option<Instant> {
+        if !self.is_open() {
+            return None;
+        }
+        let mut deadline = self.last_recv + self.config.ping_timeout;
+        if let Some(t) = self.next_lag_check {
+            deadline = deadline.min(t);
+        }
+        if !self.queue.is_empty()
+            && let Some(ready) = self.throttle.as_ref().and_then(Throttle::ready_at)
+        {
+            deadline = deadline.min(ready);
+        }
+        Some(deadline)
+    }
+
+    // ------------------------------------------------------------- internals
+
+    fn enqueue(&mut self, msg: Message, priority: bool) {
+        match msg.encode() {
+            Ok(bytes) if priority => self.priority.push_back(bytes),
+            Ok(bytes) => self.queue.push_back(bytes),
+            Err(e) => self
+                .events
+                .push_back(Event::Error(format!("cannot send {}: {e}", msg.command))),
+        }
+    }
+
+    fn close(&mut self, reason: String) {
+        self.phase = Phase::Closed;
+        self.priority.clear();
+        self.queue.clear();
+        self.state.registered = false;
+        self.state.channels.clear();
+        self.state.prune_all_users();
+        self.events.push_back(Event::Disconnected {
+            reason,
+            requested: self.quit_requested,
+        });
+    }
+
+    fn emit_text(&mut self, msg: Message) {
+        self.events.push_back(Event::ServerText(msg));
+    }
+
+    fn own_source(&self) -> Source {
+        let mut raw = self.state.nick.clone();
+        if let Some(u) = self.state.user(&self.state.nick)
+            && let (Some(user), Some(host)) = (&u.user, &u.host)
+        {
+            raw.push(b'!');
+            raw.extend_from_slice(user);
+            raw.push(b'@');
+            raw.extend_from_slice(host);
+        }
+        Source::new(raw)
+    }
+
+    fn own_prefix_len(&self) -> usize {
+        let src = self.own_source();
+        match (src.user(), src.host()) {
+            (Some(_), Some(_)) => src.raw().len(),
+            _ => self.state.nick.len() + 2 + ASSUMED_USER_LEN + ASSUMED_HOST_LEN,
+        }
+    }
+
+    fn send_text(&mut self, command: &str, target: &[u8], text: &str, action: bool) {
+        if target.is_empty() {
+            self.events.push_back(Event::Error("no target".into()));
+            return;
+        }
+        let line_limit = self.state.isupport.linelen().unwrap_or(LINE_LIMIT);
+        let mut budget = text_budget(command, target, self.own_prefix_len(), line_limit);
+        if action {
+            budget = budget.saturating_sub(b"\x01ACTION \x01".len());
+        }
+        let source = self.own_source();
+        for line in text.split(['\r', '\n']).filter(|l| !l.is_empty()) {
+            for chunk in split_text(line.as_bytes(), budget) {
+                let payload = if action {
+                    ctcp::encode("ACTION", chunk)
+                } else {
+                    chunk.to_vec()
+                };
+                self.enqueue(Message::new(command, [target.to_vec(), payload]), false);
+                // Without echo-message the server won't send it back; show it locally.
+                self.events.push_back(Event::Message(MessageEvent {
+                    kind: match (action, command) {
+                        (true, _) => MessageKind::Action,
+                        (false, "NOTICE") => MessageKind::Notice,
+                        _ => MessageKind::Privmsg,
+                    },
+                    source: Some(source.clone()),
+                    target: target.to_vec(),
+                    text: chunk.to_vec(),
+                    tags: Default::default(),
+                    time: None,
+                    from_self: true,
+                }));
+            }
+        }
+    }
+
+    fn handle_message(&mut self, msg: Message, now: Instant) {
+        match &msg.command {
+            Command::Numeric(n) => self.handle_numeric(*n, msg, now),
+            Command::Verb(verb) => match verb.as_str() {
+                "PING" => self.enqueue(Message::new("PONG", msg.params), true),
+                "PONG" => {
+                    if let Some((token, sent)) = &self.lag_probe
+                        && msg.params.last().map(Vec::as_slice) == Some(token.as_bytes())
+                    {
+                        let rtt = now.saturating_duration_since(*sent);
+                        self.lag_probe = None;
+                        self.events.push_back(Event::Lag(rtt));
+                    }
+                }
+                "CAP" => self.handle_cap(&msg),
+                "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg),
+                "JOIN" => self.handle_join(msg),
+                "PART" => self.handle_part(msg),
+                "KICK" => self.handle_kick(msg),
+                "QUIT" => self.handle_quit(msg),
+                "NICK" => self.handle_nick(msg),
+                "TOPIC" => self.handle_topic(msg),
+                "MODE" => self.handle_mode(msg),
+                "AWAY" | "ACCOUNT" | "CHGHOST" => self.handle_user_update(msg),
+                // Batches are not interpreted yet; their content is handled line by line.
+                "BATCH" => {}
+                _ => self.emit_text(msg),
+            },
+        }
+    }
+
+    // ------------------------------------------------------------------ CAP
+
+    fn handle_cap(&mut self, msg: &Message) {
+        let sub = msg
+            .param(1)
+            .map(|s| String::from_utf8_lossy(s).to_ascii_uppercase())
+            .unwrap_or_default();
+        // Multi-line replies: `CAP * LS * :caps…`
+        let (more, list) = if msg.params.len() >= 4 && msg.param(2) == Some(b"*") {
+            (true, msg.param(3).unwrap_or_default())
+        } else {
+            (false, msg.param(2).unwrap_or_default())
+        };
+        let entries: Vec<String> = String::from_utf8_lossy(list)
+            .split(' ')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+
+        match sub.as_str() {
+            "LS" => {
+                for e in entries {
+                    let (name, value) = split_cap(&e);
+                    self.state.offered_caps.insert(name.clone(), value);
+                    self.cap.ls_names.push(name);
+                }
+                if more {
+                    return;
+                }
+                let offered = std::mem::take(&mut self.cap.ls_names);
+                let wanted = self.wanted_from(&offered);
+                if self.phase == Phase::Registering && !self.cap.ended {
+                    if wanted.is_empty() {
+                        self.end_cap();
+                    } else {
+                        self.request_caps(wanted);
+                    }
+                }
+            }
+            "ACK" => {
+                for e in &entries {
+                    match e.strip_prefix('-') {
+                        Some(name) => self.state.caps.remove(name),
+                        None => self.state.caps.insert(split_cap(e).0),
+                    };
+                }
+                self.resolve_pending(&entries);
+                self.emit_caps();
+                self.maybe_end_cap();
+            }
+            "NAK" => {
+                self.resolve_pending(&entries);
+                // The whole line was rejected; retry each cap on its own.
+                if entries.len() > 1 {
+                    for e in entries {
+                        self.request_caps(vec![e]);
+                    }
+                }
+                self.maybe_end_cap();
+            }
+            "NEW" => {
+                let mut names = Vec::new();
+                for e in entries {
+                    let (name, value) = split_cap(&e);
+                    self.state.offered_caps.insert(name.clone(), value);
+                    names.push(name);
+                }
+                let wanted = self.wanted_from(&names);
+                if !wanted.is_empty() {
+                    self.request_caps(wanted);
+                }
+            }
+            "DEL" => {
+                for e in entries {
+                    let name = split_cap(&e).0;
+                    self.state.caps.remove(&name);
+                    self.state.offered_caps.remove(&name);
+                }
+                self.emit_caps();
+            }
+            _ => {}
+        }
+    }
+
+    fn wanted_from(&self, offered: &[String]) -> Vec<String> {
+        self.config
+            .wanted_caps
+            .iter()
+            .filter(|w| offered.contains(w) && !self.state.caps.contains(*w))
+            .cloned()
+            .collect()
+    }
+
+    fn request_caps(&mut self, caps: Vec<String>) {
+        let mut line: Vec<String> = Vec::new();
+        let mut len = 0;
+        for cap in caps {
+            if !line.is_empty() && len + cap.len() + 1 > LIST_LINE_BUDGET {
+                self.send_cap_req(std::mem::take(&mut line));
+                len = 0;
+            }
+            len += cap.len() + 1;
+            line.push(cap);
+        }
+        if !line.is_empty() {
+            self.send_cap_req(line);
+        }
+    }
+
+    fn send_cap_req(&mut self, caps: Vec<String>) {
+        self.enqueue(
+            Message::new("CAP", ["REQ".to_string(), caps.join(" ")]),
+            false,
+        );
+        self.cap.pending.push(caps);
+    }
+
+    fn resolve_pending(&mut self, entries: &[String]) {
+        let mut names: Vec<&str> = entries.iter().map(|e| e.trim_start_matches('-')).collect();
+        names.sort_unstable();
+        let pos = self.cap.pending.iter().position(|p| {
+            let mut p: Vec<&str> = p.iter().map(String::as_str).collect();
+            p.sort_unstable();
+            p == names
+        });
+        match pos {
+            Some(i) => {
+                self.cap.pending.remove(i);
+            }
+            None if !self.cap.pending.is_empty() => {
+                self.cap.pending.remove(0);
+            }
+            None => {}
+        }
+    }
+
+    fn maybe_end_cap(&mut self) {
+        if self.phase == Phase::Registering && !self.cap.ended && self.cap.pending.is_empty() {
+            self.end_cap();
+        }
+    }
+
+    fn end_cap(&mut self) {
+        self.cap.ended = true;
+        self.enqueue(Message::new("CAP", ["END"]), false);
+    }
+
+    fn emit_caps(&mut self) {
+        let enabled = self.state.caps.iter().cloned().collect();
+        self.events.push_back(Event::Caps { enabled });
+    }
+
+    // ------------------------------------------------------------- numerics
+
+    fn handle_numeric(&mut self, n: u16, msg: Message, now: Instant) {
+        match n {
+            RPL_WELCOME => {
+                if let Some(nick) = msg.param(0) {
+                    self.state.nick = nick.to_vec();
+                }
+                self.welcomed = true;
+                self.cap.ended = true;
+                self.next_lag_check = Some(now + self.config.ping_interval);
+                self.emit_text(msg);
+            }
+            RPL_ISUPPORT => {
+                let old = self.state.casemapping();
+                self.state.isupport.apply_params(&msg.params);
+                self.decoder.set_utf8_only(self.state.isupport.utf8only());
+                if self.state.casemapping() != old {
+                    self.state.rekey();
+                }
+                self.emit_text(msg);
+            }
+            RPL_ENDOFMOTD | ERR_NOMOTD => {
+                self.emit_text(msg);
+                if self.phase == Phase::Registering {
+                    self.on_registered();
+                }
+            }
+            ERR_NICKNAMEINUSE | ERR_ERRONEUSNICKNAME | ERR_NICKCOLLISION | ERR_UNAVAILRESOURCE => {
+                self.emit_text(msg);
+                if self.phase == Phase::Registering && !self.welcomed {
+                    self.try_next_nick();
+                }
+            }
+            RPL_TOPIC => {
+                let chan = param(&msg, 1).to_vec();
+                let topic = param(&msg, 2).to_vec();
+                if let Some(c) = self.state.channel_mut(&chan) {
+                    c.topic = Some(topic.clone());
+                }
+                self.events.push_back(Event::Topic {
+                    channel: chan,
+                    topic,
+                    by: None,
+                    changed: false,
+                });
+            }
+            RPL_NOTOPIC => {
+                if let Some(c) = self.state.channel_mut(param(&msg, 1)) {
+                    c.topic = None;
+                }
+                self.emit_text(msg);
+            }
+            RPL_TOPICWHOTIME => {
+                let chan = param(&msg, 1).to_vec();
+                let setter = param(&msg, 2).to_vec();
+                let time = std::str::from_utf8(param(&msg, 3))
+                    .ok()
+                    .and_then(|s| s.parse::<i64>().ok())
+                    .and_then(|s| Timestamp::from_second(s).ok());
+                if let Some(c) = self.state.channel_mut(&chan) {
+                    c.topic_setter = Some(setter.clone());
+                    c.topic_time = time;
+                }
+                self.events.push_back(Event::TopicWhoTime {
+                    channel: chan,
+                    setter,
+                    time,
+                });
+            }
+            RPL_NAMREPLY => self.handle_names(msg),
+            RPL_ENDOFNAMES => {
+                let chan = param(&msg, 1).to_vec();
+                let key = self.state.key(&chan);
+                if self.names_in_progress.remove(&key) {
+                    self.state.prune_all_users();
+                    self.events.push_back(Event::Names { channel: chan });
+                } else {
+                    self.emit_text(msg);
+                }
+            }
+            RPL_CHANNELMODEIS => {
+                let chan = param(&msg, 1).to_vec();
+                let changes = parse_channel_modes(
+                    param(&msg, 2),
+                    msg.params.get(3..).unwrap_or_default(),
+                    self.state.isupport.chanmodes(),
+                    self.state.isupport.prefix(),
+                );
+                if let Some(c) = self.state.channel_mut(&chan) {
+                    c.modes.clear();
+                }
+                self.apply_channel_modes(&chan, &changes);
+                self.events.push_back(Event::Mode {
+                    target: chan,
+                    source: None,
+                    changes,
+                });
+            }
+            RPL_UMODEIS => {
+                self.state.user_modes.clear();
+                for c in parse_user_modes(param(&msg, 1)) {
+                    if c.set {
+                        self.state.user_modes.insert(c.mode);
+                    }
+                }
+                self.emit_text(msg);
+            }
+            _ => self.emit_text(msg),
+        }
+    }
+
+    fn on_registered(&mut self) {
+        self.phase = Phase::Registered;
+        self.state.registered = true;
+        self.cap.ended = true;
+        self.events.push_back(Event::Registered {
+            nick: self.state.nick.clone(),
+        });
+        self.autojoin();
+    }
+
+    fn autojoin(&mut self) {
+        let mut entries = self.config.autojoin.clone();
+        // Keyed channels first so keys line up positionally.
+        entries.sort_by_key(|(_, key)| key.is_none());
+        let mut chans: Vec<String> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        let mut len = 0;
+        for (chan, key) in entries {
+            let add = chan.len() + key.as_ref().map_or(0, |k| k.len() + 1) + 1;
+            if !chans.is_empty() && len + add > LIST_LINE_BUDGET {
+                self.send_join(&mut chans, &mut keys);
+                len = 0;
+            }
+            len += add;
+            chans.push(chan);
+            keys.extend(key);
+        }
+        if !chans.is_empty() {
+            self.send_join(&mut chans, &mut keys);
+        }
+    }
+
+    fn send_join(&mut self, chans: &mut Vec<String>, keys: &mut Vec<String>) {
+        let mut params = vec![chans.join(",")];
+        if !keys.is_empty() {
+            params.push(keys.join(","));
+        }
+        chans.clear();
+        keys.clear();
+        self.enqueue(Message::new("JOIN", params), false);
+    }
+
+    fn try_next_nick(&mut self) {
+        self.nick_attempt += 1;
+        let mut candidates = vec![self.config.nick.clone()];
+        candidates.extend(self.config.alt_nicks.iter().cloned());
+        let next = if self.nick_attempt < candidates.len() {
+            candidates[self.nick_attempt].clone()
+        } else {
+            let k = self.nick_attempt - candidates.len() + 1;
+            if k > MAX_NICK_FALLBACKS {
+                self.events.push_back(Event::Error(
+                    "no usable nickname; use /nick to pick one".into(),
+                ));
+                return;
+            }
+            fallback_nick(&self.config.nick, k, self.state.isupport.nicklen())
+        };
+        self.state.nick = next.as_bytes().to_vec();
+        self.enqueue(Message::new("NICK", [next]), false);
+    }
+
+    fn handle_names(&mut self, msg: Message) {
+        // `<client> <symbol> <channel> :<names>`; some servers omit the symbol.
+        let (chan, names) = if msg.params.len() >= 4 {
+            (param(&msg, 2), param(&msg, 3))
+        } else {
+            (param(&msg, 1), param(&msg, 2))
+        };
+        let key = self.state.key(chan);
+        if !self.state.channels.contains_key(&key) {
+            self.emit_text(msg);
+            return;
+        }
+        let refresh = self.names_in_progress.insert(key.clone());
+        let prefix = self.state.isupport.prefix().clone();
+        let mut entries = Vec::new();
+        for entry in names.split(|&b| b == b' ').filter(|e| !e.is_empty()) {
+            let (modes, rest) = prefix.strip(entry);
+            entries.push((modes, Source::new(rest)));
+        }
+        if refresh && let Some(c) = self.state.channels.get_mut(&key) {
+            c.members.clear();
+        }
+        for (modes, src) in entries {
+            let nick_key = self.state.key(src.nick());
+            if let Some(c) = self.state.channels.get_mut(&key) {
+                c.members.insert(nick_key, Member { modes });
+            }
+            let u = self.state.user_entry(src.nick());
+            if let Some(user) = src.user() {
+                u.user = Some(user.to_vec());
+            }
+            if let Some(host) = src.host() {
+                u.host = Some(host.to_vec());
+            }
+        }
+    }
+
+    // --------------------------------------------------------------- verbs
+
+    fn handle_privmsg(&mut self, msg: Message) {
+        let is_notice = msg.command.is("NOTICE");
+        let target = param(&msg, 0).to_vec();
+        let text = param(&msg, 1);
+        let (kind, body) = match ctcp::parse(text) {
+            Some(c) if !is_notice && c.is("ACTION") => (MessageKind::Action, c.params),
+            Some(c) if !is_notice => (
+                MessageKind::Ctcp {
+                    command: c.command.to_ascii_uppercase(),
+                },
+                c.params,
+            ),
+            Some(c) => (
+                MessageKind::CtcpReply {
+                    command: c.command.to_ascii_uppercase(),
+                },
+                c.params,
+            ),
+            None if is_notice => (MessageKind::Notice, text),
+            None => (MessageKind::Privmsg, text),
+        };
+        let body = body.to_vec();
+        let from_self = msg
+            .source
+            .as_ref()
+            .is_some_and(|s| self.state.is_me(s.nick()));
+        let time = msg
+            .tags
+            .get("time")
+            .and_then(|t| t.parse::<Timestamp>().ok());
+        self.events.push_back(Event::Message(MessageEvent {
+            kind,
+            source: msg.source,
+            target,
+            text: body,
+            tags: msg.tags,
+            time,
+            from_self,
+        }));
+    }
+
+    fn handle_join(&mut self, msg: Message) {
+        let Some(src) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let chan = param(&msg, 0).to_vec();
+        let extended = self.state.has_cap("extended-join") && msg.params.len() >= 3;
+        let account = extended
+            .then(|| param(&msg, 1))
+            .filter(|a| *a != b"*")
+            .map(<[u8]>::to_vec);
+        let realname = extended.then(|| param(&msg, 2).to_vec());
+        let nick = src.nick().to_vec();
+        let is_self = self.state.is_me(&nick);
+
+        let chan_key = self.state.key(&chan);
+        if is_self {
+            self.state.channels.insert(
+                chan_key.clone(),
+                Channel {
+                    name: chan.clone(),
+                    ..Channel::default()
+                },
+            );
+        }
+        let nick_key = self.state.key(&nick);
+        if let Some(c) = self.state.channels.get_mut(&chan_key) {
+            c.members.insert(nick_key, Member::default());
+            let u = self.state.user_entry(&nick);
+            u.user = src.user().map(<[u8]>::to_vec);
+            u.host = src.host().map(<[u8]>::to_vec);
+            if extended {
+                u.account = account.clone();
+                u.realname = realname.clone();
+            }
+        }
+        self.events.push_back(Event::Joined {
+            channel: chan,
+            source: src,
+            account,
+            realname,
+            is_self,
+        });
+    }
+
+    fn remove_member(&mut self, chan: &[u8], nick: &[u8]) {
+        if self.state.is_me(nick) {
+            let key = self.state.key(chan);
+            self.state.channels.remove(&key);
+            self.names_in_progress.remove(&key);
+            self.state.prune_all_users();
+        } else {
+            let nick_key = self.state.key(nick);
+            if let Some(c) = self.state.channel_mut(chan) {
+                c.members.remove(&nick_key);
+            }
+            self.state.prune_user(nick);
+        }
+    }
+
+    fn handle_part(&mut self, msg: Message) {
+        let Some(src) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let chan = param(&msg, 0).to_vec();
+        let reason = msg.param(1).map(<[u8]>::to_vec);
+        let is_self = self.state.is_me(src.nick());
+        self.remove_member(&chan, src.nick());
+        self.events.push_back(Event::Parted {
+            channel: chan,
+            source: src,
+            reason,
+            is_self,
+        });
+    }
+
+    fn handle_kick(&mut self, msg: Message) {
+        let chan = param(&msg, 0).to_vec();
+        let target = param(&msg, 1).to_vec();
+        let reason = msg.param(2).map(<[u8]>::to_vec);
+        let is_self = self.state.is_me(&target);
+        self.remove_member(&chan, &target);
+        self.events.push_back(Event::Kicked {
+            channel: chan,
+            by: msg.source,
+            target,
+            reason,
+            is_self,
+        });
+    }
+
+    fn handle_quit(&mut self, msg: Message) {
+        let Some(src) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let channels = self.state.channels_of(src.nick());
+        let key = self.state.key(src.nick());
+        for c in self.state.channels.values_mut() {
+            c.members.remove(&key);
+        }
+        self.state.prune_user(src.nick());
+        self.events.push_back(Event::Quit {
+            source: src,
+            reason: msg.param(0).map(<[u8]>::to_vec),
+            channels,
+        });
+    }
+
+    fn handle_nick(&mut self, msg: Message) {
+        let Some(src) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let old = src.nick().to_vec();
+        let new = param(&msg, 0).to_vec();
+        let is_self = self.state.is_me(&old);
+        let channels = self.state.channels_of(&old);
+        let old_key = self.state.key(&old);
+        let new_key = self.state.key(&new);
+        if let Some(mut u) = self.state.users.remove(&old_key) {
+            u.nick = new.clone();
+            self.state.users.insert(new_key.clone(), u);
+        }
+        for c in self.state.channels.values_mut() {
+            if let Some(m) = c.members.remove(&old_key) {
+                c.members.insert(new_key.clone(), m);
+            }
+        }
+        if is_self {
+            self.state.nick = new.clone();
+        }
+        self.events.push_back(Event::NickChanged {
+            old,
+            new,
+            is_self,
+            channels,
+        });
+    }
+
+    fn handle_topic(&mut self, msg: Message) {
+        let chan = param(&msg, 0).to_vec();
+        let topic = param(&msg, 1).to_vec();
+        let by = msg.source.as_ref().map(|s| s.nick().to_vec());
+        let time = msg
+            .tags
+            .get("time")
+            .and_then(|t| t.parse::<Timestamp>().ok());
+        if let Some(c) = self.state.channel_mut(&chan) {
+            c.topic = Some(topic.clone());
+            c.topic_setter = by.clone();
+            c.topic_time = time;
+        }
+        self.events.push_back(Event::Topic {
+            channel: chan,
+            topic,
+            by,
+            changed: true,
+        });
+    }
+
+    fn handle_mode(&mut self, msg: Message) {
+        let target = param(&msg, 0).to_vec();
+        let modestr = param(&msg, 1);
+        let changes = if self.state.isupport.is_channel(&target) {
+            let changes = parse_channel_modes(
+                modestr,
+                msg.params.get(2..).unwrap_or_default(),
+                self.state.isupport.chanmodes(),
+                self.state.isupport.prefix(),
+            );
+            self.apply_channel_modes(&target, &changes);
+            changes
+        } else {
+            let changes = parse_user_modes(modestr);
+            if self.state.is_me(&target) {
+                for c in &changes {
+                    if c.set {
+                        self.state.user_modes.insert(c.mode);
+                    } else {
+                        self.state.user_modes.remove(&c.mode);
+                    }
+                }
+            }
+            changes
+        };
+        self.events.push_back(Event::Mode {
+            target,
+            source: msg.source,
+            changes,
+        });
+    }
+
+    fn apply_channel_modes(&mut self, chan: &[u8], changes: &[ModeChange]) {
+        let prefix = self.state.isupport.prefix().clone();
+        let chanmodes = self.state.isupport.chanmodes().clone();
+        let cm = self.state.casemapping();
+        let Some(c) = self.state.channel_mut(chan) else {
+            return;
+        };
+        for ch in changes {
+            if prefix.is_prefix_mode(ch.mode) {
+                let Some(nick) = &ch.arg else { continue };
+                if let Some(m) = c.members.get_mut(&cm.key(nick)) {
+                    if ch.set {
+                        prefix.insert_sorted(&mut m.modes, ch.mode);
+                    } else {
+                        m.modes.retain(|&x| x != ch.mode);
+                    }
+                }
+                continue;
+            }
+            match chanmodes.kind(ch.mode) {
+                Some(ModeKind::List) => {}
+                _ if ch.set => {
+                    c.modes.insert(ch.mode, ch.arg.clone());
+                }
+                _ => {
+                    c.modes.remove(&ch.mode);
+                }
+            }
+        }
+    }
+
+    fn handle_user_update(&mut self, msg: Message) {
+        let Some(src) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let known = self.state.user(src.nick()).is_some();
+        let event = if msg.command.is("AWAY") {
+            let message = msg.param(0).map(<[u8]>::to_vec);
+            if known {
+                self.state.user_entry(src.nick()).away = message.clone();
+            }
+            Event::Away {
+                source: src,
+                message,
+            }
+        } else if msg.command.is("ACCOUNT") {
+            let account = msg.param(0).filter(|a| *a != b"*").map(<[u8]>::to_vec);
+            if known {
+                self.state.user_entry(src.nick()).account = account.clone();
+            }
+            Event::Account {
+                source: src,
+                account,
+            }
+        } else {
+            let user = param(&msg, 0).to_vec();
+            let host = param(&msg, 1).to_vec();
+            if known {
+                let u = self.state.user_entry(src.nick());
+                u.user = Some(user.clone());
+                u.host = Some(host.clone());
+            }
+            Event::HostChanged {
+                source: src,
+                user,
+                host,
+            }
+        };
+        self.events.push_back(event);
+    }
+}
+
+fn param(msg: &Message, i: usize) -> &[u8] {
+    msg.param(i).unwrap_or_default()
+}
+
+fn split_cap(entry: &str) -> (String, Option<String>) {
+    match entry.split_once('=') {
+        Some((n, v)) => (n.to_string(), Some(v.to_string())),
+        None => (entry.to_string(), None),
+    }
+}
+
+fn fallback_nick(base: &str, k: usize, nicklen: Option<usize>) -> String {
+    let suffix = match k {
+        1 => "_".to_string(),
+        2 => "__".to_string(),
+        _ => k.to_string(),
+    };
+    let mut base = base.to_string();
+    if let Some(max) = nicklen {
+        while !base.is_empty() && base.len() + suffix.len() > max {
+            base.pop();
+        }
+    }
+    base + &suffix
+}
+
+/// Strip CRLF and hide secrets for the raw log.
+fn redact(bytes: &[u8]) -> Vec<u8> {
+    let line = bytes.strip_suffix(b"\r\n").unwrap_or(bytes);
+    let Ok(msg) = Message::parse(line) else {
+        return line.to_vec();
+    };
+    let hidden = b"****".to_vec();
+    if msg.command.is("PASS") {
+        return b"PASS ****".to_vec();
+    }
+    if msg.command.is("AUTHENTICATE") {
+        let p = param(&msg, 0);
+        let is_mech = !p.is_empty()
+            && p.iter()
+                .all(|b| b.is_ascii_uppercase() || *b == b'-' || b.is_ascii_digit());
+        if p == b"+" || p == b"*" || is_mech {
+            return line.to_vec();
+        }
+        return b"AUTHENTICATE ****".to_vec();
+    }
+    let identify = |text: &[u8]| text.len() >= 8 && text[..8].eq_ignore_ascii_case(b"IDENTIFY");
+    if msg.command.is("PRIVMSG")
+        && param(&msg, 0).eq_ignore_ascii_case(b"nickserv")
+        && identify(param(&msg, 1))
+    {
+        let mut out = b"PRIVMSG ".to_vec();
+        out.extend_from_slice(param(&msg, 0));
+        out.extend_from_slice(b" :IDENTIFY ");
+        out.extend_from_slice(&hidden);
+        return out;
+    }
+    if (msg.command.is("NICKSERV") || msg.command.is("NS")) && identify(param(&msg, 0)) {
+        let mut out = msg.command.to_string().into_bytes();
+        out.extend_from_slice(b" IDENTIFY ");
+        out.extend_from_slice(&hidden);
+        return out;
+    }
+    line.to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_nicks() {
+        assert_eq!(fallback_nick("alice", 1, None), "alice_");
+        assert_eq!(fallback_nick("alice", 2, None), "alice__");
+        assert_eq!(fallback_nick("alice", 3, None), "alice3");
+        assert_eq!(fallback_nick("alice", 1, Some(5)), "alic_");
+    }
+
+    #[test]
+    fn redaction() {
+        assert_eq!(redact(b"PASS hunter2\r\n"), b"PASS ****".to_vec());
+        assert_eq!(
+            redact(b"AUTHENTICATE PLAIN\r\n"),
+            b"AUTHENTICATE PLAIN".to_vec()
+        );
+        assert_eq!(
+            redact(b"AUTHENTICATE dXNlcgB1c2Vy\r\n"),
+            b"AUTHENTICATE ****".to_vec()
+        );
+        assert_eq!(
+            redact(b"PRIVMSG NickServ :identify secret\r\n"),
+            b"PRIVMSG NickServ :IDENTIFY ****".to_vec()
+        );
+        assert_eq!(
+            redact(b"NS IDENTIFY secret\r\n"),
+            b"NS IDENTIFY ****".to_vec()
+        );
+        assert_eq!(redact(b"PRIVMSG #c :hi\r\n"), b"PRIVMSG #c :hi".to_vec());
+    }
+}

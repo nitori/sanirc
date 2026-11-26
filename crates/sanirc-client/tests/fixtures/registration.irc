@@ -1,0 +1,41 @@
+# CAP 302 with a multi-line LS, a rejected REQ line retried cap by cap, then registration and auto-join.
+config nick=alice autojoin=#sanirc,#keyed:secret throttle=off
+connect
+C: CAP LS 302
+C: NICK alice
+C: USER alice 0 * alice
+C!
+
+S: :srv CAP * LS * :multi-prefix sasl=PLAIN,EXTERNAL server-time
+S: :srv CAP * LS :away-notify account-notify draft/foo
+C: CAP REQ :multi-prefix server-time away-notify account-notify
+C!
+
+# The whole line is rejected: retry each cap on its own.
+S: :srv CAP * NAK :multi-prefix server-time away-notify account-notify
+C: CAP REQ multi-prefix
+C: CAP REQ server-time
+C: CAP REQ away-notify
+C: CAP REQ account-notify
+S: :srv CAP alice ACK multi-prefix
+E: Caps multi-prefix
+S: :srv CAP alice ACK server-time
+E: Caps multi-prefix server-time
+S: :srv CAP alice NAK away-notify
+C!
+S: :srv CAP alice ACK account-notify
+E: Caps account-notify multi-prefix server-time
+C: CAP END
+
+S: :srv 001 alice :Welcome to the test network
+S: :srv 005 alice CASEMAPPING=ascii NETWORK=Test :are supported by this server
+S: :srv 375 alice :- srv Message of the day -
+S: :srv 372 alice :- hello
+S: :srv 376 alice :End of /MOTD command.
+E: Registered alice
+# Keyed channels first so keys line up.
+C: JOIN #keyed,#sanirc secret
+C!
+A: caps account-notify multi-prefix server-time
+A: nick alice
+E!

@@ -1,0 +1,16 @@
+[package]
+name = "sanirc-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-channel = "2.5.0"
+clap = { version = "4.6.10", features = ["derive"] }
+encoding_rs = "0.8.44"
+jiff = "1.0.3"
+sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
+sanirc-net = { version = "0.1.0", path = "../sanirc-net" }
+smol = "2.0.2"
+
+[lints]
+workspace = true

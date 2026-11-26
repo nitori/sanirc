@@ -1,0 +1,21 @@
+# Default throttle: burst of 5, then one line per 2s. PONG bypasses it.
+config nick=alice
+connect
+C: CAP LS 302
+C: NICK alice
+C: USER alice 0 * alice
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+X: msg #c one
+X: msg #c two
+X: msg #c three
+C: PRIVMSG #c one
+C: PRIVMSG #c two
+C!
+S: PING :x
+C: PONG x
+T: +2s
+C!
+T: +2s
+C: PRIVMSG #c three
+C!

@@ -1,0 +1,19 @@
+# Per-parameter decoding: UTF-8 first, windows-1252 fallback, lossy once UTF8ONLY is advertised.
+config nick=alice throttle=off
+connect
+C*
+S: :bob!b@h PRIVMSG alice :caf\xe9 au lait
+E: Message PRIVMSG bob -> alice: café au lait
+S: :bob!b@h PRIVMSG alice :café (utf-8)
+E: Message PRIVMSG bob -> alice: café (utf-8)
+
+S: :bob!b@h PRIVMSG alice :\x01ACTION waves\x01
+E: Message ACTION bob -> alice: waves
+S: :bob!b@h PRIVMSG alice :\x01VERSION\x01
+E: Message CTCP:VERSION bob -> alice:
+S: :bob!b@h NOTICE alice :\x01VERSION Foo 1.0\x01
+E: Message CTCPREPLY:VERSION bob -> alice: Foo 1.0
+
+S: :srv 005 alice UTF8ONLY :are supported
+S: :bob!b@h PRIVMSG alice :caf\xe9
+E: Message PRIVMSG bob -> alice: caf�

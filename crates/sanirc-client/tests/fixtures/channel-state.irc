@@ -1,0 +1,54 @@
+# NAMES with multi-prefix and userhost-in-names, then JOIN/MODE/NICK/KICK/QUIT/TOPIC/PART.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS :multi-prefix userhost-in-names extended-join
+C: CAP REQ :multi-prefix extended-join userhost-in-names
+S: :srv CAP alice ACK :multi-prefix extended-join userhost-in-names
+C: CAP END
+E: Caps extended-join multi-prefix userhost-in-names
+S: :srv 001 alice :hi
+S: :srv 005 alice PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnpst :are supported
+S: :srv 376 alice :end
+E: Registered alice
+
+S: :alice!a@host.alice JOIN #sanirc * :Alice
+E: Joined #sanirc alice (self)
+S: :srv 332 alice #sanirc :Welcome to #sanirc
+E: Topic #sanirc: Welcome to #sanirc
+S: :srv 333 alice #sanirc bob 1700000000
+E: TopicWhoTime #sanirc bob
+S: :srv 353 alice = #sanirc :@+bob!b@host.bob alice!a@host.alice +carol!c@host.carol
+S: :srv 366 alice #sanirc :End of /NAMES list.
+E: Names #sanirc
+A: members #sanirc @+bob alice +carol
+A: user bob b@host.bob
+A: topic #sanirc Welcome to #sanirc
+
+S: :bob!b@host.bob MODE #sanirc +o-v+k carol bob secret
+E: Mode #sanirc +o carol -v bob +k secret
+A: members #sanirc @bob alice @+carol
+A: chanmodes #sanirc k=secret
+
+S: :dave!d@host.dave JOIN #sanirc dave :Dave D
+E: Joined #sanirc dave
+A: account dave dave
+
+S: :carol!c@host.carol NICK Caroline
+E: Nick carol -> Caroline
+A: members #sanirc @bob alice @+Caroline dave
+
+S: :bob!b@host.bob KICK #sanirc dave :bye
+E: Kicked #sanirc dave by bob
+S: :Caroline!c@host.carol QUIT :gone
+E: Quit Caroline [#sanirc]
+A: members #sanirc @bob alice
+
+S: :bob!b@host.bob TOPIC #sanirc :new topic
+E: Topic #sanirc: new topic by bob
+A: topic #sanirc new topic
+
+S: :alice!a@host.alice PART #sanirc :later
+E: Parted #sanirc alice (self)
+A: nochannel #sanirc
+E!
