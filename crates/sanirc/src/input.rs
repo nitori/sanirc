@@ -34,6 +34,13 @@ actions!(
     ]
 );
 
+pub enum InputEvent {
+    /// Text with several lines was pasted; the owner decides what to do.
+    PasteLines(Vec<String>),
+}
+
+impl gpui::EventEmitter<InputEvent> for TextInput {}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -190,8 +197,15 @@ impl TextInput {
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            // Multi-line paste handling comes later; flatten for now.
-            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = text.trim_end_matches('\n');
+            if text.contains('\n') {
+                cx.emit(InputEvent::PasteLines(
+                    text.split('\n').map(str::to_string).collect(),
+                ));
+            } else {
+                self.replace_text_in_range(None, text, window, cx);
+            }
         }
     }
 

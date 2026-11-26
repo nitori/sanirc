@@ -52,7 +52,7 @@ fn main() {
         };
         let window = cx
             .open_window(options, |window, cx| {
-                let ws = cx.new(|cx| Workspace::new(paths.clone(), cx));
+                let ws = cx.new(|cx| Workspace::new(paths.clone(), window, cx));
                 ws.update(cx, |ws, cx| ws.focus_input(window, cx));
                 ws
             })

@@ -52,6 +52,11 @@ pub fn error() -> Hsla {
     rgb(0xf23f43).into()
 }
 
+/// The marker line above the first unseen line.
+pub fn marker() -> Hsla {
+    rgb(0xf23f43).into()
+}
+
 pub fn warning() -> Hsla {
     rgb(0xf0b232).into()
 }

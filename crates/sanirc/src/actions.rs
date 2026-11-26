@@ -23,6 +23,8 @@ actions!(
         CloseBuffer,
         ClearBuffer,
         ClearSelection,
+        ResetMarker,
+        JumpToMarker,
         // Scrollback.
         ScrollPageUp,
         ScrollPageDown,
@@ -137,6 +139,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-a", JumpToActivity, ws),
         KeyBinding::new("secondary-w", CloseBuffer, ws),
         KeyBinding::new("secondary-l", ClearBuffer, ws),
+        KeyBinding::new("secondary-m", ResetMarker, ws),
+        KeyBinding::new("secondary-shift-m", JumpToMarker, ws),
         // Scrollback.
         KeyBinding::new("pageup", ScrollPageUp, ws),
         KeyBinding::new("pagedown", ScrollPageDown, ws),

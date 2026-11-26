@@ -109,6 +109,9 @@ pub struct Buffer {
     pub first_id: u64,
     pub list: ListState,
     pub selection: Option<TextSelection>,
+    /// Id of the first line the user hasn't seen; the marker line is drawn
+    /// above it.
+    pub marker: Option<u64>,
     pub activity: Activity,
     /// Channels: currently joined.
     pub joined: bool,
@@ -124,13 +127,20 @@ impl Buffer {
             first_id: 0,
             list: ListState::new(0, ListAlignment::Bottom, px(512.)),
             selection: None,
+            marker: None,
             activity: Activity::None,
             joined: false,
         }
     }
 
-    /// Append a line. `visible`: the buffer is on screen, so no activity is recorded.
-    pub fn push(&mut self, line: Line, level: Activity, visible: bool) {
+    /// Append a line. `visible`: the buffer is selected, so no activity is
+    /// recorded. `seen`: it is also on screen and scrolled to the bottom in the
+    /// focused window; otherwise the line may start a marker.
+    pub fn push(&mut self, line: Line, level: Activity, visible: bool, seen: bool) {
+        // A marker above the very first line would tell nothing.
+        if !seen && self.marker.is_none() && !self.lines.is_empty() {
+            self.marker = Some(self.line_id(self.lines.len()));
+        }
         self.lines.push_back(line);
         let n = self.lines.len();
         self.list.splice(n - 1..n - 1, 1);
@@ -150,6 +160,12 @@ impl Buffer {
         self.lines.clear();
         self.list.reset(0);
         self.selection = None;
+        self.marker = None;
+    }
+
+    /// The view follows the newest line (not scrolled up).
+    pub fn at_bottom(&self) -> bool {
+        self.list.logical_scroll_top().item_ix >= self.list.item_count()
     }
 
     pub fn line_id(&self, ix: usize) -> u64 {

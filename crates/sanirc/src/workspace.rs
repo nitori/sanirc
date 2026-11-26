@@ -20,7 +20,7 @@ use sanirc_net::{TlsMode, TransportEvent};
 
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
-use crate::input::{self, TextInput};
+use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{Network, NetworkSpec, RAW_TARGET};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
@@ -52,6 +52,8 @@ const COMMANDS: &[&str] = &[
     "whois",
 ];
 const HISTORY_MAX: usize = 500;
+/// Pastes with at least this many lines ask before sending.
+const PASTE_CONFIRM_LINES: usize = 3;
 /// Height of the buffer title row and the user count above the user list.
 const HEADER_HEIGHT: f32 = 30.;
 
@@ -103,6 +105,10 @@ pub struct Workspace {
     /// The open popup menu, if any.
     menu: Option<OpenMenu>,
     show_menubar: bool,
+    /// A multi-line paste waiting for the user's choice.
+    paste: Option<Vec<String>>,
+    window_active: bool,
+    _subscriptions: Vec<Subscription>,
     /// Where the menu bar titles were painted.
     bar_titles: Rc<RefCell<[Bounds<Pixels>; MENU_BAR.len()]>>,
 }
@@ -138,11 +144,29 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    pub fn new(paths: Option<Paths>, cx: &mut Context<Self>) -> Self {
+    pub fn new(paths: Option<Paths>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new("Type a message or /command", cx));
+        let subscriptions = vec![
+            cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
+                InputEvent::PasteLines(lines) => this.on_paste_lines(lines.clone(), cx),
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.window_active = window.is_window_active();
+                // Leaving a buffer read to the bottom: what arrives next is new.
+                if !this.window_active && this.current_buffer().at_bottom() {
+                    this.current_buffer_mut().marker = None;
+                }
+                cx.notify();
+            }),
+        ];
         let nick = default_nick();
         let mut status = Buffer::new(BufferKind::Status, Vec::new(), "sanirc");
-        status.push(Line::event("Welcome to sanirc."), Activity::None, true);
+        status.push(
+            Line::event("Welcome to sanirc."),
+            Activity::None,
+            true,
+            true,
+        );
         let mut ws = Self {
             focus_handle: cx.focus_handle(),
             input,
@@ -163,6 +187,9 @@ impl Workspace {
             show_userlist: true,
             menu: None,
             show_menubar: true,
+            paste: None,
+            window_active: true,
+            _subscriptions: subscriptions,
             bar_titles: Rc::default(),
         };
         match &ws.paths {
@@ -187,7 +214,8 @@ impl Workspace {
     }
 
     fn status_line(&mut self, line: Line) {
-        self.status.push(line, Activity::None, true);
+        let seen = self.is_seen(None);
+        self.status.push(line, Activity::None, true, seen);
     }
 
     /// (Re)read the configuration files. Open networks pick up changes on their
@@ -353,6 +381,11 @@ impl Workspace {
     }
 
     fn set_selection(&mut self, sel: Selection) {
+        // Leaving a buffer read to the bottom: what arrives next is new.
+        if sel != self.selected && self.current_buffer().at_bottom() {
+            self.current_buffer_mut().marker = None;
+        }
+        self.paste = None;
         self.selected = sel;
         self.completion = None;
         self.dragging = false;
@@ -484,7 +517,7 @@ impl Workspace {
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        if self.current_buffer_mut().selection.take().is_some() {
+        if self.paste.take().is_some() || self.current_buffer_mut().selection.take().is_some() {
             cx.notify();
         }
     }
@@ -560,16 +593,158 @@ impl Workspace {
 
     // --------------------------------------------------------------- output
 
+    /// Lines added to this buffer now are seen: it is selected, scrolled to
+    /// the bottom, and the window has focus. `None` is the status buffer.
+    fn is_seen(&self, buffer: Option<(usize, usize)>) -> bool {
+        self.window_active
+            && self.current() == buffer
+            && match buffer {
+                Some((ni, bi)) => self.networks[ni].buffers[bi].at_bottom(),
+                None => self.status.at_bottom(),
+            }
+    }
+
     fn push(&mut self, ni: usize, bi: usize, line: Line, level: Activity) {
         let visible = self.current() == Some((ni, bi));
-        self.networks[ni].buffers[bi].push(line, level, visible);
+        let seen = self.is_seen(Some((ni, bi)));
+        self.networks[ni].buffers[bi].push(line, level, visible, seen);
     }
 
     fn push_current(&mut self, line: Line) {
         match self.current() {
             Some((ni, bi)) => self.push(ni, bi, line, Activity::Events),
-            None => self.status.push(line, Activity::None, true),
+            None => {
+                let seen = self.is_seen(None);
+                self.status.push(line, Activity::None, true, seen)
+            }
         }
+    }
+
+    fn reset_marker(&mut self) {
+        self.current_buffer_mut().marker = None;
+    }
+
+    /// Scroll so the marker line is near the top of the view.
+    fn jump_to_marker(&mut self) {
+        let buf = self.current_buffer();
+        let Some(ix) = buf
+            .marker
+            .and_then(|id| id.checked_sub(buf.first_id))
+            .and_then(|ix| usize::try_from(ix).ok())
+            .filter(|&ix| ix < buf.lines.len())
+        else {
+            return self.push_current(Line::event("No marker line in this buffer."));
+        };
+        buf.list.scroll_to(ListOffset {
+            item_ix: ix.saturating_sub(2),
+            offset_in_item: px(0.),
+        });
+    }
+
+    // ---------------------------------------------------------------- paste
+
+    fn on_paste_lines(&mut self, lines: Vec<String>, cx: &mut Context<Self>) {
+        let lines: Vec<String> = lines.into_iter().filter(|l| !l.trim().is_empty()).collect();
+        if lines.len() < PASTE_CONFIRM_LINES {
+            let joined = lines.join(" ");
+            self.input.update(cx, |i, cx| i.insert(&joined, cx));
+            return;
+        }
+        if self.current_target().is_none() {
+            self.push_current(Line::error(format!(
+                "Pasting {} lines needs a channel or query.",
+                lines.len()
+            )));
+        } else {
+            self.paste = Some(lines);
+        }
+        cx.notify();
+    }
+
+    /// Send the pending paste line by line (throttled by the connection).
+    /// Lines starting with `/` are sent as text, not run as commands.
+    fn send_paste(&mut self, cx: &mut Context<Self>) {
+        for line in self.paste.take().unwrap_or_default() {
+            self.say(line, cx);
+        }
+        cx.notify();
+    }
+
+    fn join_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let joined = self.paste.take().unwrap_or_default().join(" ");
+        self.input.update(cx, |i, cx| i.insert(&joined, cx));
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    fn render_paste_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let lines = self.paste.as_ref()?;
+        let target = self
+            .current_target()
+            .map(|(ni, t)| self.networks[ni].decode(&t))
+            .unwrap_or_default();
+        let button = |id: &'static str, label: String, primary: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .px_2()
+                .py(px(2.))
+                .rounded_sm()
+                .border_1()
+                .border_color(theme::border())
+                .when(primary, |d| d.bg(theme::accent()))
+                .hover(|s| s.bg(theme::selection()))
+                .cursor_pointer()
+                .child(label)
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(theme::panel())
+                .border_t_1()
+                .border_color(theme::border())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::warning())
+                        .child(format!("Paste {} lines to {target}?", lines.len())),
+                )
+                .child(
+                    button(
+                        "paste-send",
+                        format!("Send {} messages (Enter)", lines.len()),
+                        true,
+                    )
+                    .on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.send_paste(cx);
+                            this.focus_input(window, cx);
+                        },
+                    )),
+                )
+                .child(
+                    button("paste-join", "Join into one line".into(), false).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.join_paste(window, cx)),
+                    ),
+                )
+                .child(
+                    button("paste-cancel", "Cancel (Esc)".into(), false).on_click(cx.listener(
+                        |this, _: &ClickEvent, window, cx| {
+                            this.paste = None;
+                            this.focus_input(window, cx);
+                            cx.notify();
+                        },
+                    )),
+                ),
+        )
     }
 
     /// The selected buffer if it belongs to network `ni`, else its server buffer.
@@ -1246,6 +1421,9 @@ impl Workspace {
     // ---------------------------------------------------------------- input
 
     fn submit(&mut self, _: &Submit, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.paste.is_some() {
+            return self.send_paste(cx);
+        }
         let text = self.input.read(cx).text().to_string();
         if text.trim().is_empty() {
             return;
@@ -1844,6 +2022,10 @@ impl Workspace {
             .on_action(run(cx, |this, _: &input::Copy, _, cx| {
                 this.copy_selection(cx)
             }))
+            .on_action(run(cx, |this, _: &ResetMarker, _, _| this.reset_marker()))
+            .on_action(run(cx, |this, _: &JumpToMarker, _, _| {
+                this.jump_to_marker()
+            }))
             .on_action(run(cx, |this, _: &ClearSelection, _, cx| {
                 this.clear_selection(cx)
             }))
@@ -2159,6 +2341,9 @@ impl Workspace {
                     MenuItem::action("Next buffer", NextBuffer),
                     MenuItem::action("Previous buffer", PrevBuffer),
                     MenuItem::action("Jump to activity", JumpToActivity),
+                    MenuItem::separator(),
+                    MenuItem::action("Jump to marker", JumpToMarker).disabled(buf.marker.is_none()),
+                    MenuItem::action("Reset marker", ResetMarker).disabled(buf.marker.is_none()),
                     MenuItem::separator(),
                 ];
                 if channel {
@@ -2561,6 +2746,7 @@ impl Workspace {
         let (plain, spans) = formatting::parse(&line.text);
         let span = buf.selection.as_ref().and_then(|s| s.span(id, plain.len()));
         let whole = span.as_ref().is_some_and(|s| s.whole);
+        let marker = buf.marker == Some(id);
         let text_color = match line.kind {
             LineKind::Event => theme::dim(),
             LineKind::Raw => theme::text(),
@@ -2604,6 +2790,17 @@ impl Workspace {
                     .child(selected_bg(div()).child(line.prefix.clone())),
             )
             .child(div().flex_1().min_w_0().text_color(text_color).child(text))
+            .when(marker, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(theme::marker()),
+                )
+            })
             // Records where this line was painted, for hit testing.
             .child(
                 canvas(
@@ -2830,6 +3027,7 @@ impl Render for Workspace {
                                     )
                                     .children(userlist),
                             )
+                            .children(self.render_paste_prompt(cx))
                             .child(self.render_input_bar()),
                     ),
             )
