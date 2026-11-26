@@ -63,24 +63,11 @@ pub enum NetEvent {
 trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
-/// Connect and run one connection until it closes.
-///
-/// Commands arrive on `commands`; events are sent on `events`. If the command
-/// channel closes, the connection quits. Returns an error if the transport could
-/// not be established or failed; a normal close returns `Ok(())`.
-pub async fn run(
-    net: NetConfig,
-    client: ConnectionConfig,
-    commands: Receiver<ClientCommand>,
-    events: Sender<NetEvent>,
-) -> io::Result<()> {
-    let _ = events
-        .send(NetEvent::Connecting {
-            host: net.host.clone(),
-            port: net.port,
-        })
-        .await;
+/// An established byte stream (TCP or TLS) to an IRC server.
+pub struct Transport(Box<dyn Io>);
 
+/// Resolve, connect and (optionally) complete the TLS handshake.
+pub async fn connect(net: &NetConfig) -> io::Result<Transport> {
     let tcp = with_timeout(
         TcpStream::connect((net.host.as_str(), net.port)),
         CONNECT_TIMEOUT,
@@ -106,9 +93,88 @@ pub async fn run(
             )
         }
     };
-    let _ = events.send(NetEvent::Connected { tls: net.tls }).await;
+    Ok(Transport(stream))
+}
 
-    drive(stream, client, commands, &events).await
+/// Raw transport activity, for callers that drive the `Connection` themselves.
+#[derive(Debug)]
+pub enum TransportEvent {
+    Data(Vec<u8>),
+    /// The stream ended; `Some` carries the error if it failed.
+    Closed(Option<String>),
+}
+
+/// Shuttle bytes between a transport and channels until the stream ends.
+///
+/// Received bytes go to `incoming`; bytes from `outgoing` are written. When
+/// `outgoing` closes, the write side is shut down and reading continues until the
+/// server closes the connection.
+pub async fn pump(
+    transport: Transport,
+    incoming: Sender<TransportEvent>,
+    outgoing: Receiver<Vec<u8>>,
+) {
+    let (mut reader, mut writer) = futures_lite::io::split(transport.0);
+    let read = async {
+        let mut buf = vec![0u8; READ_BUF];
+        loop {
+            match reader.read(&mut buf).await {
+                Ok(0) => break incoming.send(TransportEvent::Closed(None)).await,
+                Ok(n) => {
+                    if incoming
+                        .send(TransportEvent::Data(buf[..n].to_vec()))
+                        .await
+                        .is_err()
+                    {
+                        break Ok(());
+                    }
+                }
+                Err(e) => {
+                    break incoming
+                        .send(TransportEvent::Closed(Some(e.to_string())))
+                        .await;
+                }
+            }
+        }
+    };
+    let write = async {
+        while let Ok(bytes) = outgoing.recv().await {
+            let result = match writer.write_all(&bytes).await {
+                Ok(()) => writer.flush().await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                return incoming
+                    .send(TransportEvent::Closed(Some(e.to_string())))
+                    .await;
+            }
+        }
+        let _ = writer.close().await;
+        future::pending().await
+    };
+    let _ = future::or(read, write).await;
+}
+
+/// Connect and run one connection until it closes.
+///
+/// Commands arrive on `commands`; events are sent on `events`. If the command
+/// channel closes, the connection quits. Returns an error if the transport could
+/// not be established or failed; a normal close returns `Ok(())`.
+pub async fn run(
+    net: NetConfig,
+    client: ConnectionConfig,
+    commands: Receiver<ClientCommand>,
+    events: Sender<NetEvent>,
+) -> io::Result<()> {
+    let _ = events
+        .send(NetEvent::Connecting {
+            host: net.host.clone(),
+            port: net.port,
+        })
+        .await;
+    let transport = connect(&net).await?;
+    let _ = events.send(NetEvent::Connected { tls: net.tls }).await;
+    drive(transport.0, client, commands, &events).await
 }
 
 enum Wake {

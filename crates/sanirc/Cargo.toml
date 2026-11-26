@@ -1,0 +1,15 @@
+[package]
+name = "sanirc"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-channel = "2.5.0"
+gpui = "0.2.2"
+jiff = "1.0.3"
+sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
+sanirc-net = { version = "0.1.0", path = "../sanirc-net" }
+unicode-segmentation = "1.13.3"
+
+[lints]
+workspace = true

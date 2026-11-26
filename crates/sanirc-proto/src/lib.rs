@@ -8,6 +8,7 @@
 
 pub mod casemap;
 pub mod ctcp;
+pub mod formatting;
 pub mod framing;
 pub mod isupport;
 pub mod message;
