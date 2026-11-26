@@ -52,6 +52,8 @@ const COMMANDS: &[&str] = &[
     "whois",
 ];
 const HISTORY_MAX: usize = 500;
+/// Height of the buffer title row and the user count above the user list.
+const HEADER_HEIGHT: f32 = 30.;
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -2083,14 +2085,6 @@ impl Workspace {
                         .size_full(),
                     )
             }))
-            .child(
-                self.buffer_info()
-                    .ml_4()
-                    .pl_3()
-                    .pr_2()
-                    .border_l_1()
-                    .border_color(theme::border()),
-            )
     }
 
     /// Contents of menu bar menu `index`, reflecting the current state.
@@ -2487,8 +2481,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Title, topic and lag of the selected buffer: the right part of the menu
-    /// bar, or a row of its own when the menu bar is hidden.
+    /// Title, topic and lag of the selected buffer.
     fn buffer_info(&self) -> gpui::Div {
         let (title, topic, lag) = match self.current() {
             None => (SharedString::from("sanirc"), String::new(), None),
@@ -2546,7 +2539,7 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(30.))
+            .h(px(HEADER_HEIGHT))
             .px_3()
             .bg(theme::panel())
             .border_b_1()
@@ -2685,9 +2678,15 @@ impl Workspace {
                 .border_l_1()
                 .border_color(theme::border())
                 .child(
+                    // Same height as the title row beside it.
                     div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(HEADER_HEIGHT))
                         .px_3()
-                        .py_1()
+                        .border_b_1()
+                        .border_color(theme::border())
                         .text_color(theme::dim())
                         .child(format!("{count} users")),
                 )
@@ -2777,13 +2776,9 @@ impl Render for Workspace {
             .text_color(theme::text())
             .font_family(theme::font_family())
             .text_size(px(14.))
-            .map(|d| {
-                if self.show_menubar {
-                    d.child(self.render_menubar(cx))
-                } else {
-                    d.child(self.render_header())
-                }
-            })
+            .when(self.show_menubar, |d| d.child(self.render_menubar(cx)))
+            // Buffer list on the left; to its right the title and scrollback,
+            // the user list beside them, and the input line under both.
             .child(
                 div()
                     .flex()
@@ -2799,27 +2794,44 @@ impl Render for Workspace {
                             .min_w_0()
                             .child(
                                 div()
-                                    .relative()
+                                    .flex()
+                                    .flex_row()
                                     .flex_1()
                                     .min_h_0()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(Self::scrollback_mouse_down),
-                                    )
-                                    .child(self.scrollback_overlay(cx))
                                     .child(
-                                        list(
-                                            list_state,
-                                            cx.processor(|this, ix: usize, window, cx| {
-                                                this.render_line(ix, window, cx)
-                                            }),
-                                        )
-                                        .size_full(),
-                                    ),
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.render_header())
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(Self::scrollback_mouse_down),
+                                                    )
+                                                    .child(self.scrollback_overlay(cx))
+                                                    .child(
+                                                        list(
+                                                            list_state,
+                                                            cx.processor(
+                                                                |this, ix: usize, window, cx| {
+                                                                    this.render_line(ix, window, cx)
+                                                                },
+                                                            ),
+                                                        )
+                                                        .size_full(),
+                                                    ),
+                                            ),
+                                    )
+                                    .children(userlist),
                             )
                             .child(self.render_input_bar()),
-                    )
-                    .children(userlist),
+                    ),
             )
             .children(self.render_menu(window, cx))
     }
