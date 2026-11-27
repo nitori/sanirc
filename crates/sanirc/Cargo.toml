@@ -9,6 +9,7 @@ gpui = "0.2.2"
 jiff = "1.0.3"
 sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
 sanirc-config = { version = "0.1.0", path = "../sanirc-config" }
+sanirc-text = { version = "0.1.0", path = "../sanirc-text" }
 sanirc-net = { version = "0.1.0", path = "../sanirc-net" }
 unicode-segmentation = "1.13.3"
 

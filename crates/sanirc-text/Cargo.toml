@@ -1,0 +1,10 @@
+[package]
+name = "sanirc-text"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sanirc-proto = { version = "0.1.0", path = "../sanirc-proto" }
+
+[lints]
+workspace = true

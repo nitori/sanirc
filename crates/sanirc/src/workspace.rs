@@ -17,11 +17,11 @@ use sanirc_client::proto::{Command, Message};
 use sanirc_client::{ClientCommand, Connection, Event, MessageEvent, MessageKind};
 use sanirc_config::{Config, Paths, Server};
 use sanirc_net::{TlsMode, TransportEvent};
+use sanirc_text::{Inline, RichText, Style, passes};
 
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
-use crate::links::{self, Link, LinkKind};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{Network, NetworkSpec, RAW_TARGET};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
@@ -119,7 +119,7 @@ pub struct Workspace {
     /// Scrollback line whose link is under the mouse (pointer cursor).
     hover_link: Option<u64>,
     /// Link under the mouse button; opened if the click doesn't become a drag.
-    pressed_link: Option<Link>,
+    pressed_link: Option<LinkTarget>,
     window_active: bool,
     _subscriptions: Vec<Subscription>,
     /// Where the menu bar titles were painted.
@@ -132,6 +132,13 @@ struct OpenMenu {
     /// Index into `MENU_BAR` when this is a menu bar menu.
     bar: Option<usize>,
     _events: Subscription,
+}
+
+/// What a clicked link opens.
+#[derive(Clone, Debug, PartialEq)]
+enum LinkTarget {
+    Url(String),
+    Channel(String),
 }
 
 struct UserRow {
@@ -237,6 +244,7 @@ impl Workspace {
     }
 
     fn status_line(&mut self, line: Line) {
+        let line = self.enrich(None, 0, line);
         let shown = self.selected == Selection::Status;
         let seen = shown && self.window_active && self.status.at_bottom();
         self.status.push(line, Activity::None, shown, seen);
@@ -251,7 +259,7 @@ impl Workspace {
         let (config, warnings, errors) = Config::load(&paths);
         for e in errors {
             for line in e.to_string().lines() {
-                self.status_line(Line::error(line.to_string()));
+                self.status_line(Line::error(line));
             }
             self.status_line(Line::error(
                 "The file was left untouched; using defaults until it is fixed (then /reload).",
@@ -483,7 +491,12 @@ impl Workspace {
         let hit = hits
             .iter()
             .min_by(|a, b| dist(&a.row).total_cmp(&dist(&b.row)))?;
-        let plain = formatting::strip(&self.current_buffer().line(hit.line)?.text);
+        let plain = self
+            .current_buffer()
+            .line(hit.line)?
+            .body
+            .text()
+            .to_string();
         let on_row = pos.y >= hit.row.top() && pos.y <= hit.row.bottom();
         let offset = if pos.y < hit.row.top() {
             0
@@ -496,35 +509,62 @@ impl Workspace {
         Some((TextPos::new(hit.line, offset), plain, in_columns))
     }
 
-    /// Links in a line's displayed text. Raw protocol lines are not linked.
-    fn links_in(&self, kind: LineKind, plain: &str) -> Vec<Link> {
-        if kind == LineKind::Raw {
-            return Vec::new();
-        }
-        let chantypes = match self.current_net() {
-            Some(ni) => self.networks[ni].conn.state().isupport.chantypes().to_vec(),
-            None => b"#&".to_vec(),
-        };
-        links::detect(plain, &chantypes)
-    }
-
-    /// The link under `pos` in the scrollback, if the pointer is on the text.
-    fn link_at(&self, pos: Point<Pixels>) -> Option<(u64, Link)> {
-        let (p, plain, in_columns) = self.hit_info(pos)?;
+    /// The entity (link, channel, nick) in a line's body under `pos`, if the
+    /// pointer is on the text itself.
+    fn entity_under(&self, pos: Point<Pixels>) -> Option<(u64, Inline)> {
+        let (p, _, in_columns) = self.hit_info(pos)?;
         if in_columns {
             return None;
         }
-        let line = self.current_buffer().line(p.line)?;
         // The offset is clamped to the nearest line; make sure we're on it.
         let hits = self.hits.borrow();
         let hit = hits.iter().find(|h| h.line == p.line)?;
         if !hit.text.bounds().contains(&pos) {
             return None;
         }
-        let links = self.links_in(line.kind, &plain);
-        links::link_at(&links, p.offset)
-            .cloned()
-            .map(|l| (p.line, l))
+        let line = self.current_buffer().line(p.line)?;
+        let (_, inline) = line.body.entity_at(p.offset)?;
+        Some((p.line, inline.clone()))
+    }
+
+    /// The link under `pos` in the scrollback.
+    fn link_at(&self, pos: Point<Pixels>) -> Option<(u64, LinkTarget)> {
+        let (line, inline) = self.entity_under(pos)?;
+        let target = match inline {
+            Inline::Link { target, .. } => LinkTarget::Url(target),
+            Inline::Channel { name, .. } => LinkTarget::Channel(name),
+            _ => return None,
+        };
+        Some((line, target))
+    }
+
+    /// Run the enrichment passes on a new line: links everywhere but the raw
+    /// log, and channel members' names as nicks.
+    fn enrich(&self, ni: Option<usize>, bi: usize, mut line: Line) -> Line {
+        if line.kind == LineKind::Raw {
+            return line;
+        }
+        let Some(ni) = ni else {
+            line.body = passes::links(line.body, b"#&");
+            return line;
+        };
+        let net = &self.networks[ni];
+        let st = net.conn.state();
+        let body = passes::links(std::mem::take(&mut line.body), st.isupport.chantypes());
+        let buf = &net.buffers[bi];
+        line.body = match buf.kind {
+            BufferKind::Channel => match st.channel(&buf.target) {
+                Some(chan) => {
+                    passes::nicks(body, |w| chan.members.contains_key(&st.key(w.as_bytes())))
+                }
+                None => body,
+            },
+            BufferKind::Query => passes::nicks(body, |w| {
+                net.same_name(w.as_bytes(), &buf.target) || st.is_me(w.as_bytes())
+            }),
+            _ => body,
+        };
+        line
     }
 
     fn scrollback_hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -538,10 +578,10 @@ impl Workspace {
         }
     }
 
-    fn open_link(&mut self, link: &Link, cx: &mut Context<Self>) {
-        match link.kind {
-            LinkKind::Url => cx.open_url(&link.target),
-            LinkKind::Channel => self.open_channel(&link.target, cx),
+    fn open_link(&mut self, link: &LinkTarget, cx: &mut Context<Self>) {
+        match link {
+            LinkTarget::Url(url) => cx.open_url(url),
+            LinkTarget::Channel(name) => self.open_channel(name, cx),
         }
     }
 
@@ -646,60 +686,40 @@ impl Workspace {
             ]);
         }
         if let Some((_, link)) = self.link_at(ev.position) {
-            sections.push(match link.kind {
-                LinkKind::Url => vec![
-                    MenuItem::header(truncate_label(&link.target, 50)),
-                    MenuItem::action(
-                        "Open link",
-                        OpenUrl {
-                            url: link.target.clone(),
-                        },
-                    ),
-                    MenuItem::action(
-                        "Copy link",
-                        CopyText {
-                            text: link.target.clone(),
-                        },
-                    ),
+            sections.push(match link {
+                LinkTarget::Url(url) => vec![
+                    MenuItem::header(truncate_label(&url, 50)),
+                    MenuItem::action("Open link", OpenUrl { url: url.clone() }),
+                    MenuItem::action("Copy link", CopyText { text: url }),
                 ],
-                LinkKind::Channel => {
+                LinkTarget::Channel(name) => {
                     let joined = self.current_net().is_some_and(|ni| {
                         let net = &self.networks[ni];
-                        net.find(link.target.as_bytes())
+                        net.find(name.as_bytes())
                             .is_some_and(|bi| net.buffers[bi].joined)
                     });
                     vec![
-                        MenuItem::header(link.target.clone()),
+                        MenuItem::header(name.clone()),
                         MenuItem::action(
                             if joined {
                                 "Switch to channel"
                             } else {
                                 "Join channel"
                             },
-                            OpenChannel {
-                                name: link.target.clone(),
-                            },
+                            OpenChannel { name: name.clone() },
                         )
                         .disabled(
                             !self
                                 .current_net()
                                 .is_some_and(|ni| self.networks[ni].is_online()),
                         ),
-                        MenuItem::action(
-                            "Copy channel name",
-                            CopyText {
-                                text: link.target.clone(),
-                            },
-                        ),
+                        MenuItem::action("Copy channel name", CopyText { text: name }),
                     ]
                 }
             });
         }
         let info = self.hit_info(ev.position);
-        if let Some(nick) = info
-            .as_ref()
-            .and_then(|(p, plain, in_columns)| self.nick_at(p.line, plain, p.offset, *in_columns))
-        {
+        if let Some(nick) = self.nick_at(ev.position) {
             let mask = self.mask_of(&nick);
             let mut items = vec![MenuItem::header(nick.clone())];
             items.extend(self.nick_menu(&nick, mask.as_deref(), cx));
@@ -710,12 +730,12 @@ impl Workspace {
         {
             let text = selection::copy_text(
                 &[CopyLine {
-                    time: &line.time,
-                    prefix: &line.prefix,
+                    time: &line.time_text(),
+                    prefix: line.prefix.text(),
                     is_message: line.kind == LineKind::Message,
-                    text: &formatting::strip(&line.text),
+                    text: line.body.text(),
                     span: selection::LineSpan {
-                        text: 0..formatting::strip(&line.text).len(),
+                        text: 0..line.body.len(),
                         whole: true,
                     },
                 }],
@@ -735,35 +755,19 @@ impl Workspace {
         self.open_menu(items, ev.position, window, cx);
     }
 
-    /// The nick a scrollback position refers to: the sender when pointing at
-    /// the nick column, or a word in the text naming a member of the channel
-    /// (or the other side of a query).
-    fn nick_at(&self, line: u64, plain: &str, offset: usize, in_columns: bool) -> Option<String> {
-        // The sender is stored on the line, so this works in any buffer.
+    /// The nick a scrollback position refers to: the nick in the left column,
+    /// or a nick entity in the text (sender of an action, a channel member's
+    /// name, …).
+    fn nick_at(&self, pos: Point<Pixels>) -> Option<String> {
+        let (p, _, in_columns) = self.hit_info(pos)?;
         if in_columns {
-            let line = self.current_buffer().line(line)?;
-            return line.nick.as_ref().map(|n| n.to_string());
+            let line = self.current_buffer().line(p.line)?;
+            return line.prefix.first_nick().map(str::to_string);
         }
-        // Names in the text are checked against the channel's members.
-        let (ni, bi) = self.current()?;
-        let net = &self.networks[ni];
-        let buf = &net.buffers[bi];
-        let range = selection::word_at(plain, offset);
-        let word = plain[range].trim_start_matches(['@', '+', '%', '~', '&']);
-        if word.is_empty() {
-            return None;
+        match self.entity_under(pos)? {
+            (_, Inline::Nick { nick, .. }) => Some(nick),
+            _ => None,
         }
-        let known = match buf.kind {
-            BufferKind::Channel => net
-                .conn
-                .state()
-                .members(&buf.target)
-                .iter()
-                .any(|(u, _)| net.same_name(&u.nick, word.as_bytes())),
-            BufferKind::Query => net.same_name(&buf.target, word.as_bytes()),
-            _ => false,
-        };
-        known.then(|| word.to_string())
     }
 
     /// `nick!user@host` if the client knows it.
@@ -856,18 +860,18 @@ impl Workspace {
         let Some((first, last)) = sel.lines() else {
             return;
         };
-        let plains: Vec<(u64, &Line, String)> = (first..=last)
-            .filter_map(|id| buf.line(id).map(|l| (id, l, formatting::strip(&l.text))))
+        let found: Vec<(u64, &Line, String)> = (first..=last)
+            .filter_map(|id| buf.line(id).map(|l| (id, l, l.time_text())))
             .collect();
-        let lines: Vec<CopyLine<'_>> = plains
+        let lines: Vec<CopyLine<'_>> = found
             .iter()
-            .filter_map(|(id, l, plain)| {
+            .filter_map(|(id, l, time)| {
                 Some(CopyLine {
-                    time: &l.time,
-                    prefix: &l.prefix,
+                    time,
+                    prefix: l.prefix.text(),
                     is_message: l.kind == LineKind::Message,
-                    text: plain,
-                    span: sel.span(*id, plain.len())?,
+                    text: l.body.text(),
+                    span: sel.span(*id, l.body.len())?,
                 })
             })
             .collect();
@@ -931,6 +935,7 @@ impl Workspace {
     }
 
     fn push(&mut self, ni: usize, bi: usize, line: Line, level: Activity) {
+        let line = self.enrich(Some(ni), bi, line);
         let visible = self.current() == Some((ni, bi));
         let seen = self.is_seen(Some((ni, bi)));
         self.networks[ni].buffers[bi].push(line, level, visible, seen);
@@ -940,6 +945,7 @@ impl Workspace {
         match self.current() {
             Some((ni, bi)) => self.push(ni, bi, line, Activity::Events),
             None => {
+                let line = self.enrich(None, 0, line);
                 let seen = self.is_seen(None);
                 self.current_buffer_mut()
                     .push(line, Activity::None, true, seen)
@@ -1685,9 +1691,16 @@ impl Workspace {
                 Activity::Messages,
             ),
             MessageKind::Action => (
-                Line::new(LineKind::Action, "*", format!("{nick} {text}"))
-                    .colored(color)
-                    .with_nick(nick.clone()),
+                Line::rich(
+                    LineKind::Action,
+                    RichText::plain("*"),
+                    RichText::builder()
+                        .nick(nick.clone(), nick.clone())
+                        .text(" ")
+                        .irc(&text)
+                        .build(),
+                )
+                .colored(color),
                 Activity::Messages,
             ),
             MessageKind::Notice => {
@@ -2160,6 +2173,7 @@ impl Workspace {
         let (lines, marker) = crate::testbuffer::lines(&own);
         let mut buf = Buffer::new(BufferKind::Status, Vec::new(), "test buffer");
         for line in lines {
+            let line = self.enrich(None, 0, line);
             buf.push(line, Activity::None, true, true);
         }
         buf.marker = Some(buf.line_id(marker));
@@ -3134,8 +3148,10 @@ impl Workspace {
             return div().into_any_element();
         };
         let id = buf.line_id(ix);
-        let (plain, spans) = formatting::parse(&line.text);
-        let span = buf.selection.as_ref().and_then(|s| s.span(id, plain.len()));
+        let span = buf
+            .selection
+            .as_ref()
+            .and_then(|s| s.span(id, line.body.len()));
         let whole = span.as_ref().is_some_and(|s| s.whole);
         let marker = buf.marker == Some(id);
         let text_color = match line.kind {
@@ -3144,21 +3160,19 @@ impl Workspace {
             LineKind::Error => theme::error(),
             _ => theme::text(),
         };
-        let prefix_color = line.prefix_color.unwrap_or(match line.kind {
-            LineKind::Error => theme::error(),
-            LineKind::Event => theme::dim(),
-            _ => theme::text(),
-        });
-        let links = self.links_in(line.kind, &plain);
+        // A nick in the left column gets its nick colour.
+        let prefix_color = line
+            .prefix_color
+            .unwrap_or_else(|| match line.prefix.first_nick() {
+                Some(nick) => theme::nick_color(nick.as_bytes()),
+                None => match line.kind {
+                    LineKind::Error => theme::error(),
+                    LineKind::Event => theme::dim(),
+                    _ => theme::text(),
+                },
+            });
         let hover_link = self.hover_link == Some(id);
-        let text = styled_text(
-            plain,
-            &spans,
-            text_color,
-            span.map(|s| s.text),
-            &links,
-            window,
-        );
+        let text = styled_text(&line.body, text_color, span.map(|s| s.text), window);
         let layout = text.layout().clone();
         let hits = self.hits.clone();
         let selected_bg = |d: gpui::Div| d.when(whole, |d| d.bg(theme::text_selection()));
@@ -3180,7 +3194,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .text_color(theme::dim())
-                    .child(line.time.clone()),
+                    .child(line.time_text()),
             ))
             .child(
                 div()
@@ -3191,7 +3205,7 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(prefix_color)
-                    .child(selected_bg(div()).child(line.prefix.clone())),
+                    .child(selected_bg(div()).child(line.prefix.text().to_string())),
             )
             .child(div().flex_1().min_w_0().text_color(text_color).child(text))
             .when(marker, |d| {
@@ -3482,83 +3496,36 @@ fn selection_unit(g: Granularity, pos: TextPos, plain: &str) -> (TextPos, TextPo
     }
 }
 
-/// Displayed text with formatting runs; `selected` gets the selection background.
+/// GPUI text for a line body: formatting styles, link styling, and the
+/// selection background over `selected`.
 fn styled_text(
-    plain: String,
-    spans: &[formatting::Span],
+    text: &RichText,
     base: Hsla,
     selected: Option<Range<usize>>,
-    links: &[Link],
     window: &Window,
 ) -> StyledText {
-    if plain.is_empty() {
+    if text.is_empty() {
         return StyledText::new(SharedString::default());
     }
     let font = window.text_style().font();
-    let color_of = |c: Color| match c {
-        Color::Palette(n) => theme::irc_color(n),
-        Color::Rgb(v) => Some(theme::rgb_color(v)),
-    };
     let sel = selected.unwrap_or(0..0);
-    let runs = spans
-        .iter()
-        .flat_map(|span| {
-            let s = span.style;
-            let mut f = font.clone();
-            if s.bold {
-                f.weight = FontWeight::BOLD;
-            }
-            if s.italic {
-                f.style = FontStyle::Italic;
-            }
-            let mut fg = s.fg.and_then(color_of);
-            let mut bg = s.bg.and_then(color_of);
-            if s.reverse {
-                std::mem::swap(&mut fg, &mut bg);
-                fg = fg.or(Some(theme::background()));
-                bg = bg.or(Some(base));
-            }
-            let run = TextRun {
-                len: span.range.len(),
-                font: f,
-                color: fg.unwrap_or(base),
-                background_color: bg,
-                underline: s.underline.then_some(UnderlineStyle {
-                    thickness: px(1.),
-                    color: None,
-                    wavy: false,
-                }),
-                strikethrough: s.strikethrough.then_some(StrikethroughStyle {
-                    thickness: px(1.),
-                    color: None,
-                }),
-            };
-            // Split the run where the selection and links start and end.
-            let r = &span.range;
-            let mut cuts = vec![r.start, r.end];
-            for b in [sel.start, sel.end]
-                .into_iter()
-                .chain(links.iter().flat_map(|l| [l.range.start, l.range.end]))
-            {
-                cuts.push(b.clamp(r.start, r.end));
-            }
+    let runs = text
+        .runs()
+        .flat_map(|(range, style, inline)| {
+            let run = text_run(style, inline, base, &font);
+            // Split the run where the selection starts and ends.
+            let mut cuts = [
+                range.start,
+                sel.start.clamp(range.start, range.end),
+                sel.end.clamp(range.start, range.end),
+                range.end,
+            ];
             cuts.sort_unstable();
-            cuts.dedup();
             cuts.windows(2)
+                .filter(|w| w[1] > w[0])
                 .map(|w| {
                     let mut part = run.clone();
                     part.len = w[1] - w[0];
-                    if links
-                        .iter()
-                        .any(|l| w[0] >= l.range.start && w[1] <= l.range.end)
-                    {
-                        part.color = theme::link();
-                        part.underline = Some(UnderlineStyle {
-                            thickness: px(1.),
-                            color: None,
-                            wavy: false,
-                        });
-                    }
                     if w[0] >= sel.start && w[1] <= sel.end {
                         part.background_color = Some(theme::text_selection());
                     }
@@ -3567,7 +3534,50 @@ fn styled_text(
                 .collect::<Vec<_>>()
         })
         .collect();
-    StyledText::new(plain).with_runs(runs)
+    StyledText::new(SharedString::from(text.text().to_string())).with_runs(runs)
+}
+
+/// One styled run: IRC formatting, plus link styling for links and channels.
+fn text_run(style: &Style, inline: &Inline, base: Hsla, font: &gpui::Font) -> TextRun {
+    let color_of = |c: Color| match c {
+        Color::Palette(n) => theme::irc_color(n),
+        Color::Rgb(v) => Some(theme::rgb_color(v)),
+    };
+    let mut f = font.clone();
+    if style.bold {
+        f.weight = FontWeight::BOLD;
+    }
+    if style.italic {
+        f.style = FontStyle::Italic;
+    }
+    let mut fg = style.fg.and_then(color_of);
+    let mut bg = style.bg.and_then(color_of);
+    if style.reverse {
+        std::mem::swap(&mut fg, &mut bg);
+        fg = fg.or(Some(theme::background()));
+        bg = bg.or(Some(base));
+    }
+    let link = matches!(inline, Inline::Link { .. } | Inline::Channel { .. });
+    let underline = UnderlineStyle {
+        thickness: px(1.),
+        color: None,
+        wavy: false,
+    };
+    TextRun {
+        len: 0,
+        font: f,
+        color: if link {
+            theme::link()
+        } else {
+            fg.unwrap_or(base)
+        },
+        background_color: bg,
+        underline: (style.underline || link).then_some(underline),
+        strikethrough: style.strikethrough.then_some(StrikethroughStyle {
+            thickness: px(1.),
+            color: None,
+        }),
+    }
 }
 
 /// `s` shortened to `max` characters with an ellipsis, for menu headers.

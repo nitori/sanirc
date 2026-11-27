@@ -2,6 +2,8 @@
 //! formatting, links and tricky text in one place, to check rendering,
 //! selection, copying and context menus without a network.
 
+use sanirc_text::RichText;
+
 use crate::buffer::{Line, LineKind};
 use crate::theme;
 
@@ -12,7 +14,7 @@ pub fn lines(own_nick: &str) -> (Vec<Line>, usize) {
         out.push(Line::new(LineKind::Event, "──", format!("\x02{title}\x02")));
     };
     let msg = |nick: &str, text: &str| {
-        Line::new(LineKind::Message, nick.to_string(), text.to_string())
+        Line::new(LineKind::Message, nick, text)
             .colored(theme::nick_color(nick.as_bytes()))
             .with_nick(nick.to_string())
     };
@@ -34,9 +36,15 @@ pub fn lines(own_nick: &str) -> (Vec<Line>, usize) {
     let last = out.len() - 1;
     out[last].highlight = true;
     out.push(
-        Line::new(LineKind::Action, "*", "carol waves at everyone")
-            .colored(theme::nick_color(b"carol"))
-            .with_nick("carol"),
+        Line::rich(
+            LineKind::Action,
+            RichText::plain("*"),
+            RichText::builder()
+                .nick("carol", "carol")
+                .text(" waves at everyone")
+                .build(),
+        )
+        .colored(theme::nick_color(b"carol")),
     );
     out.push(
         Line::new(
@@ -161,8 +169,7 @@ pub fn lines(own_nick: &str) -> (Vec<Line>, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::links::{self, LinkKind};
-    use sanirc_client::proto::formatting;
+    use sanirc_text::{Inline, passes};
 
     #[test]
     fn sample_lines_parse_and_link() {
@@ -170,12 +177,13 @@ mod tests {
         assert!(marker < lines.len());
         let mut urls = Vec::new();
         let mut channels = Vec::new();
-        for line in &lines {
-            let (plain, _) = formatting::parse(&line.text);
-            for l in links::detect(&plain, b"#&") {
-                match l.kind {
-                    LinkKind::Url => urls.push(l.target),
-                    LinkKind::Channel => channels.push(l.target),
+        for line in lines {
+            let body = passes::links(line.body, b"#&");
+            for (_, inline) in body.entities() {
+                match inline {
+                    Inline::Link { target, .. } => urls.push(target.clone()),
+                    Inline::Channel { name, .. } => channels.push(name.clone()),
+                    _ => {}
                 }
             }
         }

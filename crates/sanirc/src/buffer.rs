@@ -3,8 +3,9 @@
 use std::collections::VecDeque;
 
 use gpui::{Hsla, ListAlignment, ListState, SharedString, px};
+use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ZonedDateTime};
+use sanirc_text::RichText;
 
 use crate::selection::{TextPos, TextSelection};
 
@@ -39,47 +40,54 @@ pub enum LineKind {
     Raw,
 }
 
+/// One displayed line: time, left column and body.
 #[derive(Clone, Debug)]
 pub struct Line {
-    pub time: SharedString,
-    /// Left column: nick, or a marker like `*`, `-->`, `!`.
-    pub prefix: SharedString,
-    pub prefix_color: Option<Hsla>,
-    /// Decoded text, formatting codes still embedded.
-    pub text: SharedString,
+    /// When it happened (server time if the server sent one).
+    pub time: Timestamp,
     pub kind: LineKind,
+    /// Left column: a nick (as a nick entity), or a marker like `*`, `-->`, `!`.
+    pub prefix: RichText,
+    /// The message or event text, parsed once and enriched with links and nicks.
+    pub body: RichText,
+    /// Colour of the left column when it isn't derived from a nick.
+    pub prefix_color: Option<Hsla>,
     pub highlight: bool,
-    /// Sender of a message, notice or action, for nick context actions.
-    pub nick: Option<SharedString>,
 }
 
 impl Line {
-    pub fn new(
-        kind: LineKind,
-        prefix: impl Into<SharedString>,
-        text: impl Into<SharedString>,
-    ) -> Self {
-        Self {
-            time: format_time(None),
-            prefix: prefix.into(),
-            prefix_color: None,
-            text: text.into(),
+    /// A line from strings; `text` may contain IRC formatting codes.
+    pub fn new(kind: LineKind, prefix: impl AsRef<str>, text: impl AsRef<str>) -> Self {
+        Self::rich(
             kind,
+            RichText::plain(prefix.as_ref()),
+            RichText::from_irc(text.as_ref()),
+        )
+    }
+
+    pub fn rich(kind: LineKind, prefix: RichText, body: RichText) -> Self {
+        Self {
+            time: Timestamp::now(),
+            kind,
+            prefix,
+            body,
+            prefix_color: None,
             highlight: false,
-            nick: None,
         }
     }
 
-    pub fn event(text: impl Into<SharedString>) -> Self {
+    pub fn event(text: impl AsRef<str>) -> Self {
         Self::new(LineKind::Event, "*", text)
     }
 
-    pub fn error(text: impl Into<SharedString>) -> Self {
+    pub fn error(text: impl AsRef<str>) -> Self {
         Self::new(LineKind::Error, "!", text)
     }
 
     pub fn at(mut self, time: Option<Timestamp>) -> Self {
-        self.time = format_time(time);
+        if let Some(t) = time {
+            self.time = t;
+        }
         self
     }
 
@@ -88,8 +96,11 @@ impl Line {
         self
     }
 
-    pub fn with_nick(mut self, nick: impl Into<SharedString>) -> Self {
-        self.nick = Some(nick.into());
+    /// Make the left column a nick entity for `nick`, keeping its text
+    /// (e.g. `alice` or `-alice-`).
+    pub fn with_nick(mut self, nick: impl Into<String>) -> Self {
+        let display = self.prefix.text().to_string();
+        self.prefix = RichText::builder().nick(nick, display).build();
         self
     }
 
@@ -97,14 +108,17 @@ impl Line {
         self.highlight = highlight;
         self
     }
+
+    /// The time as shown in the time column.
+    pub fn time_text(&self) -> String {
+        format_time(self.time)
+    }
 }
 
-pub fn format_time(time: Option<Timestamp>) -> SharedString {
-    let zoned = match time {
-        Some(t) => t.to_zoned_datetime(TimeZone::system()),
-        None => ZonedDateTime::now(),
-    };
-    zoned.strftime("%H:%M").to_string().into()
+pub fn format_time(time: Timestamp) -> String {
+    time.to_zoned_datetime(TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
 }
 
 pub struct Buffer {

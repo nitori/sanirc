@@ -4953,6 +4953,7 @@ dependencies = [
  "sanirc-client",
  "sanirc-config",
  "sanirc-net",
+ "sanirc-text",
  "unicode-segmentation",
 ]
 
@@ -5008,6 +5009,13 @@ name = "sanirc-proto"
 version = "0.1.0"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "sanirc-text"
+version = "0.1.0"
+dependencies = [
+ "sanirc-proto",
 ]
 
 [[package]]
