@@ -13,11 +13,14 @@
 //! No UI types here: colours are palette indexes or RGB values, as in the
 //! formatting parser.
 
+pub mod events;
 pub mod links;
 pub mod passes;
+pub mod template;
 
 use std::ops::Range;
 
+pub use events::{EventKind, LineKind, Templates, TextEvent};
 use sanirc_proto::formatting;
 pub use sanirc_proto::formatting::{Color, Style};
 

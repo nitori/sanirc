@@ -17,7 +17,7 @@ use sanirc_client::proto::{Command, Message};
 use sanirc_client::{ClientCommand, Connection, Event, MessageEvent, MessageKind};
 use sanirc_config::{Config, Paths, Server};
 use sanirc_net::{TlsMode, TransportEvent};
-use sanirc_text::{Inline, RichText, Style, passes};
+use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
 
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
@@ -94,6 +94,8 @@ pub struct Workspace {
     paths: Option<Paths>,
     config: Config,
     status: Buffer,
+    /// How text events are formatted into lines.
+    templates: Templates,
     /// Local sample buffer for testing rendering and menus.
     test: Option<Buffer>,
     networks: Vec<Network>,
@@ -200,6 +202,7 @@ impl Workspace {
             paths,
             config: Config::default(),
             status,
+            templates: Templates::default(),
             test: None,
             networks: Vec::new(),
             selected: Selection::Status,
@@ -934,6 +937,11 @@ impl Workspace {
             }
     }
 
+    /// A line for a text event, formatted with the current templates.
+    fn event_line(&self, event: TextEvent) -> Line {
+        Line::from_event(&self.templates, event)
+    }
+
     fn push(&mut self, ni: usize, bi: usize, line: Line, level: Activity) {
         let line = self.enrich(Some(ni), bi, line);
         let visible = self.current() == Some((ni, bi));
@@ -1372,8 +1380,8 @@ impl Workspace {
         let net = &self.networks[ni];
         let d = |b: &[u8]| net.decode(b);
         match ev {
-            Event::RawIn(bytes) => self.raw_line(ni, "<<", &bytes, theme::dim()),
-            Event::RawOut(bytes) => self.raw_line(ni, ">>", &bytes, theme::accent()),
+            Event::RawIn(bytes) => self.raw_line(ni, false, &bytes, theme::dim()),
+            Event::RawOut(bytes) => self.raw_line(ni, true, &bytes, theme::accent()),
             Event::Names { .. } | Event::SaslSucceeded => {}
             Event::Away { .. } | Event::Account { .. } | Event::HostChanged { .. } => {}
             Event::Registered { nick } => {
@@ -1405,10 +1413,26 @@ impl Workspace {
                 ..
             } => {
                 let host = match (source.user(), source.host()) {
-                    (Some(u), Some(h)) => format!(" ({}@{})", d(u), d(h)),
-                    _ => String::new(),
+                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
+                    _ => "unknown host".into(),
                 };
-                let text = format!("{}{host} has joined", d(source.nick()));
+                let (nick, chan) = (d(source.nick()), d(&channel));
+                let event = if is_self {
+                    TextEvent::YouJoin {
+                        nick,
+                        channel: chan,
+                        host,
+                    }
+                } else {
+                    TextEvent::Join {
+                        nick,
+                        channel: chan,
+                        host,
+                    }
+                };
+                let line = self
+                    .event_line(event)
+                    .colored(theme::nick_color(source.nick()));
                 let net = &mut self.networks[ni];
                 let bi = net.buffer_for(BufferKind::Channel, &channel);
                 if is_self {
@@ -1423,8 +1447,6 @@ impl Workspace {
                         self.set_selection(sel);
                     }
                 }
-                let line = Line::new(LineKind::Event, "-->", text)
-                    .colored(theme::nick_color(source.nick()));
                 self.push(ni, bi, line, Activity::Events);
             }
             Event::Parted {
@@ -1433,18 +1455,21 @@ impl Workspace {
                 reason,
                 is_self,
             } => {
-                let reason = reason.map(|r| format!(" ({})", d(&r))).unwrap_or_default();
-                let text = format!("{} has left{reason}", d(source.nick()));
+                let host = match (source.user(), source.host()) {
+                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
+                    _ => "unknown host".into(),
+                };
+                let line = self.event_line(TextEvent::Part {
+                    nick: d(source.nick()),
+                    host,
+                    channel: d(&channel),
+                    reason: reason.map(|r| d(&r)).filter(|r| !r.is_empty()),
+                });
                 if let Some(bi) = net.find(&channel) {
                     if is_self {
                         self.networks[ni].buffers[bi].joined = false;
                     }
-                    self.push(
-                        ni,
-                        bi,
-                        Line::new(LineKind::Event, "<--", text),
-                        Activity::Events,
-                    );
+                    self.push(ni, bi, line, Activity::Events);
                 }
             }
             Event::Kicked {
@@ -1454,9 +1479,24 @@ impl Workspace {
                 reason,
                 is_self,
             } => {
-                let by = by.map(|s| d(s.nick())).unwrap_or_else(|| "server".into());
+                let kicker = by.map(|s| d(s.nick())).unwrap_or_else(|| "server".into());
+                let (target, channel_name) = (d(&target), d(&channel));
                 let reason = reason.map(|r| d(&r)).unwrap_or_default();
-                let text = format!("{} was kicked by {by} ({reason})", d(&target));
+                let line = self.event_line(if is_self {
+                    TextEvent::YouKicked {
+                        kicker,
+                        target,
+                        channel: channel_name,
+                        reason,
+                    }
+                } else {
+                    TextEvent::Kick {
+                        kicker,
+                        target,
+                        channel: channel_name,
+                        reason,
+                    }
+                });
                 if let Some(bi) = net.find(&channel) {
                     if is_self {
                         self.networks[ni].buffers[bi].joined = false;
@@ -1466,7 +1506,7 @@ impl Workspace {
                     } else {
                         Activity::Events
                     };
-                    self.push(ni, bi, Line::new(LineKind::Event, "<--", text), level);
+                    self.push(ni, bi, line, level);
                 }
             }
             Event::Quit {
@@ -1474,17 +1514,19 @@ impl Workspace {
                 reason,
                 channels,
             } => {
-                let reason = reason.map(|r| d(&r)).unwrap_or_default();
-                let text = format!("{} has quit ({reason})", d(source.nick()));
+                let host = match (source.user(), source.host()) {
+                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
+                    _ => "unknown host".into(),
+                };
+                let line = self.event_line(TextEvent::Quit {
+                    nick: d(source.nick()),
+                    reason: reason.map(|r| d(&r)).unwrap_or_default(),
+                    host,
+                });
                 let mut targets: Vec<usize> = channels.iter().filter_map(|c| net.find(c)).collect();
                 targets.extend(net.find(source.nick()));
                 for bi in targets {
-                    self.push(
-                        ni,
-                        bi,
-                        Line::new(LineKind::Event, "<--", text.clone()),
-                        Activity::Events,
-                    );
+                    self.push(ni, bi, line.clone(), Activity::Events);
                 }
             }
             Event::NickChanged {
@@ -1493,11 +1535,18 @@ impl Workspace {
                 is_self,
                 channels,
             } => {
-                let text = if is_self {
-                    format!("You are now known as {}", d(&new))
+                let (old_nick, new_nick) = (d(&old), d(&new));
+                let line = self.event_line(if is_self {
+                    TextEvent::YourNickChange {
+                        old: old_nick,
+                        new: new_nick,
+                    }
                 } else {
-                    format!("{} is now known as {}", d(&old), d(&new))
-                };
+                    TextEvent::NickChange {
+                        old: old_nick,
+                        new: new_nick,
+                    }
+                });
                 let mut targets: Vec<usize> = channels.iter().filter_map(|c| net.find(c)).collect();
                 if is_self {
                     targets.push(0);
@@ -1520,7 +1569,7 @@ impl Workspace {
                     }
                 }
                 for bi in targets {
-                    self.push(ni, bi, Line::event(text.clone()), Activity::Events);
+                    self.push(ni, bi, line.clone(), Activity::Events);
                 }
             }
             Event::Topic {
@@ -1529,24 +1578,38 @@ impl Workspace {
                 by,
                 changed,
             } => {
-                let text = match (changed, by) {
-                    (true, Some(by)) => format!("{} changed the topic to: {}", d(&by), d(&topic)),
-                    _ => format!("Topic: {}", d(&topic)),
-                };
+                let line = self.event_line(match (changed, by) {
+                    (true, Some(by)) => TextEvent::TopicChange {
+                        nick: d(&by),
+                        topic: d(&topic),
+                        channel: d(&channel),
+                    },
+                    _ => TextEvent::Topic {
+                        channel: d(&channel),
+                        topic: d(&topic),
+                    },
+                });
                 let bi = self.networks[ni].buffer_for(BufferKind::Channel, &channel);
-                self.push(ni, bi, Line::event(text), Activity::Events);
+                self.push(ni, bi, line, Activity::Events);
             }
             Event::TopicWhoTime {
                 channel,
                 setter,
                 time,
             } => {
-                let when = time
-                    .map(|t| format!(" on {}", t.strftime("%Y-%m-%d %H:%M")))
-                    .unwrap_or_default();
-                let text = format!("Topic set by {}{when}", d(&setter));
+                let line = self.event_line(TextEvent::TopicSetBy {
+                    channel: d(&channel),
+                    setter: d(&setter),
+                    time: time
+                        .map(|t| {
+                            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                                .strftime("%Y-%m-%d %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_else(|| "an unknown date".into()),
+                });
                 if let Some(bi) = net.find(&channel) {
-                    self.push(ni, bi, Line::event(text), Activity::None);
+                    self.push(ni, bi, line, Activity::None);
                 }
             }
             Event::Mode {
@@ -1554,9 +1617,7 @@ impl Workspace {
                 source,
                 changes,
             } => {
-                let who = source
-                    .map(|s| d(s.nick()))
-                    .unwrap_or_else(|| "Server".into());
+                let setter = source.filter(|s| !s.is_server()).map(|s| d(s.nick()));
                 let modes: Vec<String> = changes
                     .iter()
                     .map(|c| {
@@ -1569,14 +1630,18 @@ impl Workspace {
                         format!("{sign}{}{arg}", c.mode as char)
                     })
                     .collect();
-                let text = format!("{who} sets mode {}", modes.join(" "));
+                let line = self.event_line(TextEvent::Mode {
+                    setter,
+                    modes: modes.join(" "),
+                    target: d(&target),
+                });
                 let bi = if net.conn.state().isupport.is_channel(&target) {
                     net.find(&target)
                 } else {
                     Some(0)
                 };
                 if let Some(bi) = bi {
-                    self.push(ni, bi, Line::event(text), Activity::Events);
+                    self.push(ni, bi, line, Activity::Events);
                 }
             }
             Event::Lag(rtt) => self.networks[ni].lag = Some(rtt),
@@ -1590,7 +1655,7 @@ impl Workspace {
                 requested,
                 channels,
             } => {
-                let text = format!("Disconnected: {reason}");
+                let line = self.event_line(TextEvent::Disconnected { reason });
                 let net = &mut self.networks[ni];
                 let was_registered = net.registered;
                 if was_registered {
@@ -1603,7 +1668,7 @@ impl Workspace {
                     b.joined = false;
                 }
                 for bi in 0..self.networks[ni].buffers.len() {
-                    self.push(ni, bi, Line::error(text.clone()), Activity::Events);
+                    self.push(ni, bi, line.clone(), Activity::Events);
                 }
                 if !requested {
                     // Failing before registration suggests trying another server.
@@ -1618,7 +1683,7 @@ impl Workspace {
 
     /// Append a protocol line to the raw log, if it is open. Control characters
     /// are shown as symbols instead of being interpreted as formatting.
-    fn raw_line(&mut self, ni: usize, prefix: &'static str, bytes: &[u8], color: Hsla) {
+    fn raw_line(&mut self, ni: usize, outgoing: bool, bytes: &[u8], color: Hsla) {
         let Some(bi) = self.networks[ni].find(RAW_TARGET) else {
             return;
         };
@@ -1631,7 +1696,12 @@ impl Workspace {
                 c => c,
             })
             .collect();
-        let line = Line::new(LineKind::Raw, prefix, text).colored(color);
+        let event = if outgoing {
+            TextEvent::RawOut { line: text }
+        } else {
+            TextEvent::RawIn { line: text }
+        };
+        let line = self.event_line(event).colored(color);
         self.push(ni, bi, line, Activity::None);
     }
 
@@ -1645,6 +1715,7 @@ impl Workspace {
             .unwrap_or_default();
         let nick = net.decode(&nick_bytes);
         let text = net.decode(&m.text);
+        let target_text = net.decode(&m.target);
         let own = net.decode(&st.nick);
 
         // `@#chan` (STATUSMSG) goes to `#chan`.
@@ -1683,54 +1754,70 @@ impl Workspace {
                 _ => false,
             };
         let color = theme::nick_color(&nick_bytes);
-        let (line, level) = match &m.kind {
+        let (event, level) = match &m.kind {
             MessageKind::Privmsg => (
-                Line::new(LineKind::Message, nick.clone(), text)
-                    .colored(color)
-                    .with_nick(nick.clone()),
+                if m.from_self {
+                    TextEvent::YourMessage { nick, text }
+                } else if is_channel {
+                    TextEvent::ChannelMessage { nick, text }
+                } else {
+                    TextEvent::PrivateMessage { nick, text }
+                },
                 Activity::Messages,
             ),
             MessageKind::Action => (
-                Line::rich(
-                    LineKind::Action,
-                    RichText::plain("*"),
-                    RichText::builder()
-                        .nick(nick.clone(), nick.clone())
-                        .text(" ")
-                        .irc(&text)
-                        .build(),
-                )
-                .colored(color),
+                if m.from_self {
+                    TextEvent::YourAction { nick, text }
+                } else if is_channel {
+                    TextEvent::ChannelAction { nick, text }
+                } else {
+                    TextEvent::PrivateAction { nick, text }
+                },
                 Activity::Messages,
             ),
-            MessageKind::Notice => {
-                let prefix = if nick.is_empty() {
-                    "-".to_string()
+            MessageKind::Notice => (
+                if m.from_self {
+                    TextEvent::NoticeSent {
+                        target: target_text,
+                        text,
+                    }
+                } else if from_server {
+                    TextEvent::ServerNotice {
+                        text,
+                        server: if nick.is_empty() {
+                            "server".into()
+                        } else {
+                            nick
+                        },
+                    }
                 } else {
-                    format!("-{nick}-")
-                };
-                let line = Line::new(LineKind::Notice, prefix, text).colored(color);
-                let line = if nick.is_empty() || from_server {
-                    line
-                } else {
-                    line.with_nick(nick.clone())
-                };
-                (line, Activity::Messages)
-            }
-            MessageKind::Ctcp { command } => {
-                let cmd = String::from_utf8_lossy(command);
-                (
-                    Line::event(format!("CTCP {cmd} from {nick} {text}")),
-                    Activity::Events,
-                )
-            }
-            MessageKind::CtcpReply { command } => {
-                let cmd = String::from_utf8_lossy(command);
-                (
-                    Line::event(format!("CTCP {cmd} reply from {nick}: {text}")),
-                    Activity::Events,
-                )
-            }
+                    TextEvent::Notice { nick, text }
+                },
+                Activity::Messages,
+            ),
+            MessageKind::Ctcp { command } => (
+                TextEvent::CtcpRequest {
+                    nick,
+                    command: String::from_utf8_lossy(command).into_owned(),
+                    args: text,
+                },
+                Activity::Events,
+            ),
+            MessageKind::CtcpReply { command } => (
+                TextEvent::CtcpReply {
+                    nick,
+                    command: String::from_utf8_lossy(command).into_owned(),
+                    args: text,
+                },
+                Activity::Events,
+            ),
+        };
+        let line = self.event_line(event);
+        // Actions keep the nick colour on the `*` in the left column.
+        let line = if line.kind == LineKind::Action {
+            line.colored(color)
+        } else {
+            line
         };
         let level = if highlight {
             Activity::Highlight
@@ -1754,14 +1841,11 @@ impl Workspace {
         };
         if error {
             let bi = self.current_or_server(ni);
-            self.push(ni, bi, Line::error(text), Activity::Messages);
+            let line = self.event_line(TextEvent::ServerError { text });
+            self.push(ni, bi, line, Activity::Messages);
         } else {
-            self.push(
-                ni,
-                0,
-                Line::new(LineKind::Event, "-", text),
-                Activity::Events,
-            );
+            let line = self.event_line(TextEvent::ServerText { text });
+            self.push(ni, 0, line, Activity::Events);
         }
     }
 
@@ -2170,7 +2254,7 @@ impl Workspace {
             Some(ni) => self.networks[ni].decode(&self.networks[ni].conn.state().nick),
             None => self.default_nick.clone(),
         };
-        let (lines, marker) = crate::testbuffer::lines(&own);
+        let (lines, marker) = crate::testbuffer::lines(&own, &self.templates);
         let mut buf = Buffer::new(BufferKind::Status, Vec::new(), "test buffer");
         for line in lines {
             let line = self.enrich(None, 0, line);

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use gpui::{Hsla, ListAlignment, ListState, SharedString, px};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use sanirc_text::RichText;
+use sanirc_text::{RichText, Templates, TextEvent};
 
 use crate::selection::{TextPos, TextSelection};
 
@@ -30,15 +30,7 @@ pub enum BufferKind {
     Raw,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LineKind {
-    Message,
-    Action,
-    Notice,
-    Event,
-    Error,
-    Raw,
-}
+pub use sanirc_text::LineKind;
 
 /// One displayed line: time, left column and body.
 #[derive(Clone, Debug)]
@@ -53,6 +45,9 @@ pub struct Line {
     /// Colour of the left column when it isn't derived from a nick.
     pub prefix_color: Option<Hsla>,
     pub highlight: bool,
+    /// What the line is about, if it came from a text event; kept so the line
+    /// can be re-rendered with other templates.
+    pub event: Option<TextEvent>,
 }
 
 impl Line {
@@ -73,7 +68,16 @@ impl Line {
             body,
             prefix_color: None,
             highlight: false,
+            event: None,
         }
+    }
+
+    /// A line for a text event, formatted with `templates`.
+    pub fn from_event(templates: &Templates, event: TextEvent) -> Self {
+        let (prefix, body) = templates.render(&event);
+        let mut line = Self::rich(event.kind().line_kind(), prefix, body);
+        line.event = Some(event);
+        line
     }
 
     pub fn event(text: impl AsRef<str>) -> Self {
@@ -93,14 +97,6 @@ impl Line {
 
     pub fn colored(mut self, color: Hsla) -> Self {
         self.prefix_color = Some(color);
-        self
-    }
-
-    /// Make the left column a nick entity for `nick`, keeping its text
-    /// (e.g. `alice` or `-alice-`).
-    pub fn with_nick(mut self, nick: impl Into<String>) -> Self {
-        let display = self.prefix.text().to_string();
-        self.prefix = RichText::builder().nick(nick, display).build();
         self
     }
 

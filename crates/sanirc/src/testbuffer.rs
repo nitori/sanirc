@@ -2,22 +2,26 @@
 //! formatting, links and tricky text in one place, to check rendering,
 //! selection, copying and context menus without a network.
 
-use sanirc_text::RichText;
+use sanirc_text::{Templates, TextEvent};
 
 use crate::buffer::{Line, LineKind};
 use crate::theme;
 
 /// Lines to show, and the index of the line the marker line goes above.
-pub fn lines(own_nick: &str) -> (Vec<Line>, usize) {
+/// Messages and events go through `templates` like real ones.
+pub fn lines(own_nick: &str, templates: &Templates) -> (Vec<Line>, usize) {
     let mut out = Vec::new();
     let section = |out: &mut Vec<Line>, title: &str| {
         out.push(Line::new(LineKind::Event, "──", format!("\x02{title}\x02")));
     };
+    let event = |e: TextEvent| Line::from_event(templates, e);
     let msg = |nick: &str, text: &str| {
-        Line::new(LineKind::Message, nick, text)
-            .colored(theme::nick_color(nick.as_bytes()))
-            .with_nick(nick.to_string())
+        event(TextEvent::ChannelMessage {
+            nick: nick.into(),
+            text: text.into(),
+        })
     };
+    let s = |v: &str| v.to_string();
 
     out.push(Line::event(
         "Sample lines for testing. Nothing here is sent anywhere; nick actions need a network.",
@@ -27,51 +31,91 @@ pub fn lines(own_nick: &str) -> (Vec<Line>, usize) {
          selections and lines, Ctrl+Shift+M to jump to the marker.",
     ));
 
-    section(&mut out, "Line kinds");
+    section(&mut out, "Messages");
     out.push(msg("alice", "A plain message."));
-    out.push(msg(
-        "bob",
-        &format!("{own_nick}: this mentions you, so the line is highlighted."),
-    ));
-    let last = out.len() - 1;
-    out[last].highlight = true;
     out.push(
-        Line::rich(
-            LineKind::Action,
-            RichText::plain("*"),
-            RichText::builder()
-                .nick("carol", "carol")
-                .text(" waves at everyone")
-                .build(),
+        msg(
+            "bob",
+            &format!("{own_nick}: this mentions you, so the line is highlighted."),
         )
+        .highlighted(true),
+    );
+    out.push(event(TextEvent::YourMessage {
+        nick: s(own_nick),
+        text: s("Your own message."),
+    }));
+    out.push(
+        event(TextEvent::ChannelAction {
+            nick: s("carol"),
+            text: s("waves at everyone"),
+        })
         .colored(theme::nick_color(b"carol")),
     );
+    out.push(event(TextEvent::Notice {
+        nick: s("NickServ"),
+        text: s("This nickname is registered."),
+    }));
+    out.push(event(TextEvent::NoticeSent {
+        target: s("alice"),
+        text: s("A notice you sent."),
+    }));
+    out.push(event(TextEvent::ServerNotice {
+        text: s("*** Looking up your hostname..."),
+        server: s("irc.example.net"),
+    }));
+    out.push(event(TextEvent::CtcpRequest {
+        nick: s("bob"),
+        command: s("VERSION"),
+        args: s(""),
+    }));
+
+    section(&mut out, "Events");
     out.push(
-        Line::new(
-            LineKind::Notice,
-            "-NickServ-",
-            "This nickname is registered.",
-        )
-        .colored(theme::nick_color(b"NickServ"))
-        .with_nick("NickServ"),
+        event(TextEvent::Join {
+            nick: s("dave"),
+            channel: s("#sanirc"),
+            host: s("dave@example.org"),
+        })
+        .colored(theme::nick_color(b"dave")),
     );
-    out.push(Line::new(
-        LineKind::Notice,
-        "-",
-        "*** A server notice (no sender nick)",
-    ));
-    out.push(Line::new(
-        LineKind::Event,
-        "-->",
-        "dave (dave@example.org) has joined #sanirc",
-    ));
-    out.push(Line::new(
-        LineKind::Event,
-        "<--",
-        "erin (erin@203.0.113.7) has quit (Ping timeout: 240 seconds)",
-    ));
-    out.push(Line::event("frank is now known as frank_"));
-    out.push(Line::error("An error line, e.g. a failed command."));
+    out.push(event(TextEvent::Part {
+        nick: s("erin"),
+        host: s("erin@203.0.113.7"),
+        channel: s("#sanirc"),
+        reason: Some(s("see you \x02tomorrow\x02")),
+    }));
+    out.push(event(TextEvent::Quit {
+        nick: s("frank"),
+        reason: s("Ping timeout: 240 seconds"),
+        host: s("frank@198.51.100.4"),
+    }));
+    out.push(event(TextEvent::Kick {
+        kicker: s("alice"),
+        target: s("spammer"),
+        channel: s("#sanirc"),
+        reason: s("no spam, see https://example.org/rules"),
+    }));
+    out.push(event(TextEvent::NickChange {
+        old: s("grace"),
+        new: s("grace_away"),
+    }));
+    out.push(event(TextEvent::TopicChange {
+        nick: s("alice"),
+        topic: s("Welcome to \x0304#sanirc\x03 | https://example.com"),
+        channel: s("#sanirc"),
+    }));
+    out.push(event(TextEvent::Mode {
+        setter: Some(s("alice")),
+        modes: s("+o bob"),
+        target: s("#sanirc"),
+    }));
+    out.push(event(TextEvent::ServerText {
+        text: s("This server was created Mon Jan 1 2024"),
+    }));
+    out.push(event(TextEvent::ServerError {
+        text: s("#secret Cannot join channel (+k)"),
+    }));
+    out.push(Line::error("A client error line, e.g. a failed command."));
     out.push(msg(
         "a_very_long_nickname_that_does_not_fit",
         "The nick column cuts off long nicks.",
@@ -173,7 +217,7 @@ mod tests {
 
     #[test]
     fn sample_lines_parse_and_link() {
-        let (lines, marker) = lines("me");
+        let (lines, marker) = lines("me", &Templates::default());
         assert!(marker < lines.len());
         let mut urls = Vec::new();
         let mut channels = Vec::new();
@@ -191,7 +235,9 @@ mod tests {
         assert!(urls.contains(&"http://www.example.com/docs".to_string()));
         assert!(urls.contains(&"https://example.com/red/path".to_string()));
         assert!(urls.contains(&"https://bücher.example/straße".to_string()));
-        // The join line links its channel too.
-        assert_eq!(channels, ["#sanirc", "#sanirc", "&local", "#rust"]);
+        for c in ["#sanirc", "&local", "#rust"] {
+            assert!(channels.iter().any(|x| x == c), "{c} missing: {channels:?}");
+        }
+        assert!(!channels.iter().any(|x| x == "#12" || x == "#bar"));
     }
 }
