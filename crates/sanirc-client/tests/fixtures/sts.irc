@@ -1,0 +1,67 @@
+# STS (https://ircv3.net/specs/extensions/sts): which policy part applies depends on the transport.
+
+# Plaintext with an upgrade policy: close at once (as a requested quit) and ask for TLS.
+config nick=alice throttle=off
+connect plain
+C*
+S: :srv CAP * LS :multi-prefix sts=port=6697,duration=300
+E: StsUpgrade 6697
+E: Disconnected the server requires TLS (STS), reconnecting securely on port 6697 (requested)
+C!
+A: closed
+
+# Plaintext without a (valid) port: no upgrade policy, so carry on; the duration is ignored.
+config nick=alice throttle=off
+connect plain
+C*
+S: :srv CAP * LS :multi-prefix sts=duration=300,port=abc
+C: CAP REQ multi-prefix
+E!
+A: open
+
+# Verified TLS: the persistence policy counts, the port is ignored. The cap is never requested.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS * :sts=port=6697,duration=2592000,preload
+S: :srv CAP * LS :multi-prefix
+E: StsPolicy 2592000s
+C: CAP REQ multi-prefix
+S: :srv CAP alice ACK multi-prefix
+E: Caps multi-prefix
+C: CAP END
+# A policy change via cap-notify; duration=0 disables it.
+S: :srv CAP alice NEW :sts=duration=0
+E: StsPolicy 0s
+C!
+# CAP DEL cannot withdraw a policy.
+S: :srv CAP alice DEL :sts
+E: Caps multi-prefix
+E!
+A: open
+
+# Unverified TLS: encrypted, so no upgrade; not verified, so no policy.
+config nick=alice throttle=off
+connect insecure
+C*
+S: :srv CAP * LS :sts=port=6697,duration=300
+C: CAP END
+E!
+A: open
+
+# An upgrade policy announced later via CAP NEW on plaintext also closes the connection.
+config nick=alice throttle=off
+connect plain
+C*
+S: :srv CAP * LS :multi-prefix
+C: CAP REQ multi-prefix
+S: :srv CAP alice ACK multi-prefix
+E: Caps multi-prefix
+C: CAP END
+S: :srv 001 alice :Welcome
+S: :srv 376 alice :End of /MOTD command.
+E: Registered alice
+S: :srv CAP alice NEW :sts=port=6697
+E: StsUpgrade 6697
+E: Disconnected the server requires TLS (STS), reconnecting securely on port 6697 (requested)
+A: closed

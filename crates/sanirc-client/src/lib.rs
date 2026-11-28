@@ -15,7 +15,7 @@ mod state;
 mod throttle;
 
 pub use command::ClientCommand;
-pub use config::{ConnectionConfig, SaslConfig, SaslMechanism, ThrottleConfig};
+pub use config::{ConnectionConfig, SaslConfig, SaslMechanism, Security, ThrottleConfig};
 pub use connection::Connection;
 pub use decode::Decoder;
 pub use event::{Event, MessageEvent, MessageKind};

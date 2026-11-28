@@ -326,6 +326,16 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
                     println!("{ts} * lag {} ms", rtt.as_millis());
                 }
             }
+            // The test client doesn't reconnect; reconnect with --port by hand.
+            Event::StsUpgrade { port } => {
+                println!(
+                    "{ts} ! the server requires TLS (STS): reconnect without --plain on port {port}"
+                )
+            }
+            Event::StsPolicy { duration } => println!(
+                "{ts} * STS policy: TLS required for {} s (not stored by the test client)",
+                duration.as_secs()
+            ),
             Event::ServerText(m) => print_server_text(m, dec),
             Event::Error(e) => println!("{ts} ! {e}"),
             Event::Disconnected { reason, .. } => println!("{ts} * disconnected: {reason}"),

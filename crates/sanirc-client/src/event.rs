@@ -122,12 +122,25 @@ pub enum Event {
     },
     /// Round-trip time of a lag-check PING.
     Lag(Duration),
+    /// The server on this plaintext connection demands TLS (STS upgrade
+    /// policy). The connection closes right after; reconnect with TLS to
+    /// `port` on the same host, never in plaintext.
+    StsUpgrade {
+        port: u16,
+    },
+    /// The server on this secure connection advertised an STS persistence
+    /// policy: connect to this host only securely for `duration` from now
+    /// (refresh on every advertisement, and from the time the connection
+    /// closes). Zero removes a stored policy.
+    StsPolicy {
+        duration: Duration,
+    },
     /// Any other server message (numerics, MOTD, errors, …) for display.
     ServerText(Message),
     /// A local problem: invalid command, encoding error, …
     Error(String),
-    /// `requested`: we asked to leave (QUIT, or SASL required but failed), so the
-    /// application should not reconnect automatically.
+    /// `requested`: we asked to leave (QUIT, SASL required but failed, or an STS
+    /// upgrade), so the application should not reconnect automatically as before.
     Disconnected {
         reason: String,
         requested: bool,

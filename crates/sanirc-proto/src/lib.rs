@@ -16,6 +16,7 @@ pub mod mode;
 pub mod numeric;
 pub mod source;
 pub mod split;
+pub mod sts;
 pub mod tags;
 
 pub use casemap::{Casemapping, IrcKey};
@@ -24,4 +25,5 @@ pub use isupport::{ChanModes, ISupport, ModeKind, Prefix};
 pub use message::{Command, EncodeError, Message, ParseError};
 pub use mode::ModeChange;
 pub use source::Source;
+pub use sts::StsPolicy;
 pub use tags::{Tag, Tags};

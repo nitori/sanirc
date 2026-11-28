@@ -10,8 +10,9 @@ use gpui::{SharedString, Task};
 use sanirc_client::{Connection, ConnectionConfig};
 use sanirc_config::Server;
 use sanirc_net::{NetConfig, TlsMode};
+use sanirc_text::passes;
 
-use crate::buffer::{Buffer, BufferKind};
+use crate::buffer::{Buffer, BufferKind, Line, LineKind};
 
 /// Target of the raw log buffer. NUL never occurs in IRC names, so this cannot
 /// collide with a channel or nick.
@@ -43,6 +44,19 @@ impl NetworkSpec {
     }
 }
 
+/// Enforce an STS policy on a connection about to be made: TLS with certificate
+/// verification (no way around it while the policy lasts), and the policy's
+/// port if the connection would have been plaintext. Returns whether that
+/// changed anything.
+pub fn enforce_sts(cfg: &mut NetConfig, policy_port: u16) -> bool {
+    let before = (cfg.tls, cfg.port);
+    if cfg.tls == TlsMode::Off {
+        cfg.port = policy_port;
+    }
+    cfg.tls = TlsMode::Verified;
+    (cfg.tls, cfg.port) != before
+}
+
 pub struct Network {
     pub id: u64,
     pub spec: NetworkSpec,
@@ -50,6 +64,18 @@ pub struct Network {
     pub server_index: usize,
     /// Host of the current server.
     pub host: String,
+    /// Port and transport of the current connection (after STS enforcement).
+    pub port: u16,
+    pub tls: TlsMode,
+    /// A host whose server demanded TLS on a plaintext connection, and the port
+    /// it named: connections to it use TLS for the rest of the session, even
+    /// if the server never stores a persistent policy.
+    pub sts_upgrade: Option<(String, u16)>,
+    /// The current connection is closing for an STS upgrade; reconnect at once.
+    pub upgrading: bool,
+    /// The current connection advertised an STS policy; its expiry restarts
+    /// when the connection closes.
+    pub sts_seen: bool,
     pub conn: Connection,
     /// Identifies the current connection attempt; results of older ones are ignored.
     pub generation: u64,
@@ -87,6 +113,11 @@ impl Network {
             spec,
             server_index: 0,
             host,
+            port: 0,
+            tls: TlsMode::Off,
+            sts_upgrade: None,
+            upgrading: false,
+            sts_seen: false,
             conn,
             generation: 0,
             connecting: false,
@@ -131,6 +162,14 @@ impl Network {
         self.server_index = self.server_index.wrapping_add(1);
     }
 
+    /// The port of this session's STS upgrade for `host`, if there was one.
+    pub fn session_sts_port(&self, host: &str) -> Option<u16> {
+        self.sts_upgrade
+            .as_ref()
+            .filter(|(h, _)| h.eq_ignore_ascii_case(host))
+            .map(|&(_, port)| port)
+    }
+
     /// Protocol config for the next connection: the configured auto-join list plus
     /// the channels we were in.
     pub fn client_config(&self) -> ConnectionConfig {
@@ -163,6 +202,30 @@ impl Network {
 
     pub fn same_name(&self, a: &[u8], b: &[u8]) -> bool {
         self.conn.state().casemapping().eq(a, b)
+    }
+
+    /// Run the enrichment passes on a new line for buffer `bi`: links everywhere
+    /// but the raw log, and channel members' names as nicks.
+    pub fn enrich(&self, bi: usize, mut line: Line) -> Line {
+        if line.kind == LineKind::Raw {
+            return line;
+        }
+        let st = self.conn.state();
+        let body = passes::links(std::mem::take(&mut line.body), st.isupport.chantypes());
+        let buf = &self.buffers[bi];
+        line.body = match buf.kind {
+            BufferKind::Channel => match st.channel(&buf.target) {
+                Some(chan) => {
+                    passes::nicks(body, |w| chan.members.contains_key(&st.key(w.as_bytes())))
+                }
+                None => body,
+            },
+            BufferKind::Query => passes::nicks(body, |w| {
+                self.same_name(w.as_bytes(), &buf.target) || st.is_me(w.as_bytes())
+            }),
+            _ => body,
+        };
+        line
     }
 
     /// Index of the buffer for `target`; an empty target is the server buffer.
@@ -204,5 +267,28 @@ impl Network {
         self.buffers
             .insert(pos, Buffer::new(kind, target.to_vec(), title));
         pos
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sts_upgrades_plaintext_to_policy_port() {
+        let mut cfg = NetConfig::new("h", Some(6667), TlsMode::Off);
+        assert!(enforce_sts(&mut cfg, 6697));
+        assert_eq!((cfg.tls, cfg.port), (TlsMode::Verified, 6697));
+    }
+
+    #[test]
+    fn sts_keeps_tls_port_but_requires_verification() {
+        let mut cfg = NetConfig::new("h", Some(7000), TlsMode::Insecure);
+        assert!(enforce_sts(&mut cfg, 6697));
+        assert_eq!((cfg.tls, cfg.port), (TlsMode::Verified, 7000));
+
+        let mut cfg = NetConfig::new("h", Some(7000), TlsMode::Verified);
+        assert!(!enforce_sts(&mut cfg, 6697));
+        assert_eq!(cfg.port, 7000);
     }
 }

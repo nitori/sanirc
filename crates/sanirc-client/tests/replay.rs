@@ -6,7 +6,7 @@
 //! config k=v …     nick, alt=a,b, user, real, pass, autojoin=#a,#b:key,
 //!                  throttle=off, ping_interval=30s, ping_timeout=120s,
 //!                  sasl=plain:user:pass | sasl=external, sasl_required=true
-//! connect          transport connected
+//! connect [t]      transport connected; t = tls (default), plain, insecure
 //! closed <reason>  transport closed
 //! S: <line>        server sends a line (\xHH escapes allowed)
 //! C: <line>        expect the client to transmit this line now (\xHH allowed)
@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use sanirc_client::{
     ClientCommand, Connection, ConnectionConfig, Event, MessageKind, SaslConfig, SaslMechanism,
+    Security,
 };
 
 #[test]
@@ -94,8 +95,14 @@ fn step(h: &mut Harness, line: &str) -> Result<(), String> {
     let now = h.now;
     if let Some(rest) = line.strip_prefix("config") {
         h.conn = Some(Connection::new(parse_config(rest.trim())?, h.base));
-    } else if line == "connect" {
-        h.conn().handle_connected(now);
+    } else if let Some(rest) = line.strip_prefix("connect") {
+        let security = match rest.trim() {
+            "" | "tls" => Security::Tls,
+            "plain" => Security::Plaintext,
+            "insecure" => Security::TlsUnverified,
+            other => return Err(format!("unknown transport {other:?}")),
+        };
+        h.conn().handle_connected(now, security);
     } else if let Some(reason) = line.strip_prefix("closed ") {
         h.conn().handle_closed(reason);
     } else if let Some(rest) = line.strip_prefix("S: ") {
@@ -424,6 +431,8 @@ fn summarize(conn: &Connection, e: &Event) -> String {
             format!("Host {} {}@{}", d(source.nick()), d(user), d(host))
         }
         Event::Lag(rtt) => format!("Lag {}ms", rtt.as_millis()),
+        Event::StsUpgrade { port } => format!("StsUpgrade {port}"),
+        Event::StsPolicy { duration } => format!("StsPolicy {}s", duration.as_secs()),
         Event::ServerText(m) => format!("ServerText {}", m.command),
         Event::Error(e) => format!("Error {e}"),
         Event::Disconnected {

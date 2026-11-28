@@ -13,17 +13,17 @@ use gpui::{
     deferred, div, list, point, prelude::*, px, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
-use sanirc_client::proto::{Command, Message};
-use sanirc_client::{ClientCommand, Connection, Event, MessageEvent, MessageKind};
-use sanirc_config::{Config, Paths, Server};
+use sanirc_client::{ClientCommand, Connection, Event};
+use sanirc_config::{Config, Paths, Server, StsPolicies};
 use sanirc_net::{TlsMode, TransportEvent};
-use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
+use sanirc_text::{Inline, RichText, Style, Templates, passes};
 
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
-use crate::network::{Network, NetworkSpec, RAW_TARGET};
+use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
+use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::theme;
 
@@ -93,6 +93,10 @@ pub struct Workspace {
     input: Entity<TextInput>,
     paths: Option<Paths>,
     config: Config,
+    /// STS policies learned from servers (`state/sts.toml`).
+    sts: StsPolicies,
+    /// `state/sts.toml` could not be read; don't overwrite it.
+    sts_broken: bool,
     status: Buffer,
     /// How text events are formatted into lines.
     templates: Templates,
@@ -201,6 +205,8 @@ impl Workspace {
             input,
             paths,
             config: Config::default(),
+            sts: StsPolicies::default(),
+            sts_broken: false,
             status,
             templates: Templates::default(),
             test: None,
@@ -242,8 +248,46 @@ impl Workspace {
             )),
         }
         ws.load_config();
+        ws.load_sts();
         ws.networks_hint();
         ws
+    }
+
+    fn load_sts(&mut self) {
+        let Some(path) = self.paths.as_ref().map(Paths::sts) else {
+            return;
+        };
+        match sanirc_config::load::<StsPolicies>(&path) {
+            Ok(loaded) => {
+                self.sts = loaded.value;
+                for w in loaded.warnings {
+                    self.status_line(
+                        Line::new(LineKind::Event, "warn", w).colored(theme::warning()),
+                    );
+                }
+            }
+            Err(e) => {
+                self.sts_broken = true;
+                for line in e.to_string().lines() {
+                    self.status_line(Line::error(line));
+                }
+                self.status_line(Line::error(
+                    "Stored STS policies are not used, and the file is left untouched.",
+                ));
+            }
+        }
+    }
+
+    fn save_sts(&mut self) {
+        if self.sts_broken {
+            return;
+        }
+        let Some(path) = self.paths.as_ref().map(Paths::sts) else {
+            return;
+        };
+        if let Err(e) = self.sts.save(&path, unix_now()) {
+            self.status_line(Line::error(format!("Cannot save {}: {e}", path.display())));
+        }
     }
 
     fn status_line(&mut self, line: Line) {
@@ -544,30 +588,14 @@ impl Workspace {
     /// Run the enrichment passes on a new line: links everywhere but the raw
     /// log, and channel members' names as nicks.
     fn enrich(&self, ni: Option<usize>, bi: usize, mut line: Line) -> Line {
-        if line.kind == LineKind::Raw {
-            return line;
+        match ni {
+            Some(ni) => self.networks[ni].enrich(bi, line),
+            None if line.kind == LineKind::Raw => line,
+            None => {
+                line.body = passes::links(line.body, b"#&");
+                line
+            }
         }
-        let Some(ni) = ni else {
-            line.body = passes::links(line.body, b"#&");
-            return line;
-        };
-        let net = &self.networks[ni];
-        let st = net.conn.state();
-        let body = passes::links(std::mem::take(&mut line.body), st.isupport.chantypes());
-        let buf = &net.buffers[bi];
-        line.body = match buf.kind {
-            BufferKind::Channel => match st.channel(&buf.target) {
-                Some(chan) => {
-                    passes::nicks(body, |w| chan.members.contains_key(&st.key(w.as_bytes())))
-                }
-                None => body,
-            },
-            BufferKind::Query => passes::nicks(body, |w| {
-                net.same_name(w.as_bytes(), &buf.target) || st.is_me(w.as_bytes())
-            }),
-            _ => body,
-        };
-        line
     }
 
     fn scrollback_hover(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -937,11 +965,6 @@ impl Workspace {
             }
     }
 
-    /// A line for a text event, formatted with the current templates.
-    fn event_line(&self, event: TextEvent) -> Line {
-        Line::from_event(&self.templates, event)
-    }
-
     fn push(&mut self, ni: usize, bi: usize, line: Line, level: Activity) {
         let line = self.enrich(Some(ni), bi, line);
         let visible = self.current() == Some((ni, bi));
@@ -1088,14 +1111,6 @@ impl Workspace {
         )
     }
 
-    /// The selected buffer if it belongs to network `ni`, else its server buffer.
-    fn current_or_server(&self, ni: usize) -> usize {
-        match self.current() {
-            Some((cn, bi)) if cn == ni => bi,
-            _ => 0,
-        }
-    }
-
     // ----------------------------------------------------------- connection
 
     /// Connect a configured network by name. Returns `false` if there is none.
@@ -1164,8 +1179,21 @@ impl Workspace {
             );
             return;
         };
-        let net_cfg = net.spec.net_config(&server);
+        let mut net_cfg = net.spec.net_config(&server);
+        // A stored policy, or this session's upgrade, means TLS and nothing else.
+        let sts_port = self
+            .sts
+            .get(&server.host, unix_now())
+            .map(|p| p.port)
+            .or_else(|| net.session_sts_port(&server.host));
+        if let Some(port) = sts_port {
+            network::enforce_sts(&mut net_cfg, port);
+        }
         net.host = server.host.clone();
+        net.port = net_cfg.port;
+        net.tls = net_cfg.tls;
+        net.upgrading = false;
+        net.sts_seen = false;
         net.generation = generation;
         net.connecting = true;
         net.registered = false;
@@ -1177,6 +1205,7 @@ impl Workspace {
         let id = net.id;
         let note = match net_cfg.tls {
             TlsMode::Off => "plain text, not encrypted",
+            TlsMode::Verified if sts_port.is_some() => "TLS, required by the server's STS policy",
             TlsMode::Verified => "TLS",
             TlsMode::Insecure => "TLS, certificate NOT verified",
         };
@@ -1238,7 +1267,8 @@ impl Workspace {
         let net = &mut self.networks[ni];
         net.connecting = false;
         net.out = Some(out);
-        net.conn.handle_connected(Instant::now());
+        net.conn
+            .handle_connected(Instant::now(), net.tls.security());
         self.push(ni, 0, Line::event("Connected."), Activity::Events);
         self.drive(ni, cx);
     }
@@ -1376,476 +1406,46 @@ impl Workspace {
 
     // --------------------------------------------------------------- events
 
+    /// Route a connection event (see `router`) and carry out what it asks for.
     fn apply_event(&mut self, ni: usize, ev: Event, cx: &mut Context<Self>) {
-        let net = &self.networks[ni];
-        let d = |b: &[u8]| net.decode(b);
-        match ev {
-            Event::RawIn(bytes) => self.raw_line(ni, false, &bytes, theme::dim()),
-            Event::RawOut(bytes) => self.raw_line(ni, true, &bytes, theme::accent()),
-            Event::Names { .. } | Event::SaslSucceeded => {}
-            Event::Away { .. } | Event::Account { .. } | Event::HostChanged { .. } => {}
-            Event::Registered { nick } => {
-                let line = Line::event(format!("Registered as {}.", d(&nick)));
-                let net = &mut self.networks[ni];
-                net.registered = true;
-                net.attempts = 0;
-                self.push(ni, 0, line, Activity::Events);
-            }
-            Event::SaslFailed { reason } => {
-                let required = net.spec.client.sasl.as_ref().is_some_and(|s| s.required);
-                let next = if required {
-                    "Disconnecting (sasl_required)."
-                } else {
-                    "Continuing without authentication."
-                };
-                let line = Line::error(format!("SASL authentication failed: {reason}. {next}"));
-                self.push(ni, 0, line, Activity::Highlight);
-            }
-            Event::Caps { enabled } => {
-                let line = Line::event(format!("Capabilities: {}", enabled.join(" ")));
-                self.push(ni, 0, line, Activity::None);
-            }
-            Event::Message(m) => self.on_message(ni, m),
-            Event::Joined {
-                channel,
-                source,
-                is_self,
-                ..
-            } => {
-                let host = match (source.user(), source.host()) {
-                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
-                    _ => "unknown host".into(),
-                };
-                let (nick, chan) = (d(source.nick()), d(&channel));
-                let event = if is_self {
-                    TextEvent::YouJoin {
-                        nick,
-                        channel: chan,
-                        host,
-                    }
-                } else {
-                    TextEvent::Join {
-                        nick,
-                        channel: chan,
-                        host,
-                    }
-                };
-                let line = self
-                    .event_line(event)
-                    .colored(theme::nick_color(source.nick()));
-                let net = &mut self.networks[ni];
-                let bi = net.buffer_for(BufferKind::Channel, &channel);
-                if is_self {
-                    net.buffers[bi].joined = true;
-                    let pos = net
-                        .pending_focus
-                        .iter()
-                        .position(|c| net.conn.state().casemapping().eq(c, &channel));
-                    if let Some(pos) = pos {
-                        net.pending_focus.remove(pos);
-                        let sel = self.selection_for(ni, bi);
-                        self.set_selection(sel);
+        let current = self.current().and_then(|(n, b)| (n == ni).then_some(b));
+        for action in router::route(&mut self.networks[ni], &self.templates, current, ev) {
+            match action {
+                Action::Push {
+                    buffer,
+                    line,
+                    level,
+                } => self.push(ni, buffer, line, level),
+                Action::Select(bi) => {
+                    let sel = self.selection_for(ni, bi);
+                    self.set_selection(sel);
+                }
+                Action::Renamed { old, new } => {
+                    let net_id = self.networks[ni].id;
+                    if let Selection::Buffer { net, target } = &mut self.selected
+                        && *net == net_id
+                        && *target == old
+                    {
+                        *target = new;
                     }
                 }
-                self.push(ni, bi, line, Activity::Events);
-            }
-            Event::Parted {
-                channel,
-                source,
-                reason,
-                is_self,
-            } => {
-                let host = match (source.user(), source.host()) {
-                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
-                    _ => "unknown host".into(),
-                };
-                let line = self.event_line(TextEvent::Part {
-                    nick: d(source.nick()),
+                Action::Reconnect => self.schedule_reconnect(ni, cx),
+                Action::ConnectNow => self.start_connection(ni, cx),
+                Action::StsPolicy {
                     host,
-                    channel: d(&channel),
-                    reason: reason.map(|r| d(&r)).filter(|r| !r.is_empty()),
-                });
-                if let Some(bi) = net.find(&channel) {
-                    if is_self {
-                        self.networks[ni].buffers[bi].joined = false;
-                    }
-                    self.push(ni, bi, line, Activity::Events);
-                }
-            }
-            Event::Kicked {
-                channel,
-                by,
-                target,
-                reason,
-                is_self,
-            } => {
-                let kicker = by.map(|s| d(s.nick())).unwrap_or_else(|| "server".into());
-                let (target, channel_name) = (d(&target), d(&channel));
-                let reason = reason.map(|r| d(&r)).unwrap_or_default();
-                let line = self.event_line(if is_self {
-                    TextEvent::YouKicked {
-                        kicker,
-                        target,
-                        channel: channel_name,
-                        reason,
-                    }
-                } else {
-                    TextEvent::Kick {
-                        kicker,
-                        target,
-                        channel: channel_name,
-                        reason,
-                    }
-                });
-                if let Some(bi) = net.find(&channel) {
-                    if is_self {
-                        self.networks[ni].buffers[bi].joined = false;
-                    }
-                    let level = if is_self {
-                        Activity::Highlight
-                    } else {
-                        Activity::Events
-                    };
-                    self.push(ni, bi, line, level);
-                }
-            }
-            Event::Quit {
-                source,
-                reason,
-                channels,
-            } => {
-                let host = match (source.user(), source.host()) {
-                    (Some(u), Some(h)) => format!("{}@{}", d(u), d(h)),
-                    _ => "unknown host".into(),
-                };
-                let line = self.event_line(TextEvent::Quit {
-                    nick: d(source.nick()),
-                    reason: reason.map(|r| d(&r)).unwrap_or_default(),
-                    host,
-                });
-                let mut targets: Vec<usize> = channels.iter().filter_map(|c| net.find(c)).collect();
-                targets.extend(net.find(source.nick()));
-                for bi in targets {
-                    self.push(ni, bi, line.clone(), Activity::Events);
-                }
-            }
-            Event::NickChanged {
-                old,
-                new,
-                is_self,
-                channels,
-            } => {
-                let (old_nick, new_nick) = (d(&old), d(&new));
-                let line = self.event_line(if is_self {
-                    TextEvent::YourNickChange {
-                        old: old_nick,
-                        new: new_nick,
-                    }
-                } else {
-                    TextEvent::NickChange {
-                        old: old_nick,
-                        new: new_nick,
-                    }
-                });
-                let mut targets: Vec<usize> = channels.iter().filter_map(|c| net.find(c)).collect();
-                if is_self {
-                    targets.push(0);
-                }
-                // A query with the renamed user follows the new nick.
-                if let Some(qi) = net.find(&old).filter(|&i| i > 0) {
-                    let title = d(&new);
-                    let net_id = net.id;
-                    let buf = &mut self.networks[ni].buffers[qi];
-                    if buf.kind == BufferKind::Query {
-                        buf.target = new.clone();
-                        buf.title = title.into();
-                        if let Selection::Buffer { net, target } = &mut self.selected
-                            && *net == net_id
-                            && *target == old
-                        {
-                            *target = new.clone();
-                        }
-                        targets.push(qi);
+                    port,
+                    duration,
+                } => {
+                    if self.sts.set(&host, port, duration, unix_now()) {
+                        self.save_sts();
                     }
                 }
-                for bi in targets {
-                    self.push(ni, bi, line.clone(), Activity::Events);
-                }
-            }
-            Event::Topic {
-                channel,
-                topic,
-                by,
-                changed,
-            } => {
-                let line = self.event_line(match (changed, by) {
-                    (true, Some(by)) => TextEvent::TopicChange {
-                        nick: d(&by),
-                        topic: d(&topic),
-                        channel: d(&channel),
-                    },
-                    _ => TextEvent::Topic {
-                        channel: d(&channel),
-                        topic: d(&topic),
-                    },
-                });
-                let bi = self.networks[ni].buffer_for(BufferKind::Channel, &channel);
-                self.push(ni, bi, line, Activity::Events);
-            }
-            Event::TopicWhoTime {
-                channel,
-                setter,
-                time,
-            } => {
-                let line = self.event_line(TextEvent::TopicSetBy {
-                    channel: d(&channel),
-                    setter: d(&setter),
-                    time: time
-                        .map(|t| {
-                            t.to_zoned_datetime(jiff::tz::TimeZone::system())
-                                .strftime("%Y-%m-%d %H:%M")
-                                .to_string()
-                        })
-                        .unwrap_or_else(|| "an unknown date".into()),
-                });
-                if let Some(bi) = net.find(&channel) {
-                    self.push(ni, bi, line, Activity::None);
-                }
-            }
-            Event::Mode {
-                target,
-                source,
-                changes,
-            } => {
-                let setter = source.filter(|s| !s.is_server()).map(|s| d(s.nick()));
-                let modes: Vec<String> = changes
-                    .iter()
-                    .map(|c| {
-                        let sign = if c.set { '+' } else { '-' };
-                        let arg = c
-                            .arg
-                            .as_deref()
-                            .map(|a| format!(" {}", d(a)))
-                            .unwrap_or_default();
-                        format!("{sign}{}{arg}", c.mode as char)
-                    })
-                    .collect();
-                let line = self.event_line(TextEvent::Mode {
-                    setter,
-                    modes: modes.join(" "),
-                    target: d(&target),
-                });
-                let bi = if net.conn.state().isupport.is_channel(&target) {
-                    net.find(&target)
-                } else {
-                    Some(0)
-                };
-                if let Some(bi) = bi {
-                    self.push(ni, bi, line, Activity::Events);
-                }
-            }
-            Event::Lag(rtt) => self.networks[ni].lag = Some(rtt),
-            Event::ServerText(msg) => self.on_server_text(ni, msg),
-            Event::Error(e) => {
-                let bi = self.current_or_server(ni);
-                self.push(ni, bi, Line::error(e), Activity::Highlight);
-            }
-            Event::Disconnected {
-                reason,
-                requested,
-                channels,
-            } => {
-                let line = self.event_line(TextEvent::Disconnected { reason });
-                let net = &mut self.networks[ni];
-                let was_registered = net.registered;
-                if was_registered {
-                    net.rejoin = channels;
-                }
-                net.registered = false;
-                net.out = None;
-                net.lag = None;
-                for b in &mut net.buffers {
-                    b.joined = false;
-                }
-                for bi in 0..self.networks[ni].buffers.len() {
-                    self.push(ni, bi, line.clone(), Activity::Events);
-                }
-                if !requested {
-                    // Failing before registration suggests trying another server.
-                    if !was_registered {
-                        self.networks[ni].next_server();
+                Action::StsReschedule { host } => {
+                    if self.sts.reschedule(&host, unix_now()) {
+                        self.save_sts();
                     }
-                    self.schedule_reconnect(ni, cx);
                 }
             }
-        }
-    }
-
-    /// Append a protocol line to the raw log, if it is open. Control characters
-    /// are shown as symbols instead of being interpreted as formatting.
-    fn raw_line(&mut self, ni: usize, outgoing: bool, bytes: &[u8], color: Hsla) {
-        let Some(bi) = self.networks[ni].find(RAW_TARGET) else {
-            return;
-        };
-        let text: String = self.networks[ni]
-            .decode(bytes)
-            .chars()
-            .map(|c| match c {
-                '\x00'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or(c),
-                '\x7f' => '\u{2421}',
-                c => c,
-            })
-            .collect();
-        let event = if outgoing {
-            TextEvent::RawOut { line: text }
-        } else {
-            TextEvent::RawIn { line: text }
-        };
-        let line = self.event_line(event).colored(color);
-        self.push(ni, bi, line, Activity::None);
-    }
-
-    fn on_message(&mut self, ni: usize, m: MessageEvent) {
-        let net = &self.networks[ni];
-        let st = net.conn.state();
-        let nick_bytes = m
-            .source
-            .as_ref()
-            .map(|s| s.nick().to_vec())
-            .unwrap_or_default();
-        let nick = net.decode(&nick_bytes);
-        let text = net.decode(&m.text);
-        let target_text = net.decode(&m.target);
-        let own = net.decode(&st.nick);
-
-        // `@#chan` (STATUSMSG) goes to `#chan`.
-        let status_len = m
-            .target
-            .iter()
-            .take_while(|b| st.isupport.statusmsg().contains(b))
-            .count();
-        let chan_target = &m.target[status_len..];
-        let is_channel = st.isupport.is_channel(chan_target);
-        let from_server = m.source.as_ref().is_none_or(|s| s.is_server()) || nick.is_empty();
-
-        let bi = if is_channel {
-            self.networks[ni].buffer_for(BufferKind::Channel, chan_target)
-        } else if m.from_self {
-            net.find(&m.target)
-                .unwrap_or_else(|| self.current_or_server(ni))
-        } else if from_server || !st.registered {
-            0
-        } else {
-            match m.kind {
-                MessageKind::Privmsg | MessageKind::Action => {
-                    self.networks[ni].buffer_for(BufferKind::Query, &nick_bytes)
-                }
-                _ => net
-                    .find(&nick_bytes)
-                    .unwrap_or_else(|| self.current_or_server(ni)),
-            }
-        };
-
-        let highlight = !m.from_self
-            && match m.kind {
-                MessageKind::Privmsg | MessageKind::Action | MessageKind::Notice => {
-                    (!is_channel && !from_server) || mentions(&formatting::strip(&text), &own)
-                }
-                _ => false,
-            };
-        let color = theme::nick_color(&nick_bytes);
-        let (event, level) = match &m.kind {
-            MessageKind::Privmsg => (
-                if m.from_self {
-                    TextEvent::YourMessage { nick, text }
-                } else if is_channel {
-                    TextEvent::ChannelMessage { nick, text }
-                } else {
-                    TextEvent::PrivateMessage { nick, text }
-                },
-                Activity::Messages,
-            ),
-            MessageKind::Action => (
-                if m.from_self {
-                    TextEvent::YourAction { nick, text }
-                } else if is_channel {
-                    TextEvent::ChannelAction { nick, text }
-                } else {
-                    TextEvent::PrivateAction { nick, text }
-                },
-                Activity::Messages,
-            ),
-            MessageKind::Notice => (
-                if m.from_self {
-                    TextEvent::NoticeSent {
-                        target: target_text,
-                        text,
-                    }
-                } else if from_server {
-                    TextEvent::ServerNotice {
-                        text,
-                        server: if nick.is_empty() {
-                            "server".into()
-                        } else {
-                            nick
-                        },
-                    }
-                } else {
-                    TextEvent::Notice { nick, text }
-                },
-                Activity::Messages,
-            ),
-            MessageKind::Ctcp { command } => (
-                TextEvent::CtcpRequest {
-                    nick,
-                    command: String::from_utf8_lossy(command).into_owned(),
-                    args: text,
-                },
-                Activity::Events,
-            ),
-            MessageKind::CtcpReply { command } => (
-                TextEvent::CtcpReply {
-                    nick,
-                    command: String::from_utf8_lossy(command).into_owned(),
-                    args: text,
-                },
-                Activity::Events,
-            ),
-        };
-        let line = self.event_line(event);
-        // Actions keep the nick colour on the `*` in the left column.
-        let line = if line.kind == LineKind::Action {
-            line.colored(color)
-        } else {
-            line
-        };
-        let level = if highlight {
-            Activity::Highlight
-        } else {
-            level
-        };
-        self.push(ni, bi, line.at(m.time).highlighted(highlight), level);
-    }
-
-    fn on_server_text(&mut self, ni: usize, msg: Message) {
-        let net = &self.networks[ni];
-        let params: Vec<String> = msg.params.iter().map(|p| net.decode(p)).collect();
-        let (text, error) = match &msg.command {
-            // Numerics start with our own nick.
-            Command::Numeric(n) => (
-                params.get(1..).unwrap_or_default().join(" "),
-                (400..600).contains(n),
-            ),
-            Command::Verb(v) if v == "ERROR" => (params.join(" "), true),
-            Command::Verb(v) => (format!("{v} {}", params.join(" ")), false),
-        };
-        if error {
-            let bi = self.current_or_server(ni);
-            let line = self.event_line(TextEvent::ServerError { text });
-            self.push(ni, bi, line, Activity::Messages);
-        } else {
-            let line = self.event_line(TextEvent::ServerText { text });
-            self.push(ni, 0, line, Activity::Events);
         }
     }
 
@@ -3674,19 +3274,11 @@ fn truncate_label(s: &str, max: usize) -> String {
     out
 }
 
-/// Whole-word, case-insensitive mention of `nick` in `text`.
-fn mentions(text: &str, nick: &str) -> bool {
-    if nick.is_empty() {
-        return false;
-    }
-    let is_nick_char = |c: char| c.is_alphanumeric() || "[]\\`_^{|}-".contains(c);
-    let hay = text.to_lowercase();
-    let needle = nick.to_lowercase();
-    hay.match_indices(&needle).any(|(i, _)| {
-        let before = hay[..i].chars().next_back();
-        let after = hay[i + needle.len()..].chars().next();
-        !before.is_some_and(is_nick_char) && !after.is_some_and(is_nick_char)
-    })
+/// Seconds since the Unix epoch, for STS policy expiry.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn default_nick() -> String {

@@ -7,10 +7,10 @@ use sanirc_proto::isupport::ModeKind;
 use sanirc_proto::mode::{parse_channel_modes, parse_user_modes};
 use sanirc_proto::numeric::*;
 use sanirc_proto::split::{LINE_LIMIT, split_text, text_budget};
-use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, ctcp};
+use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, StsPolicy, ctcp};
 
 use crate::command::ClientCommand;
-use crate::config::ConnectionConfig;
+use crate::config::{ConnectionConfig, Security};
 use crate::decode::Decoder;
 use crate::event::{Event, MessageEvent, MessageKind};
 use crate::sasl;
@@ -62,6 +62,8 @@ pub struct Connection {
     config: ConnectionConfig,
     state: State,
     phase: Phase,
+    /// How the transport is secured; known from `handle_connected`.
+    security: Security,
     lines: LineBuffer,
     priority: VecDeque<Vec<u8>>,
     queue: VecDeque<Vec<u8>>,
@@ -94,6 +96,7 @@ impl Connection {
             config,
             state,
             phase: Phase::Idle,
+            security: Security::Plaintext,
             lines: LineBuffer::new(),
             priority: VecDeque::new(),
             queue: VecDeque::new(),
@@ -141,12 +144,14 @@ impl Connection {
 
     // ---------------------------------------------------------------- inputs
 
-    /// The transport is up: start registration.
-    pub fn handle_connected(&mut self, now: Instant) {
+    /// The transport is up: start registration. `security` says how it is
+    /// secured, which decides how an STS policy is handled.
+    pub fn handle_connected(&mut self, now: Instant, security: Security) {
         if self.phase != Phase::Idle {
             return;
         }
         self.phase = Phase::Registering;
+        self.security = security;
         self.last_recv = now;
         self.enqueue(Message::new("CAP", ["LS", "302"]), false);
         if let Some(pass) = self.config.password.clone() {
@@ -496,6 +501,9 @@ impl Connection {
                     return;
                 }
                 let offered = std::mem::take(&mut self.cap.ls_names);
+                if offered.iter().any(|c| c == "sts") && self.apply_sts() {
+                    return;
+                }
                 let mut wanted = self.wanted_from(&offered);
                 if self.phase == Phase::Registering && !self.cap.ended {
                     let mut failure = None;
@@ -554,12 +562,17 @@ impl Connection {
                     self.state.offered_caps.insert(name.clone(), value);
                     names.push(name);
                 }
+                if names.iter().any(|c| c == "sts") && self.apply_sts() {
+                    return;
+                }
                 let wanted = self.wanted_from(&names);
                 if !wanted.is_empty() {
                     self.request_caps(wanted);
                 }
             }
             "DEL" => {
+                // `sts` cannot be withdrawn this way (only by `duration=0`);
+                // forgetting the offer is harmless since it is never requested.
                 for e in entries {
                     let name = split_cap(&e).0;
                     self.state.caps.remove(&name);
@@ -568,6 +581,39 @@ impl Connection {
                 self.emit_caps();
             }
             _ => {}
+        }
+    }
+
+    /// Act on the offered `sts` capability (never requested, only read).
+    /// Returns `true` if the connection was closed for an upgrade to TLS.
+    fn apply_sts(&mut self) -> bool {
+        let Some(Some(value)) = self.state.offered_caps.get("sts") else {
+            return false;
+        };
+        let policy = StsPolicy::parse(value);
+        match self.security {
+            // Only the upgrade policy counts here; a duration is ignored.
+            Security::Plaintext => {
+                let Some(port) = policy.port else {
+                    return false;
+                };
+                self.events.push_back(Event::StsUpgrade { port });
+                // Requested: a driver that knows nothing about STS must not
+                // simply reconnect in plaintext.
+                self.quit_requested = true;
+                self.close(format!(
+                    "the server requires TLS (STS), reconnecting securely on port {port}"
+                ));
+                true
+            }
+            Security::Tls => {
+                if let Some(duration) = policy.duration {
+                    self.events.push_back(Event::StsPolicy { duration });
+                }
+                false
+            }
+            // Already encrypted, so no upgrade, but not verified, so no policy.
+            Security::TlsUnverified => false,
         }
     }
 

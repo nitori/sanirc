@@ -5,6 +5,7 @@ mod buffer;
 mod input;
 mod menu;
 mod network;
+mod router;
 mod selection;
 mod testbuffer;
 mod theme;

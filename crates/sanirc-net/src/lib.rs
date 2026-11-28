@@ -18,7 +18,7 @@ use futures_lite::future;
 use futures_lite::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use futures_rustls::TlsConnector;
 use futures_rustls::pki_types::ServerName;
-use sanirc_client::{ClientCommand, Connection, ConnectionConfig, Event};
+use sanirc_client::{ClientCommand, Connection, ConnectionConfig, Event, Security};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_BUF: usize = 16 * 1024;
@@ -33,6 +33,17 @@ pub enum TlsMode {
     Verified,
     /// TLS without certificate validation. For testing only.
     Insecure,
+}
+
+impl TlsMode {
+    /// What the protocol core needs to know about the transport.
+    pub fn security(self) -> Security {
+        match self {
+            TlsMode::Off => Security::Plaintext,
+            TlsMode::Verified => Security::Tls,
+            TlsMode::Insecure => Security::TlsUnverified,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -178,7 +189,7 @@ pub async fn run(
         .await;
     let transport = connect(&net).await?;
     let _ = events.send(NetEvent::Connected { tls: net.tls }).await;
-    drive(transport.0, client, commands, &events).await
+    drive(transport.0, net.tls.security(), client, commands, &events).await
 }
 
 enum Wake {
@@ -189,13 +200,14 @@ enum Wake {
 
 async fn drive(
     stream: Box<dyn Io>,
+    security: Security,
     client: ConnectionConfig,
     commands: Receiver<ClientCommand>,
     events: &Sender<NetEvent>,
 ) -> io::Result<()> {
     let (mut reader, mut writer) = futures_lite::io::split(stream);
     let mut conn = Connection::new(client, Instant::now());
-    conn.handle_connected(Instant::now());
+    conn.handle_connected(Instant::now(), security);
 
     let mut buf = vec![0u8; READ_BUF];
     let mut commands_open = true;

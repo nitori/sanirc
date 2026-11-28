@@ -16,6 +16,18 @@ pub const DEFAULT_CAPS: &[&str] = &[
     "batch",
 ];
 
+/// How the transport of a connection is secured. Decides which parts of a
+/// server's STS policy apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Security {
+    Plaintext,
+    /// TLS with a verified certificate.
+    Tls,
+    /// TLS without certificate verification: encrypted, but not "secure" in the
+    /// STS sense.
+    TlsUnverified,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ThrottleConfig {
     /// Lines that may be sent back to back.

@@ -143,6 +143,11 @@ pub enum TextEvent {
     Disconnected {
         reason: String,
     },
+    /// The server requires TLS (STS); reconnecting securely.
+    StsUpgrade {
+        host: String,
+        port: String,
+    },
     // Raw protocol log.
     RawIn {
         line: String,
@@ -182,6 +187,7 @@ pub enum EventKind {
     ServerText,
     ServerError,
     Disconnected,
+    StsUpgrade,
     RawIn,
     RawOut,
 }
@@ -215,6 +221,7 @@ impl EventKind {
         Self::ServerText,
         Self::ServerError,
         Self::Disconnected,
+        Self::StsUpgrade,
         Self::RawIn,
         Self::RawOut,
     ];
@@ -249,6 +256,7 @@ impl EventKind {
             Self::ServerText => "Server text",
             Self::ServerError => "Server error",
             Self::Disconnected => "Disconnected",
+            Self::StsUpgrade => "STS upgrade",
             Self::RawIn => "Raw line received",
             Self::RawOut => "Raw line sent",
         }
@@ -278,6 +286,7 @@ impl EventKind {
             Self::TopicSetBy => &["channel", "setter", "time"],
             Self::Mode => &["setter", "modes", "target"],
             Self::ServerText | Self::ServerError | Self::Disconnected => &["text"],
+            Self::StsUpgrade => &["host", "port"],
             Self::RawIn | Self::RawOut => &["line"],
         }
     }
@@ -307,6 +316,9 @@ impl EventKind {
             Self::ServerText => "-$t$1",
             Self::ServerError => "!$t$1",
             Self::Disconnected => "!$tDisconnected: $1",
+            Self::StsUpgrade => {
+                "*$t$1 requires a secure connection (STS), reconnecting with TLS on port $2"
+            }
             Self::RawIn => "<<$t$1",
             Self::RawOut => ">>$t$1",
         }
@@ -356,6 +368,7 @@ impl TextEvent {
             Self::ServerText { .. } => EventKind::ServerText,
             Self::ServerError { .. } => EventKind::ServerError,
             Self::Disconnected { .. } => EventKind::Disconnected,
+            Self::StsUpgrade { .. } => EventKind::StsUpgrade,
             Self::RawIn { .. } => EventKind::RawIn,
             Self::RawOut { .. } => EventKind::RawOut,
         }
@@ -452,6 +465,7 @@ impl TextEvent {
             ],
             Self::ServerText { text: t } | Self::ServerError { text: t } => vec![text(t)],
             Self::Disconnected { reason } => vec![plain(reason)],
+            Self::StsUpgrade { host, port } => vec![plain(host), plain(port)],
             // Protocol lines are shown verbatim, never parsed for formatting.
             Self::RawIn { line } | Self::RawOut { line } => vec![plain(line)],
         }

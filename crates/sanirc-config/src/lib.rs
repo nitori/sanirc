@@ -5,6 +5,7 @@
 
 mod networks;
 mod secrets;
+mod sts;
 mod template;
 
 use std::fmt;
@@ -14,6 +15,7 @@ use serde::de::DeserializeOwned;
 
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 pub use secrets::{NetworkSecrets, SecretsFile};
+pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
 
 /// The configuration directory and the files in it.
@@ -38,6 +40,15 @@ impl Paths {
 
     pub fn secrets(&self) -> PathBuf {
         self.config_dir.join("secrets.toml")
+    }
+
+    /// Machine-managed state, as opposed to files the user edits.
+    pub fn state_dir(&self) -> PathBuf {
+        self.config_dir.join("state")
+    }
+
+    pub fn sts(&self) -> PathBuf {
+        self.state_dir().join("sts.toml")
     }
 }
 
@@ -94,6 +105,28 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<Loaded<T>, Con
             message: e.to_string(),
         }),
     }
+}
+
+/// Replace a file atomically: write a temporary file next to it, sync it, then
+/// rename it over the target, so a crash never leaves a half-written file.
+pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(contents.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Write `networks.toml` from the template if it does not exist yet.
