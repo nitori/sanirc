@@ -105,5 +105,7 @@ Rules:
 
 - Nicks are right-aligned in a fixed-width column. Wrapped lines indent to the body column. The maximum
   column width is configurable, and longer nicks are truncated. **P1**
+- The column width can be changed by dragging the border between nicks and messages (double-click resets
+  it), like the widths of the buffer list and the user list. All three are kept in `state/window.toml`. **P1**
 - Option for no alignment (compact mode). **P1**
 - Thin or thick separator between the nick column and the body is a theming concern (UI docs).

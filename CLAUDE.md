@@ -47,6 +47,7 @@ Main modules in the GUI app (`crates/sanirc/src/`):
 | `selection.rs` | Text selection in the scrollback |
 | `theme.rs` | Colours |
 | `testbuffer.rs` | `/testbuffer`: sample lines for checking rendering |
+| `window_state.rs` | `state/window.toml`: restores the window's placement and pane widths on start, tracks them, saves on quit |
 
 ### `var/` (not in git)
 

@@ -181,6 +181,18 @@ impl Buffer {
         self.marker = None;
     }
 
+    /// Forget the measured line heights (the line layout changed, e.g. the nick
+    /// column width), keeping the scroll position.
+    pub fn remeasure(&self) {
+        let n = self.list.item_count();
+        let top = self.list.logical_scroll_top();
+        self.list.splice(0..n, n);
+        // Following the bottom survives the splice; a scrolled-up view doesn't.
+        if top.item_ix < n {
+            self.list.scroll_to(top);
+        }
+    }
+
     /// The view follows the newest line (not scrolled up).
     pub fn at_bottom(&self) -> bool {
         self.list.logical_scroll_top().item_ix >= self.list.item_count()

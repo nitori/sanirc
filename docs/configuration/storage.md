@@ -34,7 +34,8 @@ The format is **TOML** for everything the user might edit by hand.
 | `palette.toml` | Colour overrides (or part of a theme file) | P1 |
 | `state/sts.toml` | STS policy cache (host → port, expiry). Machine-managed. | P1 |
 | `state/media-allowlist.toml` | Domains allowed for inline media | P2 |
-| `state/session.toml` | Window/buffer state for restore: open buffers, order, drafts | P2 |
+| `state/window.toml` | `[window]`: main window placement (normal bounds, windowed/maximized/fullscreen, minimized, display), fitted to the displays connected on start. `[layout]`: widths of the buffer list, user list and nick column, set by dragging their borders. Written on exit. Machine-managed. | P1 |
+| `state/session.toml` | Buffer state for restore: open buffers, order, drafts | P2 |
 | `forms/<id>.toml` | Optional overrides of built-in [form layouts](forms.md). Delete one to restore the default. Broken overrides are moved aside as `*.bak-<timestamp>` on "restore default". | P2 |
 | `certs/<network>.pem` | Client certificates and keys (mode 0600) | P1 |
 | `plugins/` | Plugin files and their data dirs | P2 |

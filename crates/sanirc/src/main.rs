@@ -11,14 +11,14 @@ mod selection;
 mod settings;
 mod testbuffer;
 mod theme;
+mod window_state;
 mod workspace;
 
 use std::path::PathBuf;
 
-use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, Application, TitlebarOptions, WindowOptions, prelude::*};
 
+use window_state::WindowMemory;
 use workspace::Workspace;
 
 fn main() {
@@ -45,9 +45,12 @@ fn main() {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+        let memory = WindowMemory::load(paths.as_ref());
+        memory.save_on_quit(cx);
+        let placement = memory.placement(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(placement.bounds),
+            display_id: placement.display,
             titlebar: Some(TitlebarOptions {
                 title: Some("sanirc".into()),
                 ..Default::default()
@@ -56,11 +59,15 @@ fn main() {
         };
         let window = cx
             .open_window(options, |window, cx| {
-                let ws = cx.new(|cx| Workspace::new(paths.clone(), window, cx));
+                let ws = cx.new(|cx| Workspace::new(paths.clone(), memory.clone(), window, cx));
                 ws.update(cx, |ws, cx| ws.focus_input(window, cx));
+                memory.track(&ws, window, cx);
                 ws
             })
             .expect("failed to open window");
+        if placement.minimized {
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
 
         // `sanirc <host|network> [port] [-plain|-insecure]` connects right away;
         // otherwise the networks marked `autoconnect` do.

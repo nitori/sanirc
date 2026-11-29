@@ -15,7 +15,9 @@ use gpui::{
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, Event};
-use sanirc_config::{Config, OsKeyring, Paths, SecretStore, Secrets, Server, StsPolicies};
+use sanirc_config::{
+    Config, Layout, OsKeyring, Pane, Paths, SecretStore, Secrets, Server, StsPolicies,
+};
 use sanirc_net::{TlsMode, TransportEvent};
 use sanirc_text::{Inline, RichText, Style, Templates, passes};
 
@@ -28,6 +30,7 @@ use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::theme;
+use crate::window_state::WindowMemory;
 
 const COMMANDS: &[&str] = &[
     "clear",
@@ -61,6 +64,8 @@ const HISTORY_MAX: usize = 500;
 const PASTE_CONFIRM_LINES: usize = 3;
 /// Height of the buffer title row and the user count above the user list.
 const HEADER_HEIGHT: f32 = 30.;
+/// Width of the grab area on a resizable pane border.
+const RESIZE_HANDLE: f32 = 6.;
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -139,6 +144,20 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
     /// Where the menu bar titles were painted.
     bar_titles: Rc<RefCell<[Bounds<Pixels>; MENU_BAR.len()]>>,
+    /// The window's saved state (`state/window.toml`); pane widths go back
+    /// into it after a resize.
+    window_memory: WindowMemory,
+    /// Widths of the sidebar, user list and nick column.
+    layout: Layout,
+    /// A pane border being dragged.
+    resizing: Option<Resize>,
+}
+
+/// A pane border drag in progress.
+struct Resize {
+    pane: Pane,
+    start_x: Pixels,
+    start_width: f32,
 }
 
 struct OpenMenu {
@@ -179,7 +198,12 @@ impl Focusable for Workspace {
 }
 
 impl Workspace {
-    pub fn new(paths: Option<Paths>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        paths: Option<Paths>,
+        window_memory: WindowMemory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| TextInput::new("Type a message or /command", cx));
         let subscriptions = vec![
             cx.subscribe_in(
@@ -243,6 +267,9 @@ impl Workspace {
             window_active: true,
             _subscriptions: subscriptions,
             bar_titles: Rc::default(),
+            layout: window_memory.layout(),
+            window_memory,
+            resizing: None,
         };
         match &ws.paths {
             Some(paths) => match sanirc_config::create_networks_file(paths, &ws.default_nick) {
@@ -1064,6 +1091,148 @@ impl Workspace {
         )
         .absolute()
         .size_0()
+    }
+
+    // -------------------------------------------------------- pane resizing
+
+    /// The grab area on a pane border: drag to resize, double-click to reset.
+    /// The caller positions it.
+    fn resize_handle(&self, pane: Pane, cx: &mut Context<Self>) -> gpui::Div {
+        let active = self.resizing.as_ref().is_some_and(|r| r.pane == pane);
+        div()
+            .w(px(RESIZE_HANDLE))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .hover(|s| s.bg(theme::border()))
+            .when(active, |d| d.bg(theme::border()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count == 2 {
+                        this.resizing = None;
+                        this.set_pane_width(pane, pane.default_width(), cx);
+                        this.finish_resize(pane);
+                    } else {
+                        this.resizing = Some(Resize {
+                            pane,
+                            start_x: ev.position.x,
+                            start_width: this.layout.width(pane),
+                        });
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    fn set_pane_width(&mut self, pane: Pane, width: f32, cx: &mut Context<Self>) {
+        let old = self.layout.width(pane);
+        self.layout.set_width(pane, width);
+        if self.layout.width(pane) == old {
+            return;
+        }
+        // Lines wrap differently now; the other buffers follow when done.
+        if pane == Pane::Nick {
+            self.current_buffer().remeasure();
+        }
+        cx.notify();
+    }
+
+    fn resize_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(r) = &self.resizing else { return };
+        let dx = f32::from(x - r.start_x);
+        // The user list's border is on its left: dragging right narrows it.
+        let width = match r.pane {
+            Pane::Userlist => r.start_width - dx,
+            Pane::Sidebar | Pane::Nick => r.start_width + dx,
+        };
+        self.set_pane_width(r.pane, width, cx);
+    }
+
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.resizing.take() {
+            self.finish_resize(r.pane);
+            cx.notify();
+        }
+    }
+
+    /// Remember the new widths (saved on exit).
+    fn finish_resize(&mut self, pane: Pane) {
+        if pane == Pane::Nick {
+            for b in self.all_buffers() {
+                b.remeasure();
+            }
+        }
+        self.window_memory.set_layout(self.layout);
+    }
+
+    fn all_buffers(&self) -> impl Iterator<Item = &Buffer> {
+        std::iter::once(&self.status)
+            .chain(self.test.as_ref())
+            .chain(self.networks.iter().flat_map(|n| n.buffers.iter()))
+    }
+
+    /// While a pane border is dragged: follows the mouse window-wide and keeps
+    /// the resize cursor wherever it is.
+    fn resize_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = cx.entity().downgrade();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                let w = ws.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    w.update(cx, |this, cx| {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            this.resize_to(ev.position.x, cx);
+                        } else {
+                            // The button was released outside the window.
+                            this.end_resize(cx);
+                        }
+                    })
+                    .ok();
+                });
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                        ws.update(cx, |this, cx| this.end_resize(cx)).ok();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// The nick column's border, over the full height of the scrollback. It
+    /// sits in a row laid out like a line (time, nick column), so it lines up
+    /// with the gap between nicks and messages.
+    fn nick_resize_handle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .px_3()
+            // Same width as the time column: the font is monospaced and times
+            // are always `HH:MM`.
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(gpui::transparent_black())
+                    .child("00:00"),
+            )
+            .child(div().flex_none().w(px(self.layout.nick_width)))
+            // Centred on the gap after the nick column.
+            .child(
+                self.resize_handle(Pane::Nick, cx)
+                    .flex_none()
+                    .ml(px(-(RESIZE_HANDLE + 8.) / 2.)),
+            )
     }
 
     // --------------------------------------------------------------- output
@@ -2835,18 +3004,31 @@ impl Workspace {
                 ix += 1;
             }
         }
+        // The resize handle is outside the scrolling list, so it stays put.
         div()
-            .id("sidebar")
-            .flex()
-            .flex_col()
+            .relative()
             .flex_none()
-            .w(px(190.))
-            .py_1()
-            .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
-            .overflow_y_scroll()
-            .children(items)
+            .w(px(self.layout.sidebar_width))
+            .child(
+                div()
+                    .id("sidebar")
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .bg(theme::panel())
+                    .border_r_1()
+                    .border_color(theme::border())
+                    .overflow_y_scroll()
+                    .children(items),
+            )
+            .child(
+                self.resize_handle(Pane::Sidebar, cx)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0(),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3030,7 +3212,7 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .justify_end()
-                    .w(px(120.))
+                    .w(px(self.layout.nick_width))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(prefix_color)
@@ -3112,12 +3294,19 @@ impl Workspace {
         };
         self.userlist = members.into_iter().map(|(_, _, row)| row).collect();
         let count = self.userlist.len();
+        let handle = self
+            .resize_handle(Pane::Userlist, cx)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0();
         Some(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(px(180.))
+                .w(px(self.layout.userlist_width))
                 .bg(theme::panel())
                 .border_l_1()
                 .border_color(theme::border())
@@ -3179,6 +3368,7 @@ impl Workspace {
                     )
                     .flex_1(),
                 )
+                .child(handle)
                 .into_any_element(),
         )
     }
@@ -3277,7 +3467,8 @@ impl Render for Workspace {
                                                             ),
                                                         )
                                                         .size_full(),
-                                                    ),
+                                                    )
+                                                    .child(self.nick_resize_handle(cx)),
                                             ),
                                     )
                                     .children(userlist),
@@ -3286,6 +3477,9 @@ impl Render for Workspace {
                             .child(self.render_input_bar()),
                     ),
             )
+            .when(self.resizing.is_some(), |d| {
+                d.child(self.resize_overlay(cx))
+            })
             .children(self.render_menu(window, cx));
         // The settings overlay sits beside the workspace, not inside it, so
         // the chat input's key bindings don't apply while it is open.

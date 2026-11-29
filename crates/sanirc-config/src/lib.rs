@@ -10,6 +10,7 @@ mod secret_store;
 mod secrets;
 mod sts;
 mod template;
+mod window;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,9 @@ pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets}
 pub use secrets::{NetworkSecrets, SecretsFile};
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
+pub use window::{
+    Layout, Pane, Rect, WindowMode, WindowPlacement, WindowState, place as place_window,
+};
 
 /// The configuration directory and the files in it.
 #[derive(Clone, Debug)]
@@ -54,6 +58,10 @@ impl Paths {
 
     pub fn sts(&self) -> PathBuf {
         self.state_dir().join("sts.toml")
+    }
+
+    pub fn window(&self) -> PathBuf {
+        self.state_dir().join("window.toml")
     }
 }
 
