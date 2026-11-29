@@ -39,7 +39,12 @@ pub enum InputEvent {
     PasteLines(Vec<String>),
     /// Right-click at this window position.
     ContextMenu(Point<Pixels>),
+    /// The user changed the text (not emitted for `set_text`).
+    Changed,
 }
+
+/// Shown instead of each character of a masked (password) input.
+const BULLET: char = '•';
 
 impl gpui::EventEmitter<InputEvent> for TextInput {}
 
@@ -53,6 +58,8 @@ pub struct TextInput {
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// Show bullets instead of the text, and refuse to copy it.
+    masked: bool,
 }
 
 impl TextInput {
@@ -67,6 +74,50 @@ impl TextInput {
             last_layout: None,
             last_bounds: None,
             is_selecting: false,
+            masked: false,
+        }
+    }
+
+    /// Make Tab / Shift+Tab stop here (in render order).
+    pub fn with_tab_stop(mut self) -> Self {
+        self.focus_handle = self.focus_handle.clone().tab_stop(true);
+        self
+    }
+
+    /// Password mode: bullets instead of characters, no copying.
+    pub fn set_masked(&mut self, masked: bool) {
+        self.masked = masked;
+    }
+
+    pub fn placeholder(&self) -> &SharedString {
+        &self.placeholder
+    }
+
+    pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = text.into();
+        cx.notify();
+    }
+
+    /// Byte offset in the displayed text (bullets when masked) for a byte
+    /// offset in the content.
+    fn display_offset(&self, offset: usize) -> usize {
+        if self.masked {
+            self.content[..offset].chars().count() * BULLET.len_utf8()
+        } else {
+            offset
+        }
+    }
+
+    /// The inverse of [`display_offset`](Self::display_offset).
+    fn content_offset(&self, index: usize) -> usize {
+        if self.masked {
+            let n = index / BULLET.len_utf8();
+            self.content
+                .char_indices()
+                .nth(n)
+                .map_or(self.content.len(), |(i, _)| i)
+        } else {
+            index
         }
     }
 
@@ -110,6 +161,7 @@ impl TextInput {
         self.selected_range = c..c;
         self.selection_reversed = false;
         self.marked_range = None;
+        cx.emit(InputEvent::Changed);
         cx.notify();
     }
 
@@ -217,6 +269,9 @@ impl TextInput {
 
     /// Nothing selected here: let the scrollback copy its selection instead.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         if self.selected_range.is_empty() {
             cx.propagate();
         } else {
@@ -227,7 +282,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() {
+        if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -262,7 +317,7 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left())
+        self.content_offset(line.closest_index_for_x(position.x - bounds.left()))
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -385,6 +440,7 @@ impl EntityInputHandler for TextInput {
                 .into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.marked_range.take();
+        cx.emit(InputEvent::Changed);
         cx.notify();
     }
 
@@ -416,6 +472,7 @@ impl EntityInputHandler for TextInput {
             .map(|new_range| new_range.start + range.start..new_range.end + range.end)
             .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
 
+        cx.emit(InputEvent::Changed);
         cx.notify();
     }
 
@@ -430,11 +487,11 @@ impl EntityInputHandler for TextInput {
         let range = self.range_from_utf16(&range_utf16);
         Some(Bounds::from_corners(
             point(
-                bounds.left() + last_layout.x_for_index(range.start),
+                bounds.left() + last_layout.x_for_index(self.display_offset(range.start)),
                 bounds.top(),
             ),
             point(
-                bounds.left() + last_layout.x_for_index(range.end),
+                bounds.left() + last_layout.x_for_index(self.display_offset(range.end)),
                 bounds.bottom(),
             ),
         ))
@@ -448,7 +505,7 @@ impl EntityInputHandler for TextInput {
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
-        let utf8_index = last_layout.index_for_x(point.x - line_point.x)?;
+        let utf8_index = self.content_offset(last_layout.index_for_x(point.x - line_point.x)?);
         Some(self.offset_to_utf16(utf8_index))
     }
 }
@@ -507,12 +564,17 @@ impl Element for TextElement {
     ) -> Self::PrepaintState {
         let input = self.input.read(cx);
         let content = input.content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let display = |r: &Range<usize>| input.display_offset(r.start)..input.display_offset(r.end);
+        let selected_range = display(&input.selected_range);
+        let cursor = input.display_offset(input.cursor_offset());
+        let marked_range = input.marked_range.as_ref().map(display);
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
             (input.placeholder.clone(), theme::dim())
+        } else if input.masked {
+            let bullets: String = content.chars().map(|_| BULLET).collect();
+            (bullets.into(), style.color)
         } else {
             (content, style.color)
         };
@@ -525,7 +587,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = marked_range.as_ref() {
             vec![
                 TextRun {
                     len: marked_range.start,

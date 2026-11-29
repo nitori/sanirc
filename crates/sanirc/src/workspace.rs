@@ -3,18 +3,19 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, ListOffset, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, StrikethroughStyle,
-    StyledText, Subscription, TextLayout, TextRun, UnderlineStyle, Window, anchored, canvas,
-    deferred, div, list, point, prelude::*, px, uniform_list,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context,
+    CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
+    ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, StrikethroughStyle, StyledText, Subscription, TextLayout, TextRun,
+    UnderlineStyle, Window, anchored, canvas, deferred, div, ease_in_out, hsla, list, point,
+    prelude::*, px, relative, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, Event};
-use sanirc_config::{Config, Paths, Server, StsPolicies};
+use sanirc_config::{Config, OsKeyring, Paths, SecretStore, Secrets, Server, StsPolicies};
 use sanirc_net::{TlsMode, TransportEvent};
 use sanirc_text::{Inline, RichText, Style, Templates, passes};
 
@@ -25,6 +26,7 @@ use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
 use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
+use crate::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::theme;
 
 const COMMANDS: &[&str] = &[
@@ -49,6 +51,7 @@ const COMMANDS: &[&str] = &[
     "reconnect",
     "reload",
     "server",
+    "settings",
     "testbuffer",
     "topic",
     "whois",
@@ -97,6 +100,12 @@ pub struct Workspace {
     sts: StsPolicies,
     /// `state/sts.toml` could not be read; don't overwrite it.
     sts_broken: bool,
+    /// The OS credential store, where passwords are looked up first.
+    secret_store: Option<OsKeyring>,
+    /// The settings overlay, while open.
+    settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// Counts openings, so the fade-in replays each time.
+    settings_opened: usize,
     status: Buffer,
     /// How text events are formatted into lines.
     templates: Templates,
@@ -177,6 +186,7 @@ impl Workspace {
                 &input,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Changed => {}
                     InputEvent::PasteLines(lines) => this.on_paste_lines(lines.clone(), cx),
                     InputEvent::ContextMenu(position) => {
                         this.input_context_menu(*position, window, cx)
@@ -207,6 +217,9 @@ impl Workspace {
             config: Config::default(),
             sts: StsPolicies::default(),
             sts_broken: false,
+            secret_store: None,
+            settings: None,
+            settings_opened: 0,
             status,
             templates: Templates::default(),
             test: None,
@@ -249,8 +262,108 @@ impl Workspace {
         }
         ws.load_config();
         ws.load_sts();
+        match OsKeyring::new() {
+            Ok(store) => ws.secret_store = Some(store),
+            Err(e) => ws.status_line(
+                Line::new(
+                    LineKind::Event,
+                    "warn",
+                    format!(
+                        "No credential store available ({e}); passwords are kept in secrets.toml."
+                    ),
+                )
+                .colored(theme::warning()),
+            ),
+        }
         ws.networks_hint();
         ws
+    }
+
+    // ------------------------------------------------------------- settings
+
+    /// Open the settings overlay at `section`, or move the open one there.
+    fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.settings {
+            panel.update(cx, |p, cx| p.go(section, window, cx));
+            return;
+        }
+        let paths = self.paths.clone();
+        let config = self.config.clone();
+        let nick = self.default_nick.clone();
+        let panel = cx.new(|cx| SettingsPanel::new(paths, config, nick, section, window, cx));
+        let events = cx.subscribe_in(&panel, window, |this, _, ev: &SettingsEvent, window, cx| {
+            match ev {
+                SettingsEvent::Close => {
+                    this.settings = None;
+                    this.focus_input(window, cx);
+                }
+                SettingsEvent::Saved => this.load_config(),
+            }
+            cx.notify();
+        });
+        window.focus(&panel.focus_handle(cx));
+        self.settings = Some((panel, events));
+        self.settings_opened += 1;
+        cx.notify();
+    }
+
+    /// The Networks page: the current network's, else the first one's.
+    fn open_network_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .current_net()
+            .and_then(|ni| self.networks[ni].spec.name.clone());
+        let section = current
+            .or_else(|| {
+                self.config
+                    .networks
+                    .networks
+                    .first()
+                    .map(|n| n.name.clone())
+            })
+            .map_or(Section::NewNetwork, Section::Network);
+        self.open_settings(section, window, cx);
+    }
+
+    /// The overlay: a dimmed backdrop over the whole window, the panel centred
+    /// on it, fading in.
+    fn render_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (panel, _) = self.settings.as_ref()?;
+        let fade = Animation::new(Duration::from_millis(150)).with_easing(ease_in_out);
+        Some(
+            div()
+                .id("settings-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(hsla(0., 0., 0., 0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        if let Some((panel, _)) = &this.settings {
+                            panel.update(cx, |p, cx| p.request_close(window, cx));
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("settings-frame")
+                        .w_full()
+                        .max_w(px(1024.))
+                        .h(relative(0.85))
+                        .mx_4()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(panel.clone()),
+                )
+                .with_animation(("settings-fade", self.settings_opened), fade, |el, t| {
+                    el.opacity(t)
+                })
+                .into_any_element(),
+        )
     }
 
     fn load_sts(&mut self) {
@@ -379,9 +492,10 @@ impl Workspace {
     /// Connection settings for a configured network; `None` if there is none by that name.
     fn spec_for(&self, name: &str) -> Option<Result<NetworkSpec, String>> {
         let entry = self.config.networks.find(name)?;
+        let store = self.secret_store.as_ref().map(|s| s as &dyn SecretStore);
         let client = entry.connection_config(
             &self.config.networks.identity,
-            &self.config.secrets,
+            &Secrets::new(store, &self.config.secrets),
             &self.default_nick,
         );
         Some(client.map(|client| NetworkSpec {
@@ -1634,6 +1748,18 @@ impl Workspace {
             "disconnect" => self.disconnect(opt(args), cx),
             "reconnect" => self.reconnect(opt(args), cx),
             "networks" => self.list_networks(),
+            // Needs the window, which actions get: dispatch one, deferred
+            // because the window is busy running this command.
+            "settings" => {
+                let action: Box<dyn gpui::Action> = if args.is_empty() {
+                    Box::new(OpenSettings)
+                } else {
+                    Box::new(EditNetwork {
+                        name: args.to_string(),
+                    })
+                };
+                cx.defer(move |cx| cx.dispatch_action(action.as_ref()));
+            }
             "reload" => self.reload_config(),
             "rawlog" => self.show_raw_log(),
             "nick" => {
@@ -1868,7 +1994,7 @@ impl Workspace {
     fn show_help(&mut self) {
         self.push_current(Line::event(format!("Commands: /{}", COMMANDS.join(" /"))));
         self.push_current(Line::event(
-            "/connect <network> uses networks.toml; /server <host> connects anywhere.",
+            "/connect <network> uses your network list (/settings to edit it); /server <host> connects anywhere.",
         ));
         self.push_current(Line::event("Anything else is sent to the server as-is."));
     }
@@ -2163,6 +2289,24 @@ impl Workspace {
             .on_action(run(cx, |this, a: &SetInput, window, cx| {
                 this.set_input(&a.text, window, cx)
             }))
+            .on_action(run(cx, |this, _: &OpenSettings, window, cx| {
+                this.open_settings(Section::Identity, window, cx)
+            }))
+            .on_action(run(cx, |this, _: &OpenNetworkSettings, window, cx| {
+                this.open_network_settings(window, cx)
+            }))
+            .on_action(run(cx, |this, a: &EditNetwork, window, cx| {
+                match this.config.networks.find(&a.name) {
+                    Some(entry) => {
+                        let section = Section::Network(entry.name.clone());
+                        this.open_settings(section, window, cx)
+                    }
+                    None => this.push_current(Line::error(format!(
+                        "No network named {}. Networks: Settings → Networks.",
+                        a.name
+                    ))),
+                }
+            }))
             .on_action(cx.listener(Self::quit))
     }
 
@@ -2362,7 +2506,8 @@ impl Workspace {
                     connect,
                     MenuItem::action("New connection…", NewConnection),
                     MenuItem::separator(),
-                    MenuItem::action("Networks", ListNetworks),
+                    MenuItem::action("Settings…", OpenSettings),
+                    MenuItem::action("Networks…", OpenNetworkSettings),
                     MenuItem::action("Reload configuration", ReloadConfig),
                     MenuItem::action("Open configuration folder", OpenConfigFolder)
                         .disabled(self.paths.is_none()),
@@ -2500,7 +2645,7 @@ impl Workspace {
         }
         let Some((ni, bi)) = self.current() else {
             return vec![
-                MenuItem::action("Networks", ListNetworks),
+                MenuItem::action("Networks…", OpenNetworkSettings),
                 MenuItem::action("Reload configuration", ReloadConfig),
                 MenuItem::action("Open configuration folder", OpenConfigFolder),
                 MenuItem::separator(),
@@ -3067,7 +3212,8 @@ impl Render for Workspace {
             .id("workspace")
             .key_context("Workspace")
             .track_focus(&self.focus_handle);
-        self.register_actions(root, cx)
+        let main = self
+            .register_actions(root, cx)
             .size_full()
             .flex()
             .flex_col()
@@ -3140,7 +3286,17 @@ impl Render for Workspace {
                             .child(self.render_input_bar()),
                     ),
             )
-            .children(self.render_menu(window, cx))
+            .children(self.render_menu(window, cx));
+        // The settings overlay sits beside the workspace, not inside it, so
+        // the chat input's key bindings don't apply while it is open.
+        div()
+            .size_full()
+            .relative()
+            .text_color(theme::text())
+            .font_family(theme::font_family())
+            .text_size(px(14.))
+            .child(main)
+            .children(self.render_settings(cx))
     }
 }
 

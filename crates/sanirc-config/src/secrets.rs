@@ -1,6 +1,6 @@
-//! `secrets.toml`: passwords, kept out of `networks.toml` so that file can be
-//! shared. Interim plain-text storage until OS keyring support lands
-//! (`docs/configuration/storage.md#secrets`).
+//! `secrets.toml`: passwords in plain text, kept out of `networks.toml` so that
+//! file can be shared. The fallback for systems without a credential store
+//! (`docs/configuration/storage.md#secrets`); see `secret_store`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -8,8 +8,13 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::secret_store::SecretKind;
+
 #[derive(Clone, Default, Deserialize)]
 pub struct SecretsFile {
+    /// Format version (1).
+    #[serde(default)]
+    pub version: u32,
     /// Keyed by network name.
     #[serde(default)]
     pub network: BTreeMap<String, NetworkSecrets>,
@@ -28,6 +33,15 @@ impl SecretsFile {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v)
+    }
+
+    pub fn get(&self, network: &str, kind: SecretKind) -> Option<&str> {
+        let s = self.network(network)?;
+        match kind {
+            SecretKind::SaslPassword => s.sasl_password.as_deref(),
+            SecretKind::ServerPassword => s.server_password.as_deref(),
+        }
+        .filter(|pw| !pw.is_empty())
     }
 }
 

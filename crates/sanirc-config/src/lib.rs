@@ -3,7 +3,10 @@
 //! See `docs/configuration/storage.md`. Everything here is plain data plus
 //! validation, so it can be tested without a UI.
 
+mod edit;
+pub mod forms;
 mod networks;
+mod secret_store;
 mod secrets;
 mod sts;
 mod template;
@@ -13,7 +16,9 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
+pub use edit::{TomlDoc, edit_networks, edit_secrets};
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
+pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets};
 pub use secrets::{NetworkSecrets, SecretsFile};
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
@@ -110,6 +115,16 @@ pub fn load<T: DeserializeOwned + Default>(path: &Path) -> Result<Loaded<T>, Con
 /// Replace a file atomically: write a temporary file next to it, sync it, then
 /// rename it over the target, so a crash never leaves a half-written file.
 pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_file(path, contents, false)
+}
+
+/// Like [`write_atomic`], but readable only by the user (mode 0600 on Unix;
+/// `%APPDATA%` is private on Windows anyway).
+pub fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    write_file(path, contents, true)
+}
+
+fn write_file(path: &Path, contents: &str, private: bool) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -119,6 +134,13 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     let tmp = PathBuf::from(tmp);
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(not(unix))]
+        let _ = private;
         f.write_all(contents.as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&tmp, path)

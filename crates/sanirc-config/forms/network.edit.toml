@@ -1,0 +1,128 @@
+# Built-in layout of the network editor. The fields themselves (names, types,
+# constraints) are defined in code: crates/sanirc-config/src/forms.rs.
+# Each [[page]] is a tab.
+id = "network.edit"
+version = 1
+title = "Network"
+
+[[page]]
+title = "Servers"
+
+[[page.fieldset]]
+
+[[page.fieldset.item]]
+field = "name"
+label = "Name"
+placeholder = "Libera.Chat"
+help = "Shown in the buffer list; /connect uses it too."
+
+[[page.fieldset.item]]
+repeat = "servers"
+label = "Servers"
+help = "Tried in order. If one fails, the next one is used."
+style = "table"
+add_label = "Add server"
+min = 1
+columns = [
+  { field = "host", label = "Host", placeholder = "irc.example.org" },
+  { field = "port", label = "Port", placeholder = "default", width = 8 },
+  { field = "tls", label = "TLS" },
+]
+
+[[page.fieldset.item]]
+field = "autoconnect"
+label = "Connect when sanirc starts"
+
+[[page]]
+title = "Login"
+
+[[page.fieldset]]
+
+[[page.fieldset.item]]
+field = "login"
+label = "Method"
+widget = "select"
+
+[[page.fieldset.item]]
+row = [
+  { field = "sasl_username", label = "Account", placeholder = "same as the nickname", visible_if = { field = "login", equals = "sasl-plain" } },
+  { field = "sasl_password", label = "Password", visible_if = { field = "login", equals = "sasl-plain" } },
+]
+
+[[page.fieldset.item]]
+field = "sasl_required"
+label = "Disconnect if the login fails"
+help = "Otherwise sanirc stays connected without being logged in."
+visible_if = { field = "login", equals = "sasl-plain" }
+
+[[page.fieldset.item]]
+field = "server_password"
+label = "Server password"
+help = "Sent with PASS before registering, e.g. to log in to a bouncer."
+
+[[page]]
+title = "Channels"
+
+[[page.fieldset]]
+
+[[page.fieldset.item]]
+repeat = "autojoin"
+label = "Join on connect"
+style = "table"
+add_label = "Add channel"
+columns = [
+  { field = "channel", label = "Channel", placeholder = "#channel" },
+  { field = "key", label = "Key", placeholder = "only if the channel has one" },
+]
+
+[[page]]
+title = "Identity"
+
+[[page.fieldset]]
+columns = 2
+
+[[page.fieldset.item]]
+note = "Only for this network. Leave empty to use the defaults from Identity."
+
+[[page.fieldset.item]]
+field = "nick"
+label = "Nickname"
+
+[[page.fieldset.item]]
+field = "alt_nicks"
+label = "Alternative nicknames"
+placeholder = "nick_, nick__"
+
+[[page.fieldset.item]]
+field = "username"
+label = "Username"
+
+[[page.fieldset.item]]
+field = "realname"
+label = "Real name"
+
+[[page]]
+title = "Advanced"
+
+[[page.fieldset]]
+
+[[page.fieldset.item]]
+field = "reconnect"
+label = "Reconnect after an unexpected disconnect"
+
+[[page.fieldset.item]]
+field = "throttle"
+label = "Pace outgoing messages"
+help = "Keeps the server from disconnecting you for flooding. Turn off only for a local bouncer."
+
+[[page.fieldset.item]]
+field = "accept_invalid_cert"
+label = "Accept invalid TLS certificates"
+help = "Only for test servers with self-signed certificates. Ignored while a server's STS policy is active."
+
+[[page.fieldset.item]]
+field = "encoding"
+label = "Fallback encoding"
+placeholder = "windows-1252"
+help = "Used for text that isn't valid UTF-8."
+width = 20

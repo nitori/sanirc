@@ -2,11 +2,13 @@
 
 mod actions;
 mod buffer;
+mod form;
 mod input;
 mod menu;
 mod network;
 mod router;
 mod selection;
+mod settings;
 mod testbuffer;
 mod theme;
 mod workspace;

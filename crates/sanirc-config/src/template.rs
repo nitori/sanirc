@@ -8,12 +8,10 @@ pub fn networks_template(nick: &str) -> String {
 
 const TEMPLATE: &str = r##"# sanirc network list.
 #
-# Edit this file, then run /reload in sanirc. Connect with /connect <name>.
-# Passwords do not belong here: put them in secrets.toml next to this file:
-#
-#   [network."Libera.Chat"]
-#   sasl_password = "…"
-#   server_password = "…"     # PASS, e.g. for a bouncer
+# Edit it in sanirc under Settings → Networks, or by hand (then run /reload).
+# Connect with /connect <name>.
+# Passwords never go here: set them in Settings → Networks, which keeps them in
+# the system's credential store.
 #
 version = 1
 

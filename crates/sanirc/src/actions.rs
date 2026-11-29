@@ -45,6 +45,15 @@ actions!(
         ToggleUserList,
         ToggleFullscreen,
         ToggleMenuBar,
+        // Settings.
+        OpenSettings,
+        OpenNetworkSettings,
+        CloseSettings,
+        SaveSettings,
+        FocusNextField,
+        FocusPrevField,
+        NextFormPage,
+        PrevFormPage,
         // App.
         ShowHelp,
         ShowTestBuffer,
@@ -111,6 +120,21 @@ pub struct SetInput {
     pub text: String,
 }
 
+/// Open the settings at one network's page (`/settings <network>`).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sanirc, no_json)]
+pub struct EditNetwork {
+    pub name: String,
+}
+
+/// A choice in a form's dropdown: set `field` to `value`.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sanirc, no_json)]
+pub struct SetOption {
+    pub field: String,
+    pub value: String,
+}
+
 /// Menu bar titles and their Alt+letter keys (the underlined first letter).
 pub const MENU_BAR: [(&str, char); 5] = [
     ("sanirc", 's'),
@@ -123,6 +147,7 @@ pub const MENU_BAR: [(&str, char); 5] = [
 pub fn bind_keys(cx: &mut App) {
     let ti = Some("TextInput");
     let ws = Some("Workspace");
+    let settings = Some("Settings");
     let mut bindings = vec![
         // Text input editing.
         KeyBinding::new("backspace", input::Backspace, ti),
@@ -171,6 +196,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f9", ToggleMenuBar, ws),
         KeyBinding::new("f10", OpenMenuBar { index: 0 }, ws),
         KeyBinding::new("f1", ShowHelp, ws),
+        KeyBinding::new("secondary-,", OpenSettings, ws),
+        // The settings overlay (outside the Workspace context, so the chat
+        // input's keys don't apply there).
+        KeyBinding::new("escape", CloseSettings, settings),
+        KeyBinding::new("tab", FocusNextField, settings),
+        KeyBinding::new("shift-tab", FocusPrevField, settings),
+        KeyBinding::new("secondary-s", SaveSettings, settings),
+        KeyBinding::new("secondary-pagedown", NextFormPage, settings),
+        KeyBinding::new("secondary-pageup", PrevFormPage, settings),
         KeyBinding::new("secondary-q", Quit, None),
     ];
     // Alt+1 … Alt+9, Alt+0: buffers 1–10.

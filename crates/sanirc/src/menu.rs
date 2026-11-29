@@ -8,8 +8,8 @@
 
 use gpui::{
     Action, App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
-    MouseMoveEvent, MouseUpEvent, SharedString, Window, actions, anchored, div, prelude::*, px,
-    relative,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, actions, anchored, div, prelude::*,
+    px, relative,
 };
 
 use crate::theme;
@@ -132,6 +132,8 @@ pub struct PopupMenu {
     /// One entry per visible panel: the highlighted row in it. Panel `k + 1` is
     /// the submenu highlighted in panel `k`.
     levels: Vec<Option<usize>>,
+    /// Minimum width of the top panel (e.g. the width of a dropdown's box).
+    min_width: Pixels,
 }
 
 impl EventEmitter<MenuEvent> for PopupMenu {}
@@ -148,7 +150,22 @@ impl PopupMenu {
             items,
             focus_handle: cx.focus_handle(),
             levels: vec![None],
+            min_width: px(180.),
         }
+    }
+
+    /// At least this wide (never narrower than the default).
+    pub fn with_min_width(mut self, width: Pixels) -> Self {
+        self.min_width = self.min_width.max(width);
+        self
+    }
+
+    /// Highlight item `index` of the top panel, if it can be selected.
+    pub fn with_highlighted(mut self, index: usize) -> Self {
+        if self.items.get(index).is_some_and(MenuItem::selectable) {
+            self.levels[0] = Some(index);
+        }
+        self
     }
 
     /// Items shown in panel `k`.
@@ -289,7 +306,7 @@ impl PopupMenu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(px(180.))
+            .min_w(if k == 0 { self.min_width } else { px(180.) })
             .py(px(PADDING))
             .bg(theme::panel())
             .border(px(BORDER))

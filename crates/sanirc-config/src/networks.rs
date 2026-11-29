@@ -3,7 +3,7 @@
 use sanirc_client::{ConnectionConfig, SaslConfig, SaslMechanism};
 use serde::Deserialize;
 
-use crate::secrets::SecretsFile;
+use crate::secret_store::{SecretKind, Secrets};
 
 pub const NETWORKS_VERSION: u32 = 1;
 
@@ -36,7 +36,7 @@ impl Default for NetworksFile {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Identity {
     pub nick: Option<String>,
     pub alt_nicks: Option<Vec<String>>,
@@ -44,7 +44,7 @@ pub struct Identity {
     pub realname: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Server {
     pub host: String,
     /// Defaults to 6697 with TLS, 6667 without.
@@ -60,7 +60,7 @@ impl Server {
 }
 
 /// `"#chan"` or `{ channel = "#chan", key = "…" }`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum AutoJoin {
     Channel(String),
@@ -95,7 +95,24 @@ pub enum Login {
     SaslPlain,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Login {
+    pub const ALL: [Login; 3] = [Login::None, Login::ServerPassword, Login::SaslPlain];
+
+    /// As written in `networks.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Login::None => "none",
+            Login::ServerPassword => "server-password",
+            Login::SaslPlain => "sasl-plain",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct NetworkEntry {
     pub name: String,
     /// Tried in order; a failed connection moves on to the next one.
@@ -171,6 +188,27 @@ impl NetworksFile {
 }
 
 impl NetworkEntry {
+    /// A new network with the same defaults as an entry in the file.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            servers: Vec::new(),
+            autoconnect: false,
+            nick: None,
+            alt_nicks: None,
+            username: None,
+            realname: None,
+            login: Login::None,
+            sasl_username: None,
+            sasl_required: false,
+            autojoin: Vec::new(),
+            reconnect: true,
+            throttle: true,
+            accept_invalid_cert: false,
+            encoding: None,
+        }
+    }
+
     fn identity(&self) -> Identity {
         Identity {
             nick: self.nick.clone(),
@@ -180,36 +218,47 @@ impl NetworkEntry {
         }
     }
 
-    /// Build the protocol configuration, pulling credentials from `secrets`.
+    /// Build the protocol configuration, pulling passwords from `secrets`.
     pub fn connection_config(
         &self,
         global: &Identity,
-        secrets: &SecretsFile,
+        secrets: &Secrets,
         fallback_nick: &str,
     ) -> Result<ConnectionConfig, String> {
         let mut cfg = identity_config(global, &self.identity(), fallback_nick);
-        let secret = secrets.network(&self.name);
-        let missing = |what: &str| {
+        let lookup = |kind: SecretKind| {
+            secrets.get(&self.name, kind).map_err(|e| {
+                format!(
+                    "cannot read the {} of network `{}` from the credential store: {e}",
+                    kind.label(),
+                    self.name
+                )
+            })
+        };
+        let missing = |kind: SecretKind| {
             format!(
-                "network `{}` uses login = {:?} but secrets.toml has no {what} for it",
-                self.name, self.login
+                "network `{}` has no {} stored (set it in Settings → Networks)",
+                self.name,
+                kind.label()
             )
         };
+        let server_password = lookup(SecretKind::ServerPassword)?;
         match self.login {
             Login::None => {}
             Login::ServerPassword => {
-                let pw = secret.and_then(|s| s.server_password.clone());
-                cfg.password = Some(pw.ok_or_else(|| missing("server_password"))?);
+                let kind = SecretKind::ServerPassword;
+                cfg.password = Some(server_password.clone().ok_or_else(|| missing(kind))?);
             }
             Login::SaslPlain => {
-                let pw = secret.and_then(|s| s.sasl_password.clone());
+                let kind = SecretKind::SaslPassword;
+                let password = lookup(kind)?.ok_or_else(|| missing(kind))?;
                 cfg.sasl = Some(SaslConfig {
                     mechanism: SaslMechanism::Plain {
                         username: self
                             .sasl_username
                             .clone()
                             .unwrap_or_else(|| cfg.nick.clone()),
-                        password: pw.ok_or_else(|| missing("sasl_password"))?,
+                        password,
                     },
                     required: self.sasl_required,
                 });
@@ -217,7 +266,7 @@ impl NetworkEntry {
         }
         // A server password can accompany any login method (e.g. a bouncer).
         if cfg.password.is_none() {
-            cfg.password = secret.and_then(|s| s.server_password.clone());
+            cfg.password = server_password;
         }
         if !self.throttle {
             cfg.throttle = None;
@@ -266,7 +315,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::parse;
+    use crate::secret_store::{MemoryStore, SecretStore};
+    use crate::{SecretsFile, parse};
 
     fn networks(text: &str) -> crate::Loaded<NetworksFile> {
         parse(text, Path::new("networks.toml")).unwrap()
@@ -306,7 +356,7 @@ throttle = false
         .unwrap()
         .value;
         let cfg = net
-            .connection_config(&file.identity, &secrets, "fallback")
+            .connection_config(&file.identity, &Secrets::new(None, &secrets), "fallback")
             .unwrap();
         assert_eq!(cfg.nick, "alice2");
         assert_eq!(cfg.alt_nicks, vec!["alice_"]);
@@ -333,10 +383,24 @@ throttle = false
     #[test]
     fn missing_secret_is_an_error() {
         let file = networks(SAMPLE).value;
+        let empty = SecretsFile::default();
         let err = file.networks[0]
-            .connection_config(&file.identity, &SecretsFile::default(), "x")
+            .connection_config(&file.identity, &Secrets::new(None, &empty), "x")
             .unwrap_err();
-        assert!(err.contains("sasl_password"), "{err}");
+        assert!(err.contains("no SASL password stored"), "{err}");
+
+        // The credential store is consulted first.
+        let store = MemoryStore::default();
+        store
+            .set("example", SecretKind::SaslPassword, "from-keyring")
+            .unwrap();
+        let cfg = file.networks[0]
+            .connection_config(&file.identity, &Secrets::new(Some(&store), &empty), "x")
+            .unwrap();
+        assert!(matches!(
+            cfg.sasl.unwrap().mechanism,
+            SaslMechanism::Plain { password, .. } if password == "from-keyring"
+        ));
     }
 
     #[test]
