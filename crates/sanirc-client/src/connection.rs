@@ -10,9 +10,12 @@ use sanirc_proto::split::{LINE_LIMIT, split_text, text_budget};
 use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, StsPolicy, ctcp};
 
 use crate::command::ClientCommand;
-use crate::config::{ConnectionConfig, Security};
+use crate::config::{ConnectionConfig, SaslMechanism, Security};
 use crate::decode::Decoder;
 use crate::event::{Event, MessageEvent, MessageKind};
+use crate::redact::Redactor;
+#[cfg(test)]
+use crate::redact::redact;
 use crate::sasl;
 use crate::state::{Channel, Member, State};
 use crate::throttle::Throttle;
@@ -82,7 +85,19 @@ pub struct Connection {
     sasl: SaslState,
     /// Keys used when joining channels, for rejoining after a reconnect.
     join_keys: HashMap<IrcKey, Vec<u8>>,
+    /// Hides passwords in the raw lines this connection reports.
+    redactor: Redactor,
+    /// When to send the NickServ IDENTIFY: armed at registration, pushed back
+    /// by every line from NickServ (see [`NICKSERV_QUIET`]).
+    identify_due: Option<Instant>,
 }
+
+/// IDENTIFY goes out once NickServ has been quiet this long. Sent before
+/// NickServ has announced the nick as protected, some services accept the
+/// password but enforce the nick anyway a minute later.
+const NICKSERV_QUIET: std::time::Duration = std::time::Duration::from_millis(1500);
+/// ... or this long after registration if NickServ says nothing at all.
+const NICKSERV_FALLBACK: std::time::Duration = std::time::Duration::from_secs(10);
 
 impl Connection {
     pub fn new(config: ConnectionConfig, now: Instant) -> Self {
@@ -92,6 +107,19 @@ impl Connection {
             nick: config.nick.as_bytes().to_vec(),
             ..State::default()
         };
+        let sasl_password = config.sasl.as_ref().and_then(|s| match &s.mechanism {
+            SaslMechanism::Plain { password, .. } => Some(password.clone()),
+            SaslMechanism::External => None,
+        });
+        let redactor = Redactor::new(
+            [
+                config.password.clone(),
+                sasl_password,
+                config.nickserv.as_ref().map(|n| n.password.clone()),
+            ]
+            .into_iter()
+            .flatten(),
+        );
         Self {
             config,
             state,
@@ -114,7 +142,15 @@ impl Connection {
             names_in_progress: HashSet::new(),
             sasl: SaslState::Idle,
             join_keys: HashMap::new(),
+            redactor,
+            identify_due: None,
         }
+    }
+
+    /// `line` with this connection's passwords hidden (configured ones, and
+    /// those seen so far), for anything written to disk.
+    pub fn redact(&self, line: &[u8]) -> Vec<u8> {
+        self.redactor.redact(line)
     }
 
     pub fn state(&self) -> &State {
@@ -180,7 +216,8 @@ impl Connection {
         self.last_recv = now;
         self.lines.push(data);
         while let Some(line) = self.lines.next_line() {
-            self.events.push_back(Event::RawIn(line.clone()));
+            let shown = self.redactor.incoming(&line);
+            self.events.push_back(Event::RawIn(shown));
             match Message::parse(&line) {
                 Ok(msg) => self.handle_message(msg, now),
                 Err(e) => self
@@ -221,6 +258,9 @@ impl Connection {
                 self.lag_probe = Some((token, now));
             }
             self.next_lag_check = Some(now + self.config.ping_interval);
+        }
+        if self.identify_due.is_some_and(|due| now >= due) {
+            self.identify();
         }
     }
 
@@ -308,7 +348,8 @@ impl Connection {
         if let Some(t) = &mut self.throttle {
             t.consume(now);
         }
-        self.events.push_back(Event::RawOut(redact(&bytes)));
+        let shown = self.redactor.outgoing(&bytes);
+        self.events.push_back(Event::RawOut(shown));
         Some(bytes)
     }
 
@@ -322,7 +363,10 @@ impl Connection {
             return None;
         }
         let mut deadline = self.last_recv + self.config.ping_timeout;
-        if let Some(t) = self.next_lag_check {
+        for t in [self.next_lag_check, self.identify_due]
+            .into_iter()
+            .flatten()
+        {
             deadline = deadline.min(t);
         }
         if !self.queue.is_empty()
@@ -440,6 +484,17 @@ impl Connection {
     }
 
     fn handle_message(&mut self, msg: Message, now: Instant) {
+        // NickServ is still talking (e.g. "This nickname is registered and
+        // protected"): identify once it's done.
+        if self.identify_due.is_some()
+            && (msg.command.is("NOTICE") || msg.command.is("PRIVMSG"))
+            && msg
+                .source
+                .as_ref()
+                .is_some_and(|s| s.nick().eq_ignore_ascii_case(b"NickServ"))
+        {
+            self.identify_due = Some(now + NICKSERV_QUIET);
+        }
         match &msg.command {
             Command::Numeric(n) => self.handle_numeric(*n, msg, now),
             Command::Verb(verb) => match verb.as_str() {
@@ -773,7 +828,7 @@ impl Connection {
             RPL_ENDOFMOTD | ERR_NOMOTD => {
                 self.emit_text(msg);
                 if self.phase == Phase::Registering {
-                    self.on_registered();
+                    self.on_registered(now);
                 }
             }
             ERR_NICKNAMEINUSE | ERR_ERRONEUSNICKNAME | ERR_NICKCOLLISION | ERR_UNAVAILRESOURCE => {
@@ -875,14 +930,36 @@ impl Connection {
         }
     }
 
-    fn on_registered(&mut self) {
+    fn on_registered(&mut self, now: Instant) {
         self.phase = Phase::Registered;
         self.state.registered = true;
         self.cap.ended = true;
         self.events.push_back(Event::Registered {
             nick: self.state.nick.clone(),
         });
+        // IDENTIFY follows once NickServ has had its say (see
+        // `NICKSERV_QUIET`). Joining doesn't wait for it: services don't
+        // reliably confirm a login; SASL logs in during registration instead.
+        if self.config.nickserv.is_some() {
+            self.identify_due = Some(now + NICKSERV_FALLBACK);
+        }
         self.autojoin();
+    }
+
+    fn identify(&mut self) {
+        self.identify_due = None;
+        if let Some(ns) = &self.config.nickserv {
+            let on_account_nick = ns.account.as_deref().is_none_or(|account| {
+                self.state
+                    .casemapping()
+                    .eq(account.as_bytes(), &self.state.nick)
+            });
+            let text = ns.identify(on_account_nick);
+            self.enqueue(
+                Message::new("PRIVMSG", ["NickServ".to_string(), text]),
+                false,
+            );
+        }
     }
 
     fn autojoin(&mut self) {
@@ -1322,96 +1399,95 @@ fn fallback_nick(base: &str, k: usize, nicklen: Option<usize>) -> String {
     base + &suffix
 }
 
-/// A NickServ command with secret arguments (`IDENTIFY pw`, `REGISTER pw
-/// mail`, `SET PASSWORD pw`, …) with those arguments hidden, or `None` if
-/// `text` isn't one.
-fn hide_nickserv_secret(text: &[u8]) -> Option<Vec<u8>> {
-    let words: Vec<&[u8]> = text
-        .split(|&b| b == b' ')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let is = |i: usize, name: &str| {
-        words
-            .get(i)
-            .is_some_and(|w| w.eq_ignore_ascii_case(name.as_bytes()))
-    };
-    const SECRET: &[&str] = &[
-        "IDENTIFY", "ID", "REGISTER", "GHOST", "REGAIN", "RECOVER", "RELEASE", "CONFIRM", "VERIFY",
-        "SETPASS",
-    ];
-    let keep = if SECRET.iter().any(|c| is(0, c)) {
-        1
-    } else if is(0, "SET") && is(1, "PASSWORD") {
-        2
-    } else {
-        return None;
-    };
-    if words.len() <= keep {
-        return None;
-    }
-    let mut out = words[..keep].join(&b' ');
-    out.extend_from_slice(b" ****");
-    Some(out)
-}
-
-/// Strip CRLF and hide secrets (`PASS`, `AUTHENTICATE` payloads, NickServ
-/// commands with passwords), for the raw log and anything else written to
-/// disk. Works on sent and received lines (`echo-message` sends our own back);
-/// tags and the source are kept.
-pub fn redact(bytes: &[u8]) -> Vec<u8> {
-    let line = bytes.strip_suffix(b"\r\n").unwrap_or(bytes);
-    let Ok(mut msg) = Message::parse(line) else {
-        return line.to_vec();
-    };
-    let hidden = b"****".to_vec();
-    // `NickServ` or `NickServ@services.example`.
-    let to_nickserv = |target: &[u8]| {
-        let nick = target.split(|&b| b == b'@').next().unwrap_or_default();
-        nick.eq_ignore_ascii_case(b"nickserv")
-    };
-    let params = if msg.command.is("PASS") {
-        vec![hidden]
-    } else if msg.command.is("AUTHENTICATE") {
-        const MECHANISMS: &[&[u8]] = &[
-            b"PLAIN",
-            b"EXTERNAL",
-            b"SCRAM-SHA-1",
-            b"SCRAM-SHA-256",
-            b"SCRAM-SHA-512",
-        ];
-        let p = param(&msg, 0);
-        if p == b"+" || p == b"*" || MECHANISMS.contains(&p) {
-            return line.to_vec();
-        }
-        vec![hidden]
-    } else if (msg.command.is("PRIVMSG") || msg.command.is("NOTICE")) && to_nickserv(param(&msg, 0))
-    {
-        let Some(text) = hide_nickserv_secret(param(&msg, 1)) else {
-            return line.to_vec();
-        };
-        vec![param(&msg, 0).to_vec(), text]
-    } else if msg.command.is("NICKSERV") || msg.command.is("NS") {
-        let Some(text) = hide_nickserv_secret(&msg.params.join(&b' ')) else {
-            return line.to_vec();
-        };
-        text.split(|&b| b == b' ').map(<[u8]>::to_vec).collect()
-    } else {
-        return line.to_vec();
-    };
-    msg.params = params;
-    match msg.encode() {
-        Ok(mut out) => {
-            out.truncate(out.len().saturating_sub(2));
-            out
-        }
-        // Can't happen for a line that parsed; never leak the secret anyway.
-        Err(_) => format!("{} ****", msg.command).into_bytes(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lines sent after registering with `nickserv` and one auto-join channel.
+    /// A connection registered with `account` for NickServ and one auto-join
+    /// channel, and the lines it sent once registered.
+    fn registered_with_nickserv(account: Option<&str>, now: Instant) -> (Connection, Vec<String>) {
+        let mut cfg = ConnectionConfig::new("me");
+        cfg.throttle = None;
+        cfg.nickserv = Some(crate::config::NickServConfig {
+            account: account.map(Into::into),
+            password: "pw".into(),
+        });
+        cfg.autojoin = vec![(b"#chan".to_vec(), None)];
+        let mut c = Connection::new(cfg, now);
+        c.handle_connected(now, Security::Tls);
+        while c.poll_transmit(now).is_some() {}
+        c.handle_bytes(b":srv 001 me :Welcome\r\n:srv 376 me :End of MOTD\r\n", now);
+        let sent = sent(&mut c, now);
+        (c, sent)
+    }
+
+    fn sent(c: &mut Connection, now: Instant) -> Vec<String> {
+        std::iter::from_fn(|| c.poll_transmit(now))
+            .map(|b| String::from_utf8(b).unwrap().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn plain_identify_on_the_accounts_own_nick() {
+        // Connected as `me`, the account is `ME`: the same nick, so the plain
+        // form, which euIRC's services need to stop enforcing the nick.
+        let t0 = Instant::now();
+        let (mut c, _) = registered_with_nickserv(Some("ME"), t0);
+        c.handle_timeout(t0 + NICKSERV_FALLBACK);
+        assert_eq!(
+            sent(&mut c, t0 + NICKSERV_FALLBACK),
+            ["PRIVMSG NickServ :IDENTIFY pw"]
+        );
+    }
+
+    #[test]
+    fn identifies_once_nickserv_is_done_talking() {
+        let t0 = Instant::now();
+        let (mut c, out) = registered_with_nickserv(Some("acct"), t0);
+        // Joining doesn't wait; IDENTIFY does.
+        assert_eq!(out, ["JOIN #chan"]);
+        // NickServ announces the nick as protected, a moment later.
+        let t1 = t0 + std::time::Duration::from_millis(130);
+        c.handle_bytes(
+            b":NickServ!s@x NOTICE me :This nickname is registered and protected.\r\n\
+              :NickServ!s@x NOTICE me :If you do not change within one minute, I will change your nick.\r\n",
+            t1,
+        );
+        assert_eq!(c.poll_timeout(), Some(t1 + NICKSERV_QUIET));
+        // Others talking don't delay it.
+        c.handle_bytes(
+            b":Global!s@x NOTICE me :Logon news\r\n",
+            t1 + NICKSERV_QUIET / 2,
+        );
+        c.handle_timeout(t1 + NICKSERV_QUIET / 2);
+        assert!(sent(&mut c, t1).is_empty());
+        c.handle_timeout(t1 + NICKSERV_QUIET);
+        let at = t1 + NICKSERV_QUIET;
+        assert_eq!(sent(&mut c, at), ["PRIVMSG NickServ :IDENTIFY acct pw"]);
+        // Once only, whatever NickServ says next.
+        c.handle_bytes(b":NickServ!s@x NOTICE me :Password accepted\r\n", at);
+        c.handle_timeout(at + NICKSERV_FALLBACK);
+        assert!(sent(&mut c, at + NICKSERV_FALLBACK).is_empty());
+
+        assert_eq!(
+            redact(b"PRIVMSG NickServ :IDENTIFY acct pw"),
+            b"PRIVMSG NickServ :IDENTIFY ****".to_vec()
+        );
+    }
+
+    #[test]
+    fn identifies_anyway_when_nickserv_stays_silent() {
+        let t0 = Instant::now();
+        let (mut c, out) = registered_with_nickserv(None, t0);
+        assert_eq!(out, ["JOIN #chan"]);
+        assert_eq!(c.poll_timeout(), Some(t0 + NICKSERV_FALLBACK));
+        c.handle_timeout(t0 + NICKSERV_FALLBACK);
+        assert_eq!(
+            sent(&mut c, t0 + NICKSERV_FALLBACK),
+            ["PRIVMSG NickServ :IDENTIFY pw"]
+        );
+    }
 
     #[test]
     fn fallback_nicks() {
@@ -1422,62 +1498,31 @@ mod tests {
     }
 
     #[test]
-    fn redaction() {
-        assert_eq!(redact(b"PASS hunter2\r\n"), b"PASS ****".to_vec());
-        assert_eq!(
-            redact(b"AUTHENTICATE PLAIN\r\n"),
-            b"AUTHENTICATE PLAIN".to_vec()
+    fn raw_lines_hide_configured_and_announced_passwords() {
+        let now = Instant::now();
+        let mut cfg = ConnectionConfig::new("me");
+        cfg.throttle = None;
+        cfg.password = Some("serverpass".into());
+        let mut c = Connection::new(cfg, now);
+        c.handle_connected(now, Security::Tls);
+        c.handle_bytes(
+            b":NickServ!s@x NOTICE me :Your password is Zq9wert - remember it.\r\n",
+            now,
         );
+        let raw: Vec<String> = std::iter::from_fn(|| c.poll_event())
+            .filter_map(|e| match e {
+                Event::RawIn(b) => Some(String::from_utf8(b).unwrap()),
+                _ => None,
+            })
+            .collect();
         assert_eq!(
-            redact(b"AUTHENTICATE dXNlcgB1c2Vy\r\n"),
-            b"AUTHENTICATE ****".to_vec()
+            raw,
+            [":NickServ!s@x NOTICE me :Your password is **** - remember it."]
         );
+        // Both are hidden in whatever is logged later, e.g. a mistyped message.
         assert_eq!(
-            redact(b"PRIVMSG NickServ :identify secret\r\n"),
-            b"PRIVMSG NickServ :identify ****".to_vec()
-        );
-        assert_eq!(
-            redact(b"NS IDENTIFY secret\r\n"),
-            b"NS IDENTIFY ****".to_vec()
-        );
-        assert_eq!(redact(b"PRIVMSG #c :hi\r\n"), b"PRIVMSG #c :hi".to_vec());
-        // Every NickServ command that carries a password.
-        for (input, expected) in [
-            (
-                "PRIVMSG NickServ :REGISTER hunter2 me@example.org",
-                "PRIVMSG NickServ :REGISTER ****",
-            ),
-            (
-                "PRIVMSG nickserv :set password hunter2",
-                "PRIVMSG nickserv :set password ****",
-            ),
-            (
-                "PRIVMSG NickServ@services.libera.chat :GHOST me hunter2",
-                "PRIVMSG NickServ@services.libera.chat :GHOST ****",
-            ),
-            ("NS REGAIN me hunter2", "NS REGAIN ****"),
-            ("NICKSERV ID hunter2", "NICKSERV ID ****"),
-            // Not secret: kept as they are.
-            (
-                "PRIVMSG nickserv :help register",
-                "PRIVMSG nickserv :help register",
-            ),
-            ("PRIVMSG nickserv :register", "PRIVMSG nickserv :register"),
-            (
-                "PRIVMSG #chan :identify yourself",
-                "PRIVMSG #chan :identify yourself",
-            ),
-        ] {
-            assert_eq!(
-                String::from_utf8(redact(input.as_bytes())).unwrap(),
-                expected,
-                "{input}"
-            );
-        }
-        // An echo of our own IDENTIFY keeps its tags and source.
-        assert_eq!(
-            redact(b"@time=2026-01-01T00:00:00Z :me!u@h PRIVMSG NickServ :IDENTIFY acct pw"),
-            b"@time=2026-01-01T00:00:00Z :me!u@h PRIVMSG NickServ :IDENTIFY ****".to_vec()
+            c.redact(b"PRIVMSG #chan :Zq9wert serverpass"),
+            b"PRIVMSG #chan :**** ****".to_vec()
         );
     }
 }

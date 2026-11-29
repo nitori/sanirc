@@ -10,15 +10,19 @@ mod config;
 mod connection;
 mod decode;
 mod event;
+mod redact;
 mod sasl;
 mod state;
 mod throttle;
 
 pub use command::ClientCommand;
-pub use config::{ConnectionConfig, SaslConfig, SaslMechanism, Security, ThrottleConfig};
-pub use connection::{Connection, redact};
+pub use config::{
+    ConnectionConfig, NickServConfig, SaslConfig, SaslMechanism, Security, ThrottleConfig,
+};
+pub use connection::Connection;
 pub use decode::Decoder;
 pub use event::{Event, MessageEvent, MessageKind};
+pub use redact::{Redactor, redact};
 pub use state::{Channel, Member, State, User};
 pub use throttle::Throttle;
 

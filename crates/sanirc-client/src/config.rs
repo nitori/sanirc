@@ -83,6 +83,39 @@ pub struct SaslConfig {
     pub required: bool,
 }
 
+/// `PRIVMSG NickServ :IDENTIFY [account] <password>`.
+#[derive(Clone)]
+pub struct NickServConfig {
+    /// Optional: without it, NickServ identifies the nick in use.
+    pub account: Option<String>,
+    pub password: String,
+}
+
+impl NickServConfig {
+    /// The text of the IDENTIFY message. On the account's own nick it's the
+    /// plain `IDENTIFY <password>`: some services (euIRC) accept the form with
+    /// the account there but still enforce the nick a minute later. On another
+    /// nick (ours was taken) the account is named, so the login works anyway.
+    pub fn identify(&self, on_account_nick: bool) -> String {
+        match &self.account {
+            Some(account) if !on_account_nick => {
+                format!("IDENTIFY {account} {}", self.password)
+            }
+            _ => format!("IDENTIFY {}", self.password),
+        }
+    }
+}
+
+// Never print the password, not even in debug output.
+impl std::fmt::Debug for NickServConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NickServConfig")
+            .field("account", &self.account)
+            .field("password", &"****")
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectionConfig {
     pub nick: String,
@@ -93,6 +126,9 @@ pub struct ConnectionConfig {
     pub password: Option<String>,
     /// Authenticate with SASL during registration.
     pub sasl: Option<SaslConfig>,
+    /// Identify to NickServ once registered, before joining channels; for
+    /// networks without SASL.
+    pub nickserv: Option<NickServConfig>,
     pub wanted_caps: Vec<String>,
     /// `None` disables outgoing throttling.
     pub throttle: Option<ThrottleConfig>,
@@ -117,6 +153,7 @@ impl ConnectionConfig {
             nick,
             password: None,
             sasl: None,
+            nickserv: None,
             wanted_caps: DEFAULT_CAPS.iter().map(|s| s.to_string()).collect(),
             throttle: Some(ThrottleConfig::default()),
             ping_interval: Duration::from_secs(30),
