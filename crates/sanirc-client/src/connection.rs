@@ -1322,17 +1322,56 @@ fn fallback_nick(base: &str, k: usize, nicklen: Option<usize>) -> String {
     base + &suffix
 }
 
-/// Strip CRLF and hide secrets for the raw log.
-fn redact(bytes: &[u8]) -> Vec<u8> {
+/// A NickServ command with secret arguments (`IDENTIFY pw`, `REGISTER pw
+/// mail`, `SET PASSWORD pw`, …) with those arguments hidden, or `None` if
+/// `text` isn't one.
+fn hide_nickserv_secret(text: &[u8]) -> Option<Vec<u8>> {
+    let words: Vec<&[u8]> = text
+        .split(|&b| b == b' ')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let is = |i: usize, name: &str| {
+        words
+            .get(i)
+            .is_some_and(|w| w.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    const SECRET: &[&str] = &[
+        "IDENTIFY", "ID", "REGISTER", "GHOST", "REGAIN", "RECOVER", "RELEASE", "CONFIRM", "VERIFY",
+        "SETPASS",
+    ];
+    let keep = if SECRET.iter().any(|c| is(0, c)) {
+        1
+    } else if is(0, "SET") && is(1, "PASSWORD") {
+        2
+    } else {
+        return None;
+    };
+    if words.len() <= keep {
+        return None;
+    }
+    let mut out = words[..keep].join(&b' ');
+    out.extend_from_slice(b" ****");
+    Some(out)
+}
+
+/// Strip CRLF and hide secrets (`PASS`, `AUTHENTICATE` payloads, NickServ
+/// commands with passwords), for the raw log and anything else written to
+/// disk. Works on sent and received lines (`echo-message` sends our own back);
+/// tags and the source are kept.
+pub fn redact(bytes: &[u8]) -> Vec<u8> {
     let line = bytes.strip_suffix(b"\r\n").unwrap_or(bytes);
-    let Ok(msg) = Message::parse(line) else {
+    let Ok(mut msg) = Message::parse(line) else {
         return line.to_vec();
     };
     let hidden = b"****".to_vec();
-    if msg.command.is("PASS") {
-        return b"PASS ****".to_vec();
-    }
-    if msg.command.is("AUTHENTICATE") {
+    // `NickServ` or `NickServ@services.example`.
+    let to_nickserv = |target: &[u8]| {
+        let nick = target.split(|&b| b == b'@').next().unwrap_or_default();
+        nick.eq_ignore_ascii_case(b"nickserv")
+    };
+    let params = if msg.command.is("PASS") {
+        vec![hidden]
+    } else if msg.command.is("AUTHENTICATE") {
         const MECHANISMS: &[&[u8]] = &[
             b"PLAIN",
             b"EXTERNAL",
@@ -1344,26 +1383,30 @@ fn redact(bytes: &[u8]) -> Vec<u8> {
         if p == b"+" || p == b"*" || MECHANISMS.contains(&p) {
             return line.to_vec();
         }
-        return b"AUTHENTICATE ****".to_vec();
-    }
-    let identify = |text: &[u8]| text.len() >= 8 && text[..8].eq_ignore_ascii_case(b"IDENTIFY");
-    if msg.command.is("PRIVMSG")
-        && param(&msg, 0).eq_ignore_ascii_case(b"nickserv")
-        && identify(param(&msg, 1))
+        vec![hidden]
+    } else if (msg.command.is("PRIVMSG") || msg.command.is("NOTICE")) && to_nickserv(param(&msg, 0))
     {
-        let mut out = b"PRIVMSG ".to_vec();
-        out.extend_from_slice(param(&msg, 0));
-        out.extend_from_slice(b" :IDENTIFY ");
-        out.extend_from_slice(&hidden);
-        return out;
+        let Some(text) = hide_nickserv_secret(param(&msg, 1)) else {
+            return line.to_vec();
+        };
+        vec![param(&msg, 0).to_vec(), text]
+    } else if msg.command.is("NICKSERV") || msg.command.is("NS") {
+        let Some(text) = hide_nickserv_secret(&msg.params.join(&b' ')) else {
+            return line.to_vec();
+        };
+        text.split(|&b| b == b' ').map(<[u8]>::to_vec).collect()
+    } else {
+        return line.to_vec();
+    };
+    msg.params = params;
+    match msg.encode() {
+        Ok(mut out) => {
+            out.truncate(out.len().saturating_sub(2));
+            out
+        }
+        // Can't happen for a line that parsed; never leak the secret anyway.
+        Err(_) => format!("{} ****", msg.command).into_bytes(),
     }
-    if (msg.command.is("NICKSERV") || msg.command.is("NS")) && identify(param(&msg, 0)) {
-        let mut out = msg.command.to_string().into_bytes();
-        out.extend_from_slice(b" IDENTIFY ");
-        out.extend_from_slice(&hidden);
-        return out;
-    }
-    line.to_vec()
 }
 
 #[cfg(test)]
@@ -1391,12 +1434,50 @@ mod tests {
         );
         assert_eq!(
             redact(b"PRIVMSG NickServ :identify secret\r\n"),
-            b"PRIVMSG NickServ :IDENTIFY ****".to_vec()
+            b"PRIVMSG NickServ :identify ****".to_vec()
         );
         assert_eq!(
             redact(b"NS IDENTIFY secret\r\n"),
             b"NS IDENTIFY ****".to_vec()
         );
         assert_eq!(redact(b"PRIVMSG #c :hi\r\n"), b"PRIVMSG #c :hi".to_vec());
+        // Every NickServ command that carries a password.
+        for (input, expected) in [
+            (
+                "PRIVMSG NickServ :REGISTER hunter2 me@example.org",
+                "PRIVMSG NickServ :REGISTER ****",
+            ),
+            (
+                "PRIVMSG nickserv :set password hunter2",
+                "PRIVMSG nickserv :set password ****",
+            ),
+            (
+                "PRIVMSG NickServ@services.libera.chat :GHOST me hunter2",
+                "PRIVMSG NickServ@services.libera.chat :GHOST ****",
+            ),
+            ("NS REGAIN me hunter2", "NS REGAIN ****"),
+            ("NICKSERV ID hunter2", "NICKSERV ID ****"),
+            // Not secret: kept as they are.
+            (
+                "PRIVMSG nickserv :help register",
+                "PRIVMSG nickserv :help register",
+            ),
+            ("PRIVMSG nickserv :register", "PRIVMSG nickserv :register"),
+            (
+                "PRIVMSG #chan :identify yourself",
+                "PRIVMSG #chan :identify yourself",
+            ),
+        ] {
+            assert_eq!(
+                String::from_utf8(redact(input.as_bytes())).unwrap(),
+                expected,
+                "{input}"
+            );
+        }
+        // An echo of our own IDENTIFY keeps its tags and source.
+        assert_eq!(
+            redact(b"@time=2026-01-01T00:00:00Z :me!u@h PRIVMSG NickServ :IDENTIFY acct pw"),
+            b"@time=2026-01-01T00:00:00Z :me!u@h PRIVMSG NickServ :IDENTIFY ****".to_vec()
+        );
     }
 }
