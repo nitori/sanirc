@@ -30,6 +30,8 @@ pub enum SettingsEvent {
     Close,
     /// Configuration files changed on disk.
     Saved,
+    /// A network got a new name (sent before `Saved`).
+    NetworkRenamed { old: String, new: String },
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPanel {}
@@ -293,6 +295,8 @@ impl SettingsPanel {
         let mut draft = self.view.read(cx).draft().clone();
         self.view.read(cx).form().apply_hidden_values(&mut draft);
 
+        // A network's (old, new) name, if this save renames it.
+        let mut renamed = None;
         let result = match &self.section {
             Section::Identity => {
                 let old = self.config.networks.identity.clone();
@@ -323,7 +327,12 @@ impl SettingsPanel {
                     .original_name()
                     .and_then(|n| self.config.networks.find(n))
                     .cloned();
-                let entry = network_entry(&draft);
+                let mut entry = network_entry(&draft);
+                entry.log_folder = old.as_ref().and_then(|o| o.log_folder.clone());
+                renamed = old
+                    .as_ref()
+                    .filter(|o| o.name != entry.name)
+                    .map(|o| (o.name.clone(), entry.name.clone()));
                 edit_networks(&paths, &self.default_nick, |doc| {
                     doc.upsert_network(old.as_ref(), &entry)
                 })
@@ -355,6 +364,9 @@ impl SettingsPanel {
                     message.push_str(&note);
                 }
                 self.status = Some(Status::Ok(message));
+                if let Some((old, new)) = renamed {
+                    cx.emit(SettingsEvent::NetworkRenamed { old, new });
+                }
                 cx.emit(SettingsEvent::Saved);
                 cx.notify();
                 true

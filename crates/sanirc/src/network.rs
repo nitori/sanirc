@@ -36,6 +36,8 @@ pub struct NetworkSpec {
     pub log: bool,
     /// Reopen last session's buffers; `None`: the global setting.
     pub restore_session: Option<bool>,
+    /// The name logs and history are filed under, if not `name`.
+    pub log_folder: Option<String>,
 }
 
 impl NetworkSpec {

@@ -31,7 +31,8 @@ impl SecretKind {
     /// For messages.
     pub fn label(self) -> &'static str {
         match self {
-            SecretKind::SaslPassword => "SASL password",
+            // Also used by NickServ logins.
+            SecretKind::SaslPassword => "account password",
             SecretKind::ServerPassword => "server password",
         }
     }

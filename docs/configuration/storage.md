@@ -43,8 +43,7 @@ The format is **TOML** for everything the user might edit by hand.
 | `certs/<network>.pem` | Client certificates and keys (mode 0600) | P1 |
 | `plugins/` | Plugin files and their data dirs | P2 |
 | `sounds/` | User sound files | P2 |
-| `logs/` | App log, raw logs, chat logs ([logging](../features/logging.md)) | P1 |
-| `history/` | Per-network SQLite history used for replay | P1 |
+| `logs/` | App log; per network a folder with its raw log, chat logs and SQLite history for replay ([logging](../features/logging.md)) | P1 |
 
 ## Write semantics
 

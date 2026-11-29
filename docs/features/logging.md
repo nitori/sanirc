@@ -7,12 +7,17 @@ buffered and flushed every second and on exit:
 ```
 <data>/logs/sanirc.log                              app log (diagnostics)
 <data>/logs/<network>/raw.log                       raw protocol log
+<data>/logs/<network>/history.sqlite                history, for replay
 <data>/logs/<network>/channels/<target>/chat.log    chat log per channel or query
-<data>/history/<network>.sqlite                     history, for replay
 ```
 
 `<network>` is the name in `networks.toml` (the host for ad-hoc connections); `<target>` the channel or
-nick, case-folded with the casemapping. Names are made filesystem-safe by percent-encoding characters
+nick, case-folded with the casemapping. Everything of a network is in its folder, so renaming the
+network in the settings renames that folder (open files are closed first). If the new name has a
+folder already, nothing moves or is overwritten: the network keeps logging where it did, and that
+folder name is stored as `log_folder` in its `networks.toml` entry. A later rename that can move the
+folder removes it again. A history in the old location (`<data>/history/<network>.sqlite`) is moved
+into the network's folder when it's first needed. Names are made filesystem-safe by percent-encoding characters
 that aren't allowed (and `%` itself), so different channels never share a file. Logging is on by default,
 can be turned off globally (`log.*`) and per network (`log = false` in `networks.toml`).
 

@@ -42,11 +42,12 @@ title = "Login"
 field = "login"
 label = "Method"
 widget = "select"
+help = "SASL logs in while connecting. NickServ sends IDENTIFY <account> <password> once connected, before joining channels; use it where SASL isn't offered."
 
 [[page.fieldset.item]]
 row = [
-  { field = "sasl_username", label = "Account", placeholder = "same as the nickname", visible_if = { field = "login", equals = "sasl-plain" } },
-  { field = "sasl_password", label = "Password", visible_if = { field = "login", equals = "sasl-plain" } },
+  { field = "sasl_username", label = "Account", placeholder = "same as the nickname", visible_if = { field = "login", in = ["sasl-plain", "nickserv"] } },
+  { field = "sasl_password", label = "Password", visible_if = { field = "login", in = ["sasl-plain", "nickserv"] } },
 ]
 
 [[page.fieldset.item]]

@@ -162,6 +162,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `log.raw_max_size` | int (MB) | 10 | Start a new raw log file (also daily) | P1 |
 | `log.raw_keep_days` | int | 30 | Delete rotated raw logs older than this; 0 keeps them | P1 |
 | `log` *(net, `networks.toml`)* | bool | true | Write any logs for this network | P1 |
+| `log_folder` *(net, `networks.toml`)* | string | the network name | Name the logs and history are filed under; set by sanirc when a rename couldn't move them | P1 |
 | `log.timestamp_format` | string | `%Y-%m-%d %H:%M:%S` | Log timestamp format | P2 |
 | `log.strip_formatting` | bool | true | Strip formatting in logs | P2 |
 | `log.urls` | bool | false | Log URLs to a file | P2 |

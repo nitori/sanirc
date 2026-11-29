@@ -1,6 +1,6 @@
 //! `networks.toml`: the network list and the global identity.
 
-use sanirc_client::{ConnectionConfig, SaslConfig, SaslMechanism};
+use sanirc_client::{ConnectionConfig, NickServConfig, SaslConfig, SaslMechanism};
 use serde::Deserialize;
 
 use crate::secret_store::{SecretKind, Secrets};
@@ -93,10 +93,18 @@ pub enum Login {
     /// `PASS` before registration (bouncers, some networks).
     ServerPassword,
     SaslPlain,
+    /// `IDENTIFY <account> <password>` to NickServ once registered.
+    #[serde(rename = "nickserv")]
+    NickServ,
 }
 
 impl Login {
-    pub const ALL: [Login; 3] = [Login::None, Login::ServerPassword, Login::SaslPlain];
+    pub const ALL: [Login; 4] = [
+        Login::None,
+        Login::ServerPassword,
+        Login::SaslPlain,
+        Login::NickServ,
+    ];
 
     /// As written in `networks.toml`.
     pub fn name(self) -> &'static str {
@@ -104,6 +112,7 @@ impl Login {
             Login::None => "none",
             Login::ServerPassword => "server-password",
             Login::SaslPlain => "sasl-plain",
+            Login::NickServ => "nickserv",
         }
     }
 
@@ -125,7 +134,8 @@ pub struct NetworkEntry {
     pub realname: Option<String>,
     #[serde(default)]
     pub login: Login,
-    /// SASL account name; defaults to the nick.
+    /// Account name for SASL and NickServ logins; defaults to the nick. (The
+    /// key and the password's `sasl_password` predate NickServ logins.)
     pub sasl_username: Option<String>,
     /// Disconnect instead of continuing unauthenticated when SASL fails.
     #[serde(default)]
@@ -144,6 +154,10 @@ pub struct NetworkEntry {
     /// Reopen the channels and queries open at the last exit; `None` follows
     /// `buffers.restore_session` in `settings.toml`.
     pub restore_session: Option<bool>,
+    /// The name the network's logs and history are filed under, when it isn't
+    /// `name`: set by sanirc when a rename couldn't move them (the new name had
+    /// logs already), so they stay where they are.
+    pub log_folder: Option<String>,
     /// Skip TLS certificate validation. Dangerous; for self-signed test servers.
     #[serde(default)]
     pub accept_invalid_cert: bool,
@@ -213,6 +227,7 @@ impl NetworkEntry {
             throttle: true,
             log: true,
             restore_session: None,
+            log_folder: None,
             accept_invalid_cert: false,
             encoding: None,
         }
@@ -270,6 +285,20 @@ impl NetworkEntry {
                         password,
                     },
                     required: self.sasl_required,
+                });
+            }
+            Login::NickServ => {
+                let kind = SecretKind::SaslPassword;
+                let password = lookup(kind)?.ok_or_else(|| missing(kind))?;
+                // Always with the account, so it works on an alternative nick
+                // too (someone may hold ours for a moment).
+                cfg.nickserv = Some(NickServConfig {
+                    account: Some(
+                        self.sasl_username
+                            .clone()
+                            .unwrap_or_else(|| cfg.nick.clone()),
+                    ),
+                    password,
                 });
             }
         }
@@ -396,7 +425,7 @@ throttle = false
         let err = file.networks[0]
             .connection_config(&file.identity, &Secrets::new(None, &empty), "x")
             .unwrap_err();
-        assert!(err.contains("no SASL password stored"), "{err}");
+        assert!(err.contains("no account password stored"), "{err}");
 
         // The credential store is consulted first.
         let store = MemoryStore::default();
@@ -410,6 +439,35 @@ throttle = false
             cfg.sasl.unwrap().mechanism,
             SaslMechanism::Plain { password, .. } if password == "from-keyring"
         ));
+    }
+
+    #[test]
+    fn nickserv_login_knows_the_account() {
+        let file = networks(
+            "[[network]]\nname = \"A\"\nservers = [{ host = \"h\" }]\nnick = \"alice\"\n\
+             login = \"nickserv\"\n",
+        )
+        .value;
+        let store = MemoryStore::default();
+        store.set("A", SecretKind::SaslPassword, "pw").unwrap();
+        let empty = SecretsFile::default();
+        let secrets = Secrets::new(Some(&store), &empty);
+        let cfg = file.networks[0]
+            .connection_config(&file.identity, &secrets, "x")
+            .unwrap();
+        assert!(cfg.sasl.is_none());
+        // No account set: the nick, so it can be named on an alternative nick.
+        let ns = cfg.nickserv.unwrap();
+        assert_eq!(ns.account.as_deref(), Some("alice"));
+        assert_eq!(ns.identify(true), "IDENTIFY pw");
+        assert_eq!(ns.identify(false), "IDENTIFY alice pw");
+
+        let mut entry = file.networks[0].clone();
+        entry.sasl_username = Some("acct".into());
+        let cfg = entry
+            .connection_config(&file.identity, &secrets, "x")
+            .unwrap();
+        assert_eq!(cfg.nickserv.unwrap().identify(false), "IDENTIFY acct pw");
     }
 
     #[test]

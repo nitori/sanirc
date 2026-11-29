@@ -67,11 +67,6 @@ impl Paths {
         self.data_dir.join("logs")
     }
 
-    /// Message history for replay.
-    pub fn history_dir(&self) -> PathBuf {
-        self.data_dir.join("history")
-    }
-
     pub fn session(&self) -> PathBuf {
         self.state_dir().join("session.toml")
     }

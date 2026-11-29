@@ -50,7 +50,7 @@ The login method is set per network.
 | SASL EXTERNAL | P1 | Uses the network's client certificate (CertFP). |
 | SASL SCRAM-SHA-256 | P1 | Salted challenge-response. The password is never sent. |
 | SASL SCRAM-SHA-512 / SCRAM-SHA-1 | P2 | Same flow with different hashes. |
-| NickServ via `/msg NickServ IDENTIFY` | P1 | Sent after registration. Auto-join waits for it (see below). |
+| NickServ via `/msg NickServ IDENTIFY` | P1 | `login = "nickserv"`: on the account's own nick the plain `IDENTIFY <password>` (euIRC's services accept the form with the account there but still enforce the nick); on another nick (ours was taken) `IDENTIFY <account> <password>`. The account defaults to the nick. Same account and password fields as SASL. Sent once NickServ has had its say (see below). |
 | NickServ via `/NICKSERV` command | P2 | For servers that alias services commands. |
 | QuakeNet Q challenge-auth (HMAC-SHA-256) | — | Network-specific legacy. Could become an extension. |
 | Custom | P1 | Connect commands do the work. The password is available to them as a substitution variable. |
@@ -76,9 +76,14 @@ The login method is set per network.
 
 ## Post-registration
 
-1. **Join delay.** When NickServ-message authentication is used, wait for confirmation, or until a
-   configurable timeout (default a few seconds), before auto-joining. This ensures cloaks and
-   registered-only channels work. **P1**
+1. **NickServ timing, no join delay.** With NickServ-message authentication, `IDENTIFY` is sent once
+   NickServ has been quiet for 1.5 seconds after registration (each line from NickServ, like "This
+   nickname is registered and protected", pushes it back), or after 10 seconds if NickServ says nothing.
+   Sent earlier, before NickServ has set up its protection for the new connection, some services (seen on
+   euIRC) accept the password but enforce the nick anyway a minute later. Auto-join doesn't wait for the
+   login: services don't reliably confirm it (no `RPL_LOGGEDIN` on many networks), so channels may see us
+   before it completes. Where cloaks or registered-only channels matter, SASL logs in during registration
+   instead. Auto-join starts at the end of the MOTD (376/422), once ISUPPORT is known.
 2. **Connect commands.** A per-network ordered list of commands (any client command, e.g. `/mode $nick +x`
    or `/msg HostServ ON`) runs after registration. **P1**
 3. **Auto-join.** The per-network channel list, with optional keys, is joined in as few `JOIN` lines as the
@@ -92,4 +97,8 @@ The login method is set per network.
 - If no keyring is available, either store them in the config file with a clear warning, or prompt at
   connect. The user chooses. **P1**
 - Passwords never appear in logs, the raw log view (redact `PASS`, `AUTHENTICATE` and `IDENTIFY` payloads),
-  crash reports, or plugin-visible info, unless explicitly requested. **P0**
+  crash reports, or plugin-visible info, unless explicitly requested. **P0** Two layers: commands that
+  carry a password have their arguments hidden (`PASS`, `AUTHENTICATE`, NickServ `IDENTIFY`, `REGISTER`,
+  `SET PASSWORD`, `GHOST`, …, also to a misspelled `nickserver`); and each connection knows its secrets
+  (configured passwords, passwords seen in such commands, passwords NickServ announces as "Your password
+  is …") and hides them wherever they appear, e.g. typed into the wrong window.

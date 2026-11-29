@@ -864,6 +864,7 @@ mod tests {
                 reconnect: true,
                 log: true,
                 restore_session: None,
+                log_folder: None,
             };
             let mut net = Network::new(1, spec);
             net.port = 6697;

@@ -61,6 +61,7 @@ pub fn network_contract() -> Contract {
                 Login::None => "None",
                 Login::ServerPassword => "Server password (PASS)",
                 Login::SaslPlain => "SASL PLAIN (account and password)",
+                Login::NickServ => "NickServ (IDENTIFY after connecting)",
             };
             (l.name(), label)
         })
@@ -92,7 +93,11 @@ pub fn network_contract() -> Contract {
             FieldDef::string("realname"),
             FieldDef::enumeration("login", &logins),
             FieldDef::string("sasl_username").constraint(Custom(no_spaces)),
-            FieldDef::secret("sasl_password").constraint(login_is("sasl-plain")),
+            // The account password, for SASL and NickServ logins.
+            FieldDef::secret("sasl_password").constraint(NonEmptyWhen(Condition::In {
+                field: "login".into(),
+                values: vec!["sasl-plain".into(), "nickserv".into()],
+            })),
             FieldDef::bool("sasl_required", false),
             FieldDef::secret("server_password").constraint(login_is("server-password")),
             FieldDef::records(
@@ -444,6 +449,8 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
             "off" => Some(false),
             _ => None,
         },
+        // Managed by sanirc, not in the form; the caller keeps the stored one.
+        log_folder: None,
         accept_invalid_cert: draft.get("accept_invalid_cert").as_bool(),
         encoding: text(draft, "encoding"),
     }

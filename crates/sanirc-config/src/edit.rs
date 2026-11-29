@@ -287,6 +287,9 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
     if changed!(restore_session) {
         set(t, "restore_session", n.restore_session.map(Value::from));
     }
+    if changed!(log_folder) {
+        set(t, "log_folder", opt_str(&n.log_folder));
+    }
     if changed!(accept_invalid_cert) {
         set(t, "accept_invalid_cert", flag(n.accept_invalid_cert, false));
     }
@@ -514,6 +517,26 @@ servers = [{ host = "irc.oftc.net" }]
         parse::<NetworksFile>(text, Path::new("n.toml"))
             .unwrap()
             .value
+    }
+
+    #[test]
+    fn log_folder_is_written_and_cleared_alone() {
+        let file = entries(FILE);
+        let mut doc = TomlDoc::parse(FILE).unwrap();
+        let before = file.networks[1].clone();
+        let after = NetworkEntry {
+            log_folder: Some("OFTC-old".into()),
+            ..before.clone()
+        };
+        doc.upsert_network(Some(&before), &after).unwrap();
+        let text = doc.text();
+        assert!(
+            text.contains("name = \"OFTC\"\nservers = [{ host = \"irc.oftc.net\" }]\nlog_folder = \"OFTC-old\""),
+            "{text}"
+        );
+        assert_eq!(entries(&text).networks[1], after);
+        doc.upsert_network(Some(&after), &before).unwrap();
+        assert_eq!(doc.text(), FILE);
     }
 
     #[test]

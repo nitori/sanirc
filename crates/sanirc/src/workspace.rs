@@ -16,8 +16,9 @@ use gpui::{
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, Event};
 use sanirc_config::{
-    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, Config, Layout, NetworkSession, OsKeyring, Pane, Paths,
-    RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore, Secrets, Server, Session, StsPolicies,
+    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, Config, Layout, NetworkEntry, NetworkSession, OsKeyring, Pane,
+    Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore, Secrets, Server, Session, StsPolicies,
+    edit_networks,
 };
 use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
 use sanirc_net::{TlsMode, TransportEvent};
@@ -359,6 +360,7 @@ impl Workspace {
                     this.focus_input(window, cx);
                 }
                 SettingsEvent::Saved => this.load_config(),
+                SettingsEvent::NetworkRenamed { old, new } => this.network_renamed(old, new),
             }
             cx.notify();
         });
@@ -573,6 +575,7 @@ impl Workspace {
             reconnect: entry.reconnect,
             log: entry.log,
             restore_session: entry.restore_session,
+            log_folder: entry.log_folder.clone(),
         }))
     }
 
@@ -591,6 +594,7 @@ impl Workspace {
             reconnect: true,
             log: true,
             restore_session: None,
+            log_folder: None,
         }
     }
 
@@ -1802,7 +1806,6 @@ impl Workspace {
         let keep = |days: u32| (days > 0).then_some(days);
         Some(LogConfig {
             logs_dir: paths.logs_dir(),
-            history_dir: paths.history_dir(),
             raw: Rotation {
                 max_size: u64::from(RAW_MAX_SIZE.clamp(l.raw_max_size)) * MB,
                 daily: true,
@@ -1834,12 +1837,8 @@ impl Workspace {
             network: log_name(&self.networks[ni]),
             time: jiff::Timestamp::now(),
             outgoing,
-            // Sent lines are redacted already; received ones may echo ours.
-            line: if outgoing {
-                line.clone()
-            } else {
-                sanirc_client::redact(line)
-            },
+            // The connection hid the passwords already (see `Redactor`).
+            line: line.clone(),
         });
     }
 
@@ -1861,7 +1860,9 @@ impl Workspace {
         }
         let st = net.conn.state();
         let key = st.casemapping().fold(target);
-        let raw = sanirc_client::redact(raw);
+        // Received lines are redacted already; ours built from a local echo
+        // aren't. The connection knows every password seen so far.
+        let raw = net.conn.redact(raw);
         let network = log_name(net);
         let msg = sanirc_client::proto::Message::parse(&raw).ok();
         let tz = jiff::tz::TimeZone::system();
@@ -1940,6 +1941,71 @@ impl Workspace {
             self.replay(ni, bi);
         }
         bi
+    }
+
+    /// A network was renamed in the settings: the open network takes the new
+    /// name (so it keeps getting its settings), and its log folder, history
+    /// and saved session follow.
+    fn network_renamed(&mut self, old: &str, new: &str) {
+        // The configuration still has the old entry (it is reloaded after this).
+        let entry = self.config.networks.find(old).cloned();
+        // Where the files are now; they follow the new name if they can,
+        // else that place is remembered as `log_folder`.
+        let current = entry
+            .as_ref()
+            .and_then(|e| e.log_folder.clone())
+            .unwrap_or_else(|| old.to_string());
+        let moved = self
+            .logger
+            .as_ref()
+            .is_none_or(|l| l.rename_network(&current, new));
+        let log_folder = (!moved).then_some(current);
+        for net in &mut self.networks {
+            if net
+                .spec
+                .name
+                .as_ref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(old))
+            {
+                net.spec.name = Some(new.to_string());
+                net.spec.log_folder.clone_from(&log_folder);
+            }
+        }
+        if let (Some(paths), Some(entry)) = (&self.paths, entry)
+            && entry.log_folder != log_folder
+        {
+            // The file has the new name already; only `log_folder` changes.
+            let before = NetworkEntry {
+                name: new.to_string(),
+                ..entry
+            };
+            let after = NetworkEntry {
+                log_folder: log_folder.clone(),
+                ..before.clone()
+            };
+            if let Err(e) = edit_networks(paths, &self.default_nick, |doc| {
+                doc.upsert_network(Some(&before), &after)
+            }) {
+                log::warn!("cannot store the log folder of {new}: {e}");
+                self.status_line(Line::error(format!(
+                    "Cannot store where the logs of {new} are: {e}"
+                )));
+            }
+        }
+        if let Some(folder) = &log_folder {
+            self.status_line(Line::event(format!(
+                "The logs of {new} stay in \"{folder}\": a folder named \"{new}\" exists already."
+            )));
+        }
+        let saved = self
+            .session
+            .network
+            .keys()
+            .find(|n| n.eq_ignore_ascii_case(old))
+            .cloned();
+        if let Some(entry) = saved.and_then(|k| self.session.network.remove(&k)) {
+            self.session.network.insert(new.to_string(), entry);
+        }
     }
 
     /// Reopen the channels and queries a named network had open at the last
@@ -3937,7 +4003,11 @@ fn truncate_label(s: &str, max: usize) -> String {
 /// The name a network's logs and history are filed under: its name in
 /// `networks.toml`, or the host of an ad-hoc connection.
 fn log_name(net: &Network) -> String {
-    net.spec.name.clone().unwrap_or_else(|| net.host.clone())
+    let spec = &net.spec;
+    spec.log_folder
+        .clone()
+        .or_else(|| spec.name.clone())
+        .unwrap_or_else(|| net.host.clone())
 }
 
 /// Seconds since the Unix epoch, for STS policy expiry.
