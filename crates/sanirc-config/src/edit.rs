@@ -8,6 +8,9 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 use crate::secret_store::SecretKind;
+use crate::settings::{
+    BufferSettings, DisplaySettings, LogSettings, SettingsFile, settings_template,
+};
 use crate::{Paths, SecretsFile, networks_template, parse};
 
 /// A TOML document being edited.
@@ -278,6 +281,12 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
     if changed!(throttle) {
         set(t, "throttle", flag(n.throttle, true));
     }
+    if changed!(log) {
+        set(t, "log", flag(n.log, true));
+    }
+    if changed!(restore_session) {
+        set(t, "restore_session", n.restore_session.map(Value::from));
+    }
     if changed!(accept_invalid_cert) {
         set(t, "accept_invalid_cert", flag(n.accept_invalid_cert, false));
     }
@@ -324,6 +333,155 @@ pub fn edit_secrets(
     crate::write_private(&path, &text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+impl TomlDoc {
+    // ------------------------------------------------------- settings.toml
+
+    /// Write the `[display]` keys that differ between `old` and `new`. Only
+    /// non-default values are stored; an emptied `[display]` table goes away.
+    pub fn set_display(
+        &mut self,
+        old: &DisplaySettings,
+        new: &DisplaySettings,
+    ) -> Result<(), String> {
+        let d = DisplaySettings::default();
+        self.edit_table("display", |s| {
+            s.key(
+                "notice_target",
+                old.notice_target != new.notice_target,
+                new.notice_target == d.notice_target,
+                || new.notice_target.name().into(),
+            );
+            s.key(
+                "reply_target",
+                old.reply_target != new.reply_target,
+                new.reply_target == d.reply_target,
+                || new.reply_target.name().into(),
+            );
+            s.int(
+                "replay_lines",
+                old.replay_lines,
+                new.replay_lines,
+                d.replay_lines,
+            );
+            s.int(
+                "scrollback_lines",
+                old.scrollback_lines,
+                new.scrollback_lines,
+                d.scrollback_lines,
+            );
+        })
+    }
+
+    /// Write the `[buffers]` keys that differ, like [`Self::set_display`].
+    pub fn set_buffers(
+        &mut self,
+        old: &BufferSettings,
+        new: &BufferSettings,
+    ) -> Result<(), String> {
+        let d = BufferSettings::default();
+        self.edit_table("buffers", |s| {
+            s.bool(
+                "restore_session",
+                old.restore_session,
+                new.restore_session,
+                d.restore_session,
+            );
+        })
+    }
+
+    /// Write the `[log]` keys that differ between `old` and `new`, like
+    /// [`Self::set_display`].
+    pub fn set_log(&mut self, old: &LogSettings, new: &LogSettings) -> Result<(), String> {
+        let d = LogSettings::default();
+        self.edit_table("log", |s| {
+            s.bool("enabled", old.enabled, new.enabled, d.enabled);
+            s.bool("queries", old.queries, new.queries, d.queries);
+            s.int(
+                "chat_max_size",
+                old.chat_max_size,
+                new.chat_max_size,
+                d.chat_max_size,
+            );
+            s.int(
+                "chat_keep_days",
+                old.chat_keep_days,
+                new.chat_keep_days,
+                d.chat_keep_days,
+            );
+            s.bool("raw", old.raw, new.raw, d.raw);
+            s.int(
+                "raw_max_size",
+                old.raw_max_size,
+                new.raw_max_size,
+                d.raw_max_size,
+            );
+            s.int(
+                "raw_keep_days",
+                old.raw_keep_days,
+                new.raw_keep_days,
+                d.raw_keep_days,
+            );
+        })
+    }
+
+    /// Edit a settings table; it's created when needed and removed when it ends
+    /// up empty (only non-default values are stored).
+    fn edit_table(
+        &mut self,
+        name: &str,
+        edit: impl FnOnce(&mut SettingsTable),
+    ) -> Result<(), String> {
+        if !self.0.contains_key(name) {
+            self.0.insert(name, Item::Table(Table::new()));
+        }
+        let table = self.0[name]
+            .as_table_like_mut()
+            .ok_or_else(|| format!("`{name}` is not a table"))?;
+        edit(&mut SettingsTable(table));
+        if table.is_empty() {
+            self.0.remove(name);
+        }
+        Ok(())
+    }
+}
+
+/// A settings table being written: changed keys only, defaults removed.
+struct SettingsTable<'a>(&'a mut dyn TableLike);
+
+impl SettingsTable<'_> {
+    fn key(&mut self, key: &str, changed: bool, is_default: bool, value: impl FnOnce() -> Value) {
+        if changed {
+            set(self.0, key, (!is_default).then(value));
+        }
+    }
+
+    fn bool(&mut self, key: &str, old: bool, new: bool, default: bool) {
+        self.key(key, old != new, new == default, || Value::from(new));
+    }
+
+    fn int(&mut self, key: &str, old: u32, new: u32, default: u32) {
+        self.key(key, old != new, new == default, || {
+            Value::from(i64::from(new))
+        });
+    }
+}
+
+/// Edit `settings.toml` like [`edit_networks`], starting from the template if
+/// it doesn't exist.
+pub fn edit_settings(
+    paths: &Paths,
+    edit: impl FnOnce(&mut TomlDoc) -> Result<(), String>,
+) -> Result<SettingsFile, String> {
+    let path = paths.settings();
+    let text = read_or(&path, settings_template)?;
+    let mut doc = TomlDoc::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    edit(&mut doc)?;
+    let text = doc.text();
+    let file = parse::<SettingsFile>(&text, &path).map_err(|e| e.to_string())?;
+    crate::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file.value)
+}
+
 fn read_or(path: &Path, default: impl FnOnce() -> String) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
@@ -335,6 +493,7 @@ fn read_or(path: &Path, default: impl FnOnce() -> String) -> Result<String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{NoticeTarget, ReplyTarget};
 
     const FILE: &str = r#"# My networks
 version = 1
@@ -489,9 +648,7 @@ servers = [{ host = "irc.oftc.net" }]
     #[test]
     fn edit_files_on_disk() {
         let dir = std::env::temp_dir().join(format!("sanirc-edit-{}", std::process::id()));
-        let paths = Paths {
-            config_dir: dir.clone(),
-        };
+        let paths = Paths::at(dir.clone());
         // No file yet: starts from the template.
         let file = edit_networks(&paths, "alice", |doc| {
             doc.upsert_network(None, &NetworkEntry::new("Test"))
@@ -524,6 +681,60 @@ servers = [{ host = "irc.oftc.net" }]
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn display_settings_store_only_non_defaults() {
+        let dir = std::env::temp_dir().join(format!("sanirc-settings-{}", std::process::id()));
+        let paths = Paths::at(dir.clone());
+        let default = DisplaySettings::default();
+        let changed = DisplaySettings {
+            notice_target: NoticeTarget::Current,
+            reply_target: ReplyTarget::Server,
+            ..default
+        };
+        let file = edit_settings(&paths, |doc| doc.set_display(&default, &changed)).unwrap();
+        assert_eq!(file.display, changed);
+        let text = std::fs::read_to_string(paths.settings()).unwrap();
+        assert!(text.starts_with("# sanirc settings."), "{text}");
+        assert!(
+            text.contains("[display]\nnotice_target = \"current\""),
+            "{text}"
+        );
+
+        // A comment next to a value survives a change of it.
+        let commented = text.replace(
+            "notice_target = \"current\"",
+            "notice_target = \"current\" # mine",
+        );
+        std::fs::write(paths.settings(), commented).unwrap();
+        let other = DisplaySettings {
+            notice_target: NoticeTarget::Server,
+            ..changed
+        };
+        edit_settings(&paths, |doc| doc.set_display(&changed, &other)).unwrap();
+        let text = std::fs::read_to_string(paths.settings()).unwrap();
+        assert!(text.contains("notice_target = \"server\" # mine"), "{text}");
+
+        // Back to the defaults: the keys and the table go.
+        edit_settings(&paths, |doc| doc.set_display(&other, &default)).unwrap();
+        let text = std::fs::read_to_string(paths.settings()).unwrap();
+        assert!(!text.contains("display"), "{text}");
+
+        // [log]: numbers and booleans.
+        let log = LogSettings {
+            raw: false,
+            chat_max_size: 25,
+            ..LogSettings::default()
+        };
+        let file = edit_settings(&paths, |doc| doc.set_log(&LogSettings::default(), &log)).unwrap();
+        assert_eq!(file.log, log);
+        let text = std::fs::read_to_string(paths.settings()).unwrap();
+        assert!(
+            text.contains("[log]\nchat_max_size = 25\nraw = false"),
+            "{text}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -1,7 +1,7 @@
-//! The settings overlay: sections on the left (Identity, the networks), the
-//! selected form on the right, Save / Revert below. Forms come from
-//! `sanirc_config::forms`; saving writes `networks.toml` (keeping comments) and
-//! puts passwords in the credential store.
+//! The settings overlay: sections on the left (Identity, Messages, the
+//! networks), the selected form on the right, Save / Revert below. Forms come
+//! from `sanirc_config::forms`; saving writes `networks.toml` or `settings.toml`
+//! (keeping comments) and puts passwords in the credential store.
 
 use std::rc::Rc;
 
@@ -11,9 +11,12 @@ use gpui::{
 };
 use sanirc_config::forms::{
     SecretWriter, check_network_name, identity_entry, identity_form, identity_values,
+    logging_entry, logging_form, logging_values, messages_entry, messages_form, messages_values,
     network_entry, network_form, network_values, secret_edits,
 };
-use sanirc_config::{Config, NetworkEntry, OsKeyring, Paths, SecretStore, Secrets, edit_networks};
+use sanirc_config::{
+    Config, NetworkEntry, OsKeyring, Paths, SecretStore, Secrets, edit_networks, edit_settings,
+};
 use sanirc_forms::Form;
 
 use crate::actions::{
@@ -34,6 +37,10 @@ impl EventEmitter<SettingsEvent> for SettingsPanel {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Section {
     Identity,
+    /// Where notices and command replies go (`settings.toml`).
+    Messages,
+    /// Chat logs, history and replay, the raw log (`settings.toml`).
+    Logging,
     /// An existing network, by name.
     Network(String),
     NewNetwork,
@@ -63,13 +70,20 @@ pub struct SettingsPanel {
     config: Config,
     default_nick: String,
     store: Option<OsKeyring>,
-    network_form: Rc<Form>,
-    identity_form: Rc<Form>,
+    forms: Forms,
     section: Section,
     view: Entity<FormView>,
     _view_events: Subscription,
     prompt: Option<Prompt>,
     status: Option<Status>,
+}
+
+/// The settings forms, loaded once.
+struct Forms {
+    network: Rc<Form>,
+    identity: Rc<Form>,
+    messages: Rc<Form>,
+    logging: Rc<Form>,
 }
 
 /// A built-in layout is checked by a unit test; failing at runtime is a bug.
@@ -92,26 +106,21 @@ impl SettingsPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let network_form = built_in(network_form());
-        let identity_form = built_in(identity_form());
+        let forms = Forms {
+            network: built_in(network_form()),
+            identity: built_in(identity_form()),
+            messages: built_in(messages_form()),
+            logging: built_in(logging_form()),
+        };
         let store = OsKeyring::new().ok();
-        let (view, events) = Self::make_view(
-            &section,
-            &config,
-            store.as_ref(),
-            &network_form,
-            &identity_form,
-            window,
-            cx,
-        );
+        let (view, events) = Self::make_view(&section, &config, store.as_ref(), &forms, window, cx);
         Self {
             focus_handle: cx.focus_handle(),
             paths,
             config,
             default_nick,
             store,
-            network_form,
-            identity_form,
+            forms,
             section,
             view,
             _view_events: events,
@@ -125,16 +134,29 @@ impl SettingsPanel {
         section: &Section,
         config: &Config,
         store: Option<&OsKeyring>,
-        network_form: &Rc<Form>,
-        identity_form: &Rc<Form>,
+        forms: &Forms,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<FormView>, Subscription) {
         let secrets = Secrets::new(store.map(|s| s as &dyn SecretStore), &config.secrets);
+        let Forms {
+            network: network_form,
+            identity: identity_form,
+            messages: messages_form,
+            logging: logging_form,
+        } = forms;
         let (form, draft) = match section {
             Section::Identity => (
                 identity_form.clone(),
                 identity_form.draft(identity_values(&config.networks.identity)),
+            ),
+            Section::Messages => (
+                messages_form.clone(),
+                messages_form.draft(messages_values(&config.settings.display)),
+            ),
+            Section::Logging => (
+                logging_form.clone(),
+                logging_form.draft(logging_values(&config.settings)),
             ),
             Section::Network(name) => {
                 let entry = config
@@ -179,8 +201,7 @@ impl SettingsPanel {
             &section,
             &self.config,
             self.store.as_ref(),
-            &self.network_form,
-            &self.identity_form,
+            &self.forms,
             window,
             cx,
         );
@@ -232,7 +253,10 @@ impl SettingsPanel {
 
     /// Network names must be unique; only the panel knows the others.
     fn check_name(&mut self, cx: &mut Context<Self>) {
-        if self.section == Section::Identity {
+        if matches!(
+            self.section,
+            Section::Identity | Section::Messages | Section::Logging
+        ) {
             return;
         }
         let name = self.view.read(cx).draft().get("name").as_str().to_string();
@@ -278,6 +302,22 @@ impl SettingsPanel {
                 })
                 .map(|_| (Section::Identity, Vec::new()))
             }
+            Section::Messages => {
+                let old = self.config.settings.display;
+                let new = messages_entry(&draft, &old);
+                edit_settings(&paths, |doc| doc.set_display(&old, &new))
+                    .map(|_| (Section::Messages, Vec::new()))
+            }
+            Section::Logging => {
+                let old = &self.config.settings;
+                let new = logging_entry(&draft, old);
+                edit_settings(&paths, |doc| {
+                    doc.set_display(&old.display, &new.display)?;
+                    doc.set_buffers(&old.buffers, &new.buffers)?;
+                    doc.set_log(&old.log, &new.log)
+                })
+                .map(|_| (Section::Logging, Vec::new()))
+            }
             Section::Network(_) | Section::NewNetwork => {
                 let old = self
                     .original_name()
@@ -305,7 +345,10 @@ impl SettingsPanel {
         match result {
             Ok((section, notes)) => {
                 self.reload(&paths);
+                // The form is rebuilt from the saved files; stay on its tab.
+                let page = self.view.read(cx).page();
                 self.show(section, window, cx);
+                self.view.update(cx, |v, cx| v.show_page(page, window, cx));
                 let mut message = "Saved.".to_string();
                 for note in notes {
                     message.push(' ');
@@ -421,6 +464,8 @@ impl SettingsPanel {
             .overflow_y_scroll()
             .child(heading("GENERAL"))
             .child(self.nav_item("nav-identity", "Identity", Section::Identity, cx))
+            .child(self.nav_item("nav-messages", "Messages", Section::Messages, cx))
+            .child(self.nav_item("nav-logging", "Logging", Section::Logging, cx))
             .child(heading("NETWORKS"))
             .children(networks.into_iter().enumerate().map(|(i, name)| {
                 self.nav_item(
@@ -454,17 +499,32 @@ impl SettingsPanel {
                         .hover(|s| s.text_color(theme::link()).underline())
                         .child("Open settings folder")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.open_folder(cx)
+                            let dir = this.paths.as_ref().map(|p| p.config_dir.clone());
+                            this.open_folder(dir, cx)
+                        })),
+                )
+                .child(
+                    div()
+                        .id("logs-folder")
+                        .mx_3()
+                        .mt_1()
+                        .text_size(px(11.))
+                        .text_color(theme::dim())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::link()).underline())
+                        .child("Open logs folder")
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let dir = this.paths.as_ref().map(Paths::logs_dir);
+                            this.open_folder(dir, cx)
                         })),
                 )
             })
     }
 
-    fn open_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(paths) = &self.paths else {
+    fn open_folder(&mut self, dir: Option<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let Some(dir) = dir else {
             return;
         };
-        let dir = paths.config_dir.clone();
         match std::fs::create_dir_all(&dir) {
             Ok(()) => cx.open_with_system(&dir),
             Err(e) => {
@@ -602,6 +662,8 @@ impl SettingsPanel {
     fn title(&self) -> String {
         match &self.section {
             Section::Identity => "Identity".into(),
+            Section::Messages => "Messages".into(),
+            Section::Logging => "Logging".into(),
             Section::Network(name) => name.clone(),
             Section::NewNetwork => "New network".into(),
         }

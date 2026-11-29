@@ -9,7 +9,9 @@ use sanirc_text::{RichText, Templates, TextEvent};
 
 use crate::selection::{TextPos, TextSelection};
 
-const MAX_LINES: usize = 5000;
+/// Lines kept per buffer until the setting (`display.scrollback_lines`) says
+/// otherwise.
+const DEFAULT_MAX_LINES: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Activity {
@@ -133,6 +135,8 @@ pub struct Buffer {
     pub activity: Activity,
     /// Channels: currently joined.
     pub joined: bool,
+    /// Older lines are dropped beyond this many.
+    max_lines: usize,
 }
 
 impl Buffer {
@@ -148,7 +152,25 @@ impl Buffer {
             marker: None,
             activity: Activity::None,
             joined: false,
+            max_lines: DEFAULT_MAX_LINES,
         }
+    }
+
+    /// Keep at most `max` lines (at least one), dropping the oldest now if needed.
+    pub fn set_max_lines(&mut self, max: usize) {
+        self.max_lines = max.max(1);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let excess = self.lines.len().saturating_sub(self.max_lines);
+        if excess == 0 {
+            return;
+        }
+        self.lines.drain(..excess);
+        self.list.splice(0..excess, 0);
+        self.first_id += excess as u64;
+        self.trim_selection();
     }
 
     /// Append a line. `visible`: the buffer is selected, so no activity is
@@ -162,12 +184,7 @@ impl Buffer {
         self.lines.push_back(line);
         let n = self.lines.len();
         self.list.splice(n - 1..n - 1, 1);
-        if self.lines.len() > MAX_LINES {
-            self.lines.pop_front();
-            self.list.splice(0..1, 0);
-            self.first_id += 1;
-            self.trim_selection();
-        }
+        self.trim();
         if !visible {
             self.activity = self.activity.max(level);
         }

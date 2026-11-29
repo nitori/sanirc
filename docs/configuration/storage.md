@@ -4,13 +4,15 @@
 
 **P0.** Use the platform's conventional directories:
 
-| Platform | Config | Data (logs, caches) |
-|---|---|---|
-| Linux / BSD | `$XDG_CONFIG_HOME/sanirc` (`~/.config/sanirc`) | `$XDG_DATA_HOME/sanirc` (`~/.local/share/sanirc`) |
-| macOS | `~/Library/Application Support/sanirc` | same |
-| Windows | `%APPDATA%\sanirc` | `%LOCALAPPDATA%\sanirc` |
+| Platform | Directory (configuration, state, logs, history) |
+|---|---|
+| Linux / BSD | `$XDG_CONFIG_HOME/sanirc` (`~/.config/sanirc`) |
+| macOS | `~/Library/Application Support/sanirc` |
+| Windows | `%APPDATA%\sanirc` |
 
-- A `--config-dir <path>` command-line override. **P1**
+Everything lives in one directory, so it's easy to find, back up and move.
+
+- A `--config-dir <path>` command-line override (or `$SANIRC_CONFIG_DIR`). **P1**
 - **Portable mode:** if a marker file sits next to the executable, keep everything beside it. **P2**
 - A "open config folder" action. **P1**
 
@@ -35,12 +37,14 @@ The format is **TOML** for everything the user might edit by hand.
 | `state/sts.toml` | STS policy cache (host → port, expiry). Machine-managed. | P1 |
 | `state/media-allowlist.toml` | Domains allowed for inline media | P2 |
 | `state/window.toml` | `[window]`: main window placement (normal bounds, windowed/maximized/fullscreen, minimized, display), fitted to the displays connected on start. `[layout]`: widths of the buffer list, user list and nick column, set by dragging their borders. Written on exit. Machine-managed. | P1 |
-| `state/session.toml` | Buffer state for restore: open buffers, order, drafts | P2 |
+| `state/session.toml` | Channels and queries open at exit, per network; reopened (channels rejoined) with their history when `buffers.restore_session` is on for that network. Written on exit. Machine-managed. | P1 |
+| `state/session.toml` (more) | Buffer order, drafts | P2 |
 | `forms/<id>.toml` | Optional overrides of built-in [form layouts](forms.md). Delete one to restore the default. Broken overrides are moved aside as `*.bak-<timestamp>` on "restore default". | P2 |
 | `certs/<network>.pem` | Client certificates and keys (mode 0600) | P1 |
 | `plugins/` | Plugin files and their data dirs | P2 |
 | `sounds/` | User sound files | P2 |
-| data dir `logs/` | Chat logs | P1 |
+| `logs/` | App log, raw logs, chat logs ([logging](../features/logging.md)) | P1 |
+| `history/` | Per-network SQLite history used for replay | P1 |
 
 ## Write semantics
 

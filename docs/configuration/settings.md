@@ -80,7 +80,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `display.timestamp_format` | string | `%H:%M` | strftime format | P0 |
 | `display.date_separators` | bool | true | Insert day-change lines | P1 |
 | `display.scrollback_lines` *(chan)* | int | 10000 | Max lines kept per buffer | P0 |
-| `display.replay_lines` *(chan)* | int | 50 | Lines restored from logs on open | P1 |
+| `display.replay_lines` *(chan)* | int | 1000 | Lines restored from history on open (0: off) | P1 |
 | `display.strip.messages` *(chan)* | bool | false | Strip formatting from messages | P1 |
 | `display.strip.topic` | bool | false | Strip formatting from topics | P1 |
 | `display.strip.replay` | bool | true | Strip formatting from replayed lines | P1 |
@@ -97,8 +97,8 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `display.marker_line` | bool | true | Show the marker line | P1 |
 | `display.marker_auto_reset` | bool | true | Reset the marker when the buffer is viewed | P1 |
 | `display.away_reply_once` | bool | true | Show each user's away reply only once | P1 |
-| `display.whois_target` | enum | current | Where WHOIS replies go: current / server | P1 |
-| `display.notice_target` | enum | smart | smart / current / server / dedicated | P1 |
+| `display.reply_target` | enum | current | Where replies to typed commands (WHOIS, WHO, TIME, CTCP replies, …) go: current (the buffer the command was typed in) / server | P1 |
+| `display.notice_target` | enum | smart | Where notices from users go: smart / current / server (dedicated: P2) | P1 |
 | `display.server_notice_target` | enum | server | server / dedicated | P2 |
 
 ### Buffers
@@ -108,6 +108,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `buffers.focus_new` | enum | user-initiated | When new buffers take focus | P1 |
 | `buffers.sort` | enum | open-order | open-order / alphabetical / manual | P1 |
 | `buffers.close_confirm` | bool | true | Confirm closing a server buffer with channels | P1 |
+| `buffers.restore_session` *(net)* | bool | false | Reopen (and rejoin) the channels and queries open at the last exit | P1 |
 
 ### Input and completion
 | Key | Type | Default | Description | Pri |
@@ -153,12 +154,16 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 ### Logging
 | Key | Type | Default | Description | Pri |
 |---|---|---|---|---|
-| `log.enabled` *(chan)* | bool | true | Write chat logs | P1 |
+| `log.enabled` *(chan)* | bool | true | Write chat logs and history (global only so far) | P1 |
 | `log.queries` | bool | true | Log queries | P1 |
-| `log.path_template` | string | `{network}/{channel}/%Y-%m-%d.log` | Log file path | P1 |
-| `log.timestamps` | bool | true | Timestamp log lines | P1 |
-| `log.timestamp_format` | string | ISO-8601 | Log timestamp format | P1 |
-| `log.strip_formatting` | bool | true | Strip formatting in logs | P1 |
+| `log.chat_max_size` | int (MB) | 10 | Start a new chat log file; the full one is gzipped | P1 |
+| `log.chat_keep_days` | int | 0 (keep) | Delete chat log parts and history older than this | P1 |
+| `log.raw` | bool | true | Write the raw protocol log | P1 |
+| `log.raw_max_size` | int (MB) | 10 | Start a new raw log file (also daily) | P1 |
+| `log.raw_keep_days` | int | 30 | Delete rotated raw logs older than this; 0 keeps them | P1 |
+| `log` *(net, `networks.toml`)* | bool | true | Write any logs for this network | P1 |
+| `log.timestamp_format` | string | `%Y-%m-%d %H:%M:%S` | Log timestamp format | P2 |
+| `log.strip_formatting` | bool | true | Strip formatting in logs | P2 |
 | `log.urls` | bool | false | Log URLs to a file | P2 |
 | `log.raw_buffer_lines` | int | 5000 | Raw log lines kept in memory | P1 |
 

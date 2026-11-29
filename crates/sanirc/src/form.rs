@@ -160,6 +160,11 @@ impl FormView {
         cx.notify();
     }
 
+    /// The shown page (tab).
+    pub fn page(&self) -> usize {
+        self.page
+    }
+
     /// Switch to page `index` and focus its first field once it is shown.
     pub fn show_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.form.layout.pages.len() || index == self.page {

@@ -16,16 +16,19 @@ use gpui::{
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, Event};
 use sanirc_config::{
-    Config, Layout, OsKeyring, Pane, Paths, SecretStore, Secrets, Server, StsPolicies,
+    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, Config, Layout, NetworkSession, OsKeyring, Pane, Paths,
+    RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore, Secrets, Server, Session, StsPolicies,
 };
+use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
 use sanirc_net::{TlsMode, TransportEvent};
-use sanirc_text::{Inline, RichText, Style, Templates, passes};
+use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
 
 use crate::actions::*;
 use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
+use crate::replay;
 use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::settings::{Section, SettingsEvent, SettingsPanel};
@@ -151,6 +154,13 @@ pub struct Workspace {
     layout: Layout,
     /// A pane border being dragged.
     resizing: Option<Resize>,
+    /// Writes chat logs, the raw log and the history (none without a directory).
+    logger: Option<Logger>,
+    /// Channels and queries open at the last exit (`state/session.toml`);
+    /// reopened when their network opens, rewritten on exit.
+    session: Session,
+    /// Logs flushed and session saved; the app is quitting.
+    shut_down: bool,
 }
 
 /// A pane border drag in progress.
@@ -270,7 +280,31 @@ impl Workspace {
             layout: window_memory.layout(),
             window_memory,
             resizing: None,
+            logger: None,
+            session: Session::default(),
+            shut_down: false,
         };
+        if let Some(paths) = &ws.paths {
+            ws.session = Session::load(&paths.session());
+        }
+        // Closing the window quits: flush the logs and save the session first,
+        // while the networks are still there. Then quit the app directly
+        // instead of letting the window close first: on Windows, GPUI would
+        // otherwise run a deferred activation callback for the removed window
+        // and destroy an already destroyed handle, logging errors on every exit.
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.update(cx, |ws, cx| {
+                for ni in 0..ws.networks.len() {
+                    ws.quit_now(ni, None);
+                    ws.drive(ni, cx);
+                }
+                ws.shutdown();
+            })
+            .ok();
+            cx.quit();
+            false
+        });
         match &ws.paths {
             Some(paths) => match sanirc_config::create_networks_file(paths, &ws.default_nick) {
                 Ok(true) => ws.status_line(Line::event(format!(
@@ -459,6 +493,12 @@ impl Workspace {
             self.default_nick = nick.clone();
         }
         self.config = config;
+        if let Some(cfg) = self.log_config() {
+            match &mut self.logger {
+                Some(logger) => logger.configure(cfg),
+                None => self.logger = Some(Logger::start(cfg)),
+            }
+        }
         for ni in 0..self.networks.len() {
             let Some(name) = self.networks[ni].spec.name.clone() else {
                 continue;
@@ -531,6 +571,8 @@ impl Workspace {
             accept_invalid_cert: entry.accept_invalid_cert,
             client,
             reconnect: entry.reconnect,
+            log: entry.log,
+            restore_session: entry.restore_session,
         }))
     }
 
@@ -547,6 +589,8 @@ impl Workspace {
             accept_invalid_cert: tls == TlsMode::Insecure,
             client,
             reconnect: true,
+            log: true,
+            restore_session: None,
         }
     }
 
@@ -1252,7 +1296,10 @@ impl Workspace {
         let line = self.enrich(Some(ni), bi, line);
         let visible = self.current() == Some((ni, bi));
         let seen = self.is_seen(Some((ni, bi)));
-        self.networks[ni].buffers[bi].push(line, level, visible, seen);
+        let max = self.config.settings.display.scrollback();
+        let buf = &mut self.networks[ni].buffers[bi];
+        buf.set_max_lines(max);
+        buf.push(line, level, visible, seen);
     }
 
     fn push_current(&mut self, line: Line) {
@@ -1442,6 +1489,7 @@ impl Workspace {
         self.next_id += 1;
         self.networks.push(Network::new(id, spec));
         let ni = self.networks.len() - 1;
+        self.restore_session(ni);
         let sel = self.selection_for(ni, 0);
         self.set_selection(sel);
         self.start_connection(ni, cx);
@@ -1692,7 +1740,11 @@ impl Workspace {
     /// Route a connection event (see `router`) and carry out what it asks for.
     fn apply_event(&mut self, ni: usize, ev: Event, cx: &mut Context<Self>) {
         let current = self.current().and_then(|(n, b)| (n == ni).then_some(b));
-        for action in router::route(&mut self.networks[ni], &self.templates, current, ev) {
+        self.log_raw(ni, &ev);
+        let net = &mut self.networks[ni];
+        net.replies.prune(Instant::now());
+        let display = &self.config.settings.display;
+        for action in router::route(net, &self.templates, display, current, ev) {
             match action {
                 Action::Push {
                     buffer,
@@ -1728,7 +1780,230 @@ impl Workspace {
                         self.save_sts();
                     }
                 }
+                Action::Opened(bi) => self.replay(ni, bi),
+                Action::Record {
+                    target,
+                    query,
+                    raw,
+                    time,
+                    highlight,
+                } => self.record(ni, &target, query, &raw, time, highlight),
             }
+        }
+    }
+
+    // ------------------------------------------------- logs and history
+
+    fn log_config(&self) -> Option<LogConfig> {
+        const MB: u64 = 1024 * 1024;
+        let paths = self.paths.as_ref()?;
+        let l = &self.config.settings.log;
+        // 0 days: keep forever.
+        let keep = |days: u32| (days > 0).then_some(days);
+        Some(LogConfig {
+            logs_dir: paths.logs_dir(),
+            history_dir: paths.history_dir(),
+            raw: Rotation {
+                max_size: u64::from(RAW_MAX_SIZE.clamp(l.raw_max_size)) * MB,
+                daily: true,
+                keep_days: keep(RAW_KEEP_DAYS.clamp(l.raw_keep_days)),
+            },
+            chat: Rotation {
+                max_size: u64::from(CHAT_MAX_SIZE.clamp(l.chat_max_size)) * MB,
+                daily: false,
+                keep_days: keep(CHAT_KEEP_DAYS.clamp(l.chat_keep_days)),
+            },
+        })
+    }
+
+    /// Protocol lines to the raw log, if it's on.
+    fn log_raw(&self, ni: usize, ev: &Event) {
+        let (outgoing, line) = match ev {
+            Event::RawIn(line) => (false, line),
+            Event::RawOut(line) => (true, line),
+            _ => return,
+        };
+        let Some(logger) = self
+            .logger
+            .as_ref()
+            .filter(|_| self.config.settings.log.raw && self.networks[ni].spec.log)
+        else {
+            return;
+        };
+        logger.record(Record::Raw {
+            network: log_name(&self.networks[ni]),
+            time: jiff::Timestamp::now(),
+            outgoing,
+            // Sent lines are redacted already; received ones may echo ours.
+            line: if outgoing {
+                line.clone()
+            } else {
+                sanirc_client::redact(line)
+            },
+        });
+    }
+
+    /// A conversation line to the chat log of `target` and to its history.
+    fn record(
+        &self,
+        ni: usize,
+        target: &[u8],
+        query: bool,
+        raw: &[u8],
+        time: jiff::Timestamp,
+        highlight: bool,
+    ) {
+        let log = &self.config.settings.log;
+        let Some(logger) = &self.logger else { return };
+        let net = &self.networks[ni];
+        if !log.enabled || (query && !log.queries) || !net.spec.log {
+            return;
+        }
+        let st = net.conn.state();
+        let key = st.casemapping().fold(target);
+        let raw = sanirc_client::redact(raw);
+        let network = log_name(net);
+        let msg = sanirc_client::proto::Message::parse(&raw).ok();
+        let tz = jiff::tz::TimeZone::system();
+        let chat = msg.as_ref().and_then(|m| {
+            let ev = replay::text_event(m, &st.nick, net)?;
+            match &ev {
+                // A query's nick change is in both nicks' logs; this is the new one's.
+                TextEvent::NickChange { old, new } | TextEvent::YourNickChange { old, new }
+                    if query && st.casemapping().eq(m.param(0).unwrap_or_default(), target) =>
+                {
+                    Some(renamed_from_line(time, old, new, &tz))
+                }
+                _ => chat_line(time, &ev, &tz),
+            }
+        });
+        if let Some(line) = chat {
+            logger.record(Record::Chat {
+                network: network.clone(),
+                target: key.clone(),
+                line,
+            });
+        }
+        let msgid = msg.and_then(|m| m.tags.get("msgid").map(str::to_string));
+        logger.record(Record::History {
+            network,
+            target: key,
+            row: HistoryRow {
+                time_ms: time.as_millisecond(),
+                own_nick: st.nick.clone(),
+                highlight,
+                raw,
+                msgid,
+            },
+        });
+    }
+
+    /// Fill a just-opened channel or query buffer with its history, ending
+    /// with a separator before the live lines.
+    fn replay(&mut self, ni: usize, bi: usize) {
+        let limit = self.config.settings.display.replay();
+        let Some(logger) = &self.logger else { return };
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        if !matches!(b.kind, BufferKind::Channel | BufferKind::Query) || !b.lines.is_empty() {
+            return;
+        }
+        let key = net.conn.state().casemapping().fold(&b.target);
+        let rows = logger.recent(&log_name(net), &key, limit);
+        let lines: Vec<Line> = rows
+            .iter()
+            .filter_map(|r| replay::line(&self.templates, net, r))
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let count = lines.len();
+        let max = self.config.settings.display.scrollback();
+        self.networks[ni].buffers[bi].set_max_lines(max);
+        for line in lines {
+            let line = self.enrich(Some(ni), bi, line);
+            self.networks[ni].buffers[bi].push(line, Activity::None, true, true);
+        }
+        let end = Line::event(format!(
+            "End of history ({count} line{}).",
+            if count == 1 { "" } else { "s" }
+        ))
+        .colored(theme::dim());
+        self.networks[ni].buffers[bi].push(end, Activity::None, true, true);
+    }
+
+    /// The buffer of `target`, created (and filled with its history) if needed.
+    fn open_buffer(&mut self, ni: usize, kind: BufferKind, target: &[u8]) -> usize {
+        let before = self.networks[ni].buffers.len();
+        let bi = self.networks[ni].buffer_for(kind, target);
+        if self.networks[ni].buffers.len() > before {
+            self.replay(ni, bi);
+        }
+        bi
+    }
+
+    /// Reopen the channels and queries a named network had open at the last
+    /// exit, if the network (or else the global setting) says so; the
+    /// channels are joined when it connects.
+    fn restore_session(&mut self, ni: usize) {
+        let spec = &self.networks[ni].spec;
+        let wanted = spec
+            .restore_session
+            .unwrap_or(self.config.settings.buffers.restore_session);
+        let Some(name) = spec.name.clone().filter(|_| wanted) else {
+            return;
+        };
+        let Some(saved) = self
+            .session
+            .network
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&name))
+            .map(|(_, s)| s.clone())
+        else {
+            return;
+        };
+        for channel in &saved.channels {
+            self.open_buffer(ni, BufferKind::Channel, channel.as_bytes());
+            let net = &mut self.networks[ni];
+            let cm = net.conn.state().casemapping();
+            if !net.rejoin.iter().any(|(c, _)| cm.eq(c, channel.as_bytes())) {
+                net.rejoin.push((channel.as_bytes().to_vec(), None));
+            }
+        }
+        for nick in &saved.queries {
+            self.open_buffer(ni, BufferKind::Query, nick.as_bytes());
+        }
+    }
+
+    /// Write `state/session.toml`: the open networks' channels and queries
+    /// replace their entries; networks not open this time keep theirs.
+    fn save_session(&mut self) {
+        let Some(paths) = &self.paths else { return };
+        for net in &self.networks {
+            let Some(name) = &net.spec.name else { continue };
+            let cm = net.conn.state().casemapping();
+            let rejoin = |t: &[u8]| net.rejoin.iter().any(|(c, _)| cm.eq(c, t));
+            let channels = net
+                .buffers
+                .iter()
+                .filter(|b| b.kind == BufferKind::Channel && (b.joined || rejoin(&b.target)))
+                .map(|b| net.decode(&b.target))
+                .collect();
+            let queries = net
+                .buffers
+                .iter()
+                .filter(|b| b.kind == BufferKind::Query)
+                .map(|b| net.decode(&b.target))
+                .collect();
+            self.session
+                .network
+                .retain(|n, _| !n.eq_ignore_ascii_case(name));
+            self.session
+                .network
+                .insert(name.clone(), NetworkSession { channels, queries });
+        }
+        if let Err(e) = self.session.save(&paths.session()) {
+            log::warn!("cannot save {}: {e}", paths.session().display());
         }
     }
 
@@ -2018,7 +2293,7 @@ impl Workspace {
                 if arg1.is_empty() {
                     return self.push_current(Line::error("Usage: /query <nick> [text]"));
                 }
-                let bi = self.networks[ni].buffer_for(BufferKind::Query, arg1.as_bytes());
+                let bi = self.open_buffer(ni, BufferKind::Query, arg1.as_bytes());
                 let sel = self.selection_for(ni, bi);
                 self.set_selection(sel);
                 if !tail.is_empty() {
@@ -2073,7 +2348,7 @@ impl Workspace {
             }
             "quote" | "raw" => {
                 let Some(ni) = self.require_net() else { return };
-                self.send(ni, ClientCommand::Raw(args.as_bytes().to_vec()), cx);
+                self.send_typed(ni, args, cx);
             }
             "quit" => {
                 let Some(ni) = self.require_net() else { return };
@@ -2085,9 +2360,20 @@ impl Workspace {
             "testbuffer" => self.show_test_buffer(),
             _ => {
                 let Some(ni) = self.require_net() else { return };
-                self.send(ni, ClientCommand::Raw(rest.as_bytes().to_vec()), cx);
+                self.send_typed(ni, rest, cx);
             }
         }
+    }
+
+    /// Send a raw line the user typed; its replies will go to the current
+    /// buffer (see `replies`).
+    fn send_typed(&mut self, ni: usize, line: &str, cx: &mut Context<Self>) {
+        let origin = self
+            .current()
+            .filter(|&(n, _)| n == ni)
+            .map(|(_, bi)| self.networks[ni].buffers[bi].target.clone());
+        self.networks[ni].replies.sent(line, origin, Instant::now());
+        self.send(ni, ClientCommand::Raw(line.as_bytes().to_vec()), cx);
     }
 
     fn disconnect(&mut self, reason: Option<String>, cx: &mut Context<Self>) {
@@ -2305,6 +2591,12 @@ impl Workspace {
             }
             Some((ni, 0)) => {
                 self.quit_now(ni, None);
+                // Closed on purpose: don't reopen its buffers next time.
+                if let Some(name) = &self.networks[ni].spec.name {
+                    self.session
+                        .network
+                        .retain(|n, _| !n.eq_ignore_ascii_case(name));
+                }
                 self.networks.remove(ni);
                 self.set_selection(Selection::Status);
             }
@@ -2483,7 +2775,25 @@ impl Workspace {
         for ni in 0..self.networks.len() {
             self.quit_now(ni, None);
         }
+        // Lets the QUIT lines reach the raw log before it is closed.
+        for ni in 0..self.networks.len() {
+            self.drive(ni, cx);
+        }
+        self.shutdown();
         cx.quit();
+    }
+
+    /// Before the app exits: save the open channels and queries, and flush
+    /// and close the logs. Runs once.
+    pub fn shutdown(&mut self) {
+        if std::mem::replace(&mut self.shut_down, true) {
+            return;
+        }
+        self.save_session();
+        if let Some(mut logger) = self.logger.take() {
+            logger.shutdown();
+        }
+        log::info!("shut down");
     }
 
     // ---------------------------------------------------------------- menus
@@ -3622,6 +3932,12 @@ fn truncate_label(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max - 1).collect();
     out.push('…');
     out
+}
+
+/// The name a network's logs and history are filed under: its name in
+/// `networks.toml`, or the host of an ad-hoc connection.
+fn log_name(net: &Network) -> String {
+    net.spec.name.clone().unwrap_or_else(|| net.host.clone())
 }
 
 /// Seconds since the Unix epoch, for STS policy expiry.

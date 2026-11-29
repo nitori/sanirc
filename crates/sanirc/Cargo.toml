@@ -5,11 +5,14 @@ edition.workspace = true
 
 [dependencies]
 async-channel = "2.5.0"
+flexi_logger = { version = "0.32.0", default-features = false, features = ["compress"] }
 gpui = "0.2.2"
 jiff = "1.0.3"
+log = "0.4.35"
 sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
 sanirc-config = { version = "0.1.0", path = "../sanirc-config" }
 sanirc-forms = { version = "0.1.0", path = "../sanirc-forms" }
+sanirc-log = { version = "0.1.0", path = "../sanirc-log" }
 sanirc-text = { version = "0.1.0", path = "../sanirc-text" }
 sanirc-net = { version = "0.1.0", path = "../sanirc-net" }
 unicode-segmentation = "1.13.3"

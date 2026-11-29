@@ -1,0 +1,51 @@
+# Built-in layout of the logging form ([log] and the scrollback keys of
+# [display] in settings.toml). The fields are defined in code:
+# crates/sanirc-config/src/forms.rs.
+id = "logging.edit"
+version = 1
+title = "Logging"
+
+[[fieldset]]
+label = "Chat logs and history"
+
+[[fieldset.item]]
+note = "Each channel and query is written to a readable log file and to the history that is replayed when its buffer opens again. A network can turn all logging off in its own settings (Advanced)."
+
+[[fieldset.item]]
+field = "enabled"
+label = "Log channels"
+
+[[fieldset.item]]
+field = "queries"
+label = "Log private conversations"
+
+[[fieldset.item]]
+row = [
+  { field = "replay_lines", label = "Lines replayed on open", help = "0 turns replay off." },
+  { field = "scrollback_lines", label = "Lines kept per buffer" },
+]
+
+[[fieldset.item]]
+field = "restore_session"
+label = "Reopen the channels and queries that were open when sanirc quit"
+help = "When their network opens; the channels are rejoined. Each network can override this (Advanced)."
+
+[[fieldset.item]]
+row = [
+  { field = "chat_max_size", label = "New log file after (MB)", help = "The full file is compressed (.gz)." },
+  { field = "chat_keep_days", label = "Delete after (days)", help = "Old log files and history. 0 keeps everything." },
+]
+
+[[fieldset]]
+label = "Raw protocol log"
+
+[[fieldset.item]]
+field = "raw"
+label = "Write everything sent and received to raw.log"
+help = "For debugging. Passwords are hidden. A new file starts each day; old ones are compressed."
+
+[[fieldset.item]]
+row = [
+  { field = "raw_max_size", label = "New file after (MB)", visible_if = { field = "raw", equals = true } },
+  { field = "raw_keep_days", label = "Delete after (days)", help = "0 keeps them forever.", visible_if = { field = "raw", equals = true } },
+]

@@ -26,7 +26,8 @@ The design docs are the spec: what the client must do, with priorities (P0–P2)
 | `sanirc-client` | Sans-IO client state machine (`Connection`): registration, CAP, SASL, throttle, channel and user state, events. |
 | `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring), timers. |
 | `sanirc-forms` | The form engine: contracts (fields, types, constraints), TOML layouts, validation, drafts. No IRC, files or UI. |
-| `sanirc-config` | User configuration files (networks, secrets, STS state): loading, validation, comment-preserving writes, the OS keyring, and the settings forms' contracts and built-in layouts (`forms/`). |
+| `sanirc-log` | Writing logs and history on a background thread: chat logs and the raw log (size/daily rotation, gzip, retention), the SQLite history for replay, filesystem-safe names. |
+| `sanirc-config` | User configuration files (networks, settings, secrets, STS, window and session state): loading, validation, comment-preserving writes, the OS keyring, and the settings forms' contracts and built-in layouts (`forms/`). |
 | `sanirc-text` | Rich text for displayed lines: `RichText` and its entities, link and nick detection, text events and templates. |
 | `sanirc-cli` | Headless test client for trying the stack against a real server. |
 | `sanirc` | The GPUI desktop app. |
@@ -35,9 +36,11 @@ Main modules in the GUI app (`crates/sanirc/src/`):
 
 | Module | Contents |
 |---|---|
-| `workspace.rs` | The main window: layout, IRC event handling, rendering, menus |
+| `workspace.rs` | The main window: layout, IRC event handling, rendering, menus, logging and session restore |
 | `network.rs` | One network: its connection, its buffers and the background I/O task |
 | `router.rs` | Connection events → buffers, lines, activity and network changes (GPUI-free, unit-tested) |
+| `replies.rs` | Matches numerics to the commands the user typed, so replies go where they were typed |
+| `replay.rs` | Stored raw history lines → buffer lines (and their chat log text); GPUI-free |
 | `settings.rs` | The settings overlay: sections, save/revert, writing config and passwords |
 | `form.rs` | Renders any form (contract + layout) and edits its draft |
 | `buffer.rs` | Buffers and lines |

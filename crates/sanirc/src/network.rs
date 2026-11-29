@@ -13,6 +13,7 @@ use sanirc_net::{NetConfig, TlsMode};
 use sanirc_text::passes;
 
 use crate::buffer::{Buffer, BufferKind, Line, LineKind};
+use crate::replies::PendingReplies;
 
 /// Target of the raw log buffer. NUL never occurs in IRC names, so this cannot
 /// collide with a channel or nick.
@@ -31,6 +32,10 @@ pub struct NetworkSpec {
     pub accept_invalid_cert: bool,
     pub client: ConnectionConfig,
     pub reconnect: bool,
+    /// Write logs and history (`log` in `networks.toml`).
+    pub log: bool,
+    /// Reopen last session's buffers; `None`: the global setting.
+    pub restore_session: Option<bool>,
 }
 
 impl NetworkSpec {
@@ -97,6 +102,10 @@ pub struct Network {
     /// Failed attempts since the last successful registration.
     pub attempts: u32,
     pub reconnect: Option<Task<()>>,
+    /// Typed commands whose replies are still coming.
+    pub replies: PendingReplies,
+    /// The received line whose events are being routed (see `router::route`).
+    pub last_raw: Option<Vec<u8>>,
 }
 
 impl Network {
@@ -131,6 +140,8 @@ impl Network {
             rejoin: Vec::new(),
             attempts: 0,
             reconnect: None,
+            replies: PendingReplies::default(),
+            last_raw: None,
         }
     }
 

@@ -6,6 +6,8 @@ mod form;
 mod input;
 mod menu;
 mod network;
+mod replay;
+mod replies;
 mod router;
 mod selection;
 mod settings;
@@ -34,6 +36,9 @@ fn main() {
         }
     }
     let paths = sanirc_config::Paths::resolve(config_dir);
+    // Kept alive until exit; dropping it stops file logging.
+    let _app_log = paths.as_ref().and_then(|p| start_app_log(&p.logs_dir()));
+    log::info!("sanirc {} starting", env!("CARGO_PKG_VERSION"));
 
     Application::new().run(move |cx: &mut App| {
         actions::bind_keys(cx);
@@ -80,4 +85,36 @@ fn main() {
         });
         cx.activate(true);
     });
+}
+
+/// The app log (`logs/sanirc.log`): diagnostics of the app itself, not chat.
+/// Level from `$SANIRC_LOG` (e.g. `debug`, `sanirc=debug,rustls=warn`), else
+/// `info`; warnings also go to stderr. Rotated daily or at 5 MB, the last seven
+/// rotated files kept gzipped. Panics are logged with a backtrace: a GUI build
+/// on Windows has no console to show them.
+fn start_app_log(dir: &std::path::Path) -> Option<flexi_logger::LoggerHandle> {
+    use flexi_logger::{Age, Cleanup, Criterion, Duplicate, FileSpec, Logger, Naming};
+    let spec = std::env::var("SANIRC_LOG").unwrap_or_else(|_| "info".into());
+    let handle = Logger::try_with_str(&spec)
+        .or_else(|_| Logger::try_with_str("info"))
+        .ok()?
+        .log_to_file(FileSpec::default().directory(dir).basename("sanirc"))
+        .rotate(
+            Criterion::AgeOrSize(Age::Day, 5 * 1024 * 1024),
+            Naming::Timestamps,
+            Cleanup::KeepCompressedFiles(7),
+        )
+        .append()
+        .duplicate_to_stderr(Duplicate::Warn)
+        .format_for_files(flexi_logger::detailed_format)
+        .start()
+        .map_err(|e| eprintln!("sanirc: cannot write the app log in {}: {e}", dir.display()))
+        .ok()?;
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        log::error!("panic: {info}\n{backtrace}");
+        default_hook(info);
+    }));
+    Some(handle)
 }

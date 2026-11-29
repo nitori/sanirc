@@ -116,6 +116,17 @@ label = "Pace outgoing messages"
 help = "Keeps the server from disconnecting you for flooding. Turn off only for a local bouncer."
 
 [[page.fieldset.item]]
+field = "log"
+label = "Write logs and history"
+help = "Chat logs, the history replayed on start, and the raw log, as set under Logging. Off: nothing of this network is written."
+
+[[page.fieldset.item]]
+field = "restore_session"
+label = "Channels and queries open when sanirc quit"
+widget = "select"
+help = "Reopened (and the channels rejoined) when this network opens again."
+
+[[page.fieldset.item]]
 field = "accept_invalid_cert"
 label = "Accept invalid TLS certificates"
 help = "Only for test servers with self-signed certificates. Ignored while a server's STS policy is active."

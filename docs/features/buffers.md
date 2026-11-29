@@ -57,7 +57,9 @@ The client must decide where each incoming line goes.
 Send them to the query buffer for that nick, creating it if allowed.
 
 ### Notices
-Configurable modes: **P1**
+Notices to a channel (also `@#chan`) go to that channel. Notices from the server, and any notice before
+registration, go to the server buffer. Notices from users follow `display.notice_target`, with these
+modes: **P1**
 - **Smart** (default):
   1. the query buffer with that nick, if open;
   2. else the current buffer, if it's on the same connection and it's a channel the sender is in;
@@ -66,13 +68,19 @@ Configurable modes: **P1**
   5. else the server buffer.
 - **Current**: always the current buffer, if it's on the same connection.
 - **Server**: always the server buffer.
-- **Dedicated**: a "notices" buffer per connection.
+- **Dedicated**: a "notices" buffer per connection. **P2**
 
 Services notices (NickServ, ChanServ) should use smart routing by default. A ChanServ reply about `#foo` should
 land in `#foo` if it is open. **P2**
 
 ### Numerics and command replies
-- WHOIS replies go to the current buffer or the server buffer (setting). **P1**
+- Replies to commands the user typed (WHOIS, WHOWAS, WHO, NAMES, MOTD, LUSERS, LIST, LINKS, STATS, INFO,
+  ADMIN, HELP, INVITE, TIME, VERSION, USERHOST, ISON, AWAY, OPER, ban/exception/invite lists) go to the
+  buffer the command was typed in, or to the server buffer (`display.reply_target`). Without
+  `labeled-response`, each such command is remembered with its buffer and numerics are matched to it by
+  kind, in order, until its end numeric (or an error naming the command); a command without any reply
+  for 30 seconds is forgotten. Replies the server sends on its own (the MOTD on connect, the names on
+  join) stay in the server buffer. CTCP replies follow the same setting. **P1**
 - When `labeled-response` is available, replies go to the buffer that issued the command. **P2**
 - Error numerics for a channel (e.g. a 474 ban on join) go to that channel's buffer if it exists, otherwise the current buffer. **P1**
 

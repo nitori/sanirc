@@ -1,0 +1,22 @@
+# Built-in layout of the message routing form ([display] in settings.toml).
+# The fields are defined in code: crates/sanirc-config/src/forms.rs.
+id = "messages.edit"
+version = 1
+title = "Messages"
+
+[[fieldset]]
+label = "Where lines go"
+
+[[fieldset.item]]
+note = "Notices to a channel always go to that channel, and notices from the server to its server buffer."
+
+[[fieldset.item]]
+field = "notice_target"
+label = "Notices from users"
+widget = "radio"
+
+[[fieldset.item]]
+field = "reply_target"
+label = "Replies to your commands"
+widget = "radio"
+help = "WHOIS, WHO, TIME, MOTD, ban lists, CTCP replies and the like. Replies the server sends on its own (the MOTD on connect, the names on join) stay in the server buffer."

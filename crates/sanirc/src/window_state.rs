@@ -134,7 +134,7 @@ impl WindowMemory {
     fn save(&self) {
         let Some(path) = &self.path else { return };
         if let Err(e) = self.state.borrow().save(path) {
-            eprintln!("sanirc: could not save {}: {e}", path.display());
+            log::warn!("could not save {}: {e}", path.display());
         }
     }
 }

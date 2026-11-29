@@ -137,6 +137,13 @@ pub struct NetworkEntry {
     pub reconnect: bool,
     #[serde(default = "yes")]
     pub throttle: bool,
+    /// Write chat logs, history and the raw log for this network (as far as
+    /// the global `[log]` settings allow).
+    #[serde(default = "yes")]
+    pub log: bool,
+    /// Reopen the channels and queries open at the last exit; `None` follows
+    /// `buffers.restore_session` in `settings.toml`.
+    pub restore_session: Option<bool>,
     /// Skip TLS certificate validation. Dangerous; for self-signed test servers.
     #[serde(default)]
     pub accept_invalid_cert: bool,
@@ -204,6 +211,8 @@ impl NetworkEntry {
             autojoin: Vec::new(),
             reconnect: true,
             throttle: true,
+            log: true,
+            restore_session: None,
             accept_invalid_cert: false,
             encoding: None,
         }

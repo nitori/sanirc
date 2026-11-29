@@ -3,9 +3,9 @@
 //! changes. No GPUI context here; the workspace carries out the [`Action`]s.
 
 use gpui::Hsla;
-use sanirc_client::proto::formatting;
-use sanirc_client::proto::{Command, Message};
+use sanirc_client::proto::{Command, Message, ctcp, formatting};
 use sanirc_client::{Event, MessageEvent, MessageKind};
+use sanirc_config::{DisplaySettings, NoticeTarget, ReplyTarget};
 use sanirc_text::{Templates, TextEvent};
 
 use crate::buffer::{Activity, BufferKind, Line, LineKind};
@@ -41,29 +41,53 @@ pub enum Action {
     },
     /// Restart the expiry of `host`'s STS policy: its connection closed.
     StsReschedule { host: String },
+    /// A channel or query buffer was created: fill it with its history before
+    /// anything is pushed to it.
+    Opened(usize),
+    /// A line of a conversation, for the chat log and the history: filed under
+    /// its protocol target (channel, or the other side of a private
+    /// conversation), whatever buffer it was shown in.
+    Record {
+        target: Vec<u8>,
+        query: bool,
+        /// The IRC line, not yet redacted.
+        raw: Vec<u8>,
+        time: jiff::Timestamp,
+        highlight: bool,
+    },
 }
 
 /// Route one event of `net`. `current`: the selected buffer, if it belongs to
-/// this network; replies and errors without a better place go there.
+/// this network; errors without a better place go there. `display` decides
+/// where notices and command replies go.
 pub fn route(
     net: &mut Network,
     templates: &Templates,
+    display: &DisplaySettings,
     current: Option<usize>,
     ev: Event,
 ) -> Vec<Action> {
+    // The events of a received line follow its RawIn; remember the line so
+    // conversation lines can be stored as sent. Anything else ends it.
+    let raw_event = matches!(ev, Event::RawIn(_) | Event::RawOut(_));
     let mut r = Router {
         net,
         templates,
+        display,
         current,
         actions: Vec::new(),
     };
     r.event(ev);
+    if !raw_event {
+        r.net.last_raw = None;
+    }
     r.actions
 }
 
 struct Router<'a> {
     net: &'a mut Network,
     templates: &'a Templates,
+    display: &'a DisplaySettings,
     current: Option<usize>,
     actions: Vec<Action>,
 }
@@ -85,9 +109,92 @@ impl Router<'_> {
         });
     }
 
+    /// `net.buffer_for`, announcing a newly created buffer (for its replay).
+    fn open(&mut self, kind: BufferKind, target: &[u8]) -> usize {
+        let before = self.net.buffers.len();
+        let bi = self.net.buffer_for(kind, target);
+        if self.net.buffers.len() > before {
+            self.actions.push(Action::Opened(bi));
+        }
+        bi
+    }
+
+    /// The line being handled, if it is a `verb` line (it came with the event).
+    fn raw_of(&self, verbs: &[&str]) -> Option<Vec<u8>> {
+        let raw = self.net.last_raw.as_ref()?;
+        let msg = Message::parse(raw).ok()?;
+        verbs.iter().any(|v| msg.command.is(v)).then(|| raw.clone())
+    }
+
+    /// Store `line` under the conversation shown in buffer `bi`, if it is one.
+    fn record_in(&mut self, bi: usize, raw: Option<Vec<u8>>, line: &Line) {
+        let b = &self.net.buffers[bi];
+        if matches!(b.kind, BufferKind::Channel | BufferKind::Query) {
+            let (target, query) = (b.target.clone(), b.kind == BufferKind::Query);
+            self.record(&target, query, raw, line);
+        }
+    }
+
+    /// Store `line` (just pushed somewhere) under the conversation `target`.
+    fn record(&mut self, target: &[u8], query: bool, raw: Option<Vec<u8>>, line: &Line) {
+        if let Some(raw) = raw {
+            self.actions.push(Action::Record {
+                target: target.to_vec(),
+                query,
+                raw,
+                time: line.time,
+                highlight: line.highlight,
+            });
+        }
+    }
+
     /// The selected buffer if it belongs to this network, else the server buffer.
     fn current_or_server(&self) -> usize {
         self.current.unwrap_or(0)
+    }
+
+    /// Where a reply to a typed command goes. `origin`: the buffer it was typed
+    /// in, if known and on this network.
+    fn reply_buffer(&self, origin: Option<&[u8]>) -> usize {
+        match self.display.reply_target {
+            ReplyTarget::Server => 0,
+            ReplyTarget::Current => origin
+                .and_then(|o| self.net.find(o))
+                .unwrap_or_else(|| self.current_or_server()),
+        }
+    }
+
+    /// Where a notice from the user `nick` to us goes.
+    fn notice_buffer(&self, nick: &[u8]) -> usize {
+        match self.display.notice_target {
+            NoticeTarget::Server => 0,
+            NoticeTarget::Current => self.current_or_server(),
+            NoticeTarget::Smart => {
+                let net = &*self.net;
+                let st = net.conn.state();
+                let shares = |bi: usize| {
+                    let b = &net.buffers[bi];
+                    b.kind == BufferKind::Channel
+                        && b.joined
+                        && st
+                            .channel(&b.target)
+                            .is_some_and(|c| c.members.contains_key(&st.key(nick)))
+                };
+                let query = net
+                    .find(nick)
+                    .filter(|&bi| net.buffers[bi].kind == BufferKind::Query);
+                // The shared channel with the newest line.
+                let shared = || {
+                    (1..net.buffers.len())
+                        .filter(|&bi| shares(bi))
+                        .max_by_key(|&bi| net.buffers[bi].lines.back().map(|l| l.time))
+                };
+                query
+                    .or(self.current.filter(|&bi| shares(bi)))
+                    .or_else(shared)
+                    .unwrap_or_else(|| self.current_or_server())
+            }
+        }
     }
 
     /// `user@host` of a source, for join/part/quit lines.
@@ -100,7 +207,10 @@ impl Router<'_> {
 
     fn event(&mut self, ev: Event) {
         match ev {
-            Event::RawIn(bytes) => self.raw_line(false, &bytes, theme::dim()),
+            Event::RawIn(bytes) => {
+                self.raw_line(false, &bytes, theme::dim());
+                self.net.last_raw = Some(bytes);
+            }
             Event::RawOut(bytes) => self.raw_line(true, &bytes, theme::accent()),
             Event::Names { .. } | Event::SaslSucceeded => {}
             Event::Away { .. } | Event::Account { .. } | Event::HostChanged { .. } => {}
@@ -153,8 +263,9 @@ impl Router<'_> {
                     }
                 };
                 let line = self.line(event).colored(theme::nick_color(source.nick()));
+                let bi = self.open(BufferKind::Channel, &channel);
+                self.record(&channel, false, self.raw_of(&["JOIN"]), &line);
                 let net = &mut *self.net;
-                let bi = net.buffer_for(BufferKind::Channel, &channel);
                 if is_self {
                     net.buffers[bi].joined = true;
                     let pos = net
@@ -184,6 +295,7 @@ impl Router<'_> {
                     if is_self {
                         self.net.buffers[bi].joined = false;
                     }
+                    self.record(&channel, false, self.raw_of(&["PART"]), &line);
                     self.push(bi, line, Activity::Events);
                 }
             }
@@ -223,6 +335,7 @@ impl Router<'_> {
                     } else {
                         Activity::Events
                     };
+                    self.record(&channel, false, self.raw_of(&["KICK"]), &line);
                     self.push(bi, line, level);
                 }
             }
@@ -239,7 +352,9 @@ impl Router<'_> {
                 let mut targets: Vec<usize> =
                     channels.iter().filter_map(|c| self.net.find(c)).collect();
                 targets.extend(self.net.find(source.nick()));
+                let raw = self.raw_of(&["QUIT"]);
                 for bi in targets {
+                    self.record_in(bi, raw.clone(), &line);
                     self.push(bi, line.clone(), Activity::Events);
                 }
             }
@@ -266,7 +381,11 @@ impl Router<'_> {
                 if is_self {
                     targets.push(0);
                 }
-                // A query with the renamed user follows the new nick.
+                let raw = self.raw_of(&["NICK"]);
+                // A query with the renamed user follows the new nick. Its logs
+                // don't (nicks get reused): the change is stored in the old
+                // nick's conversation, and below, as the first line of the new
+                // one's.
                 if let Some(qi) = self.net.find(&old).filter(|&i| i > 0) {
                     let title = self.d(&new);
                     let buf = &mut self.net.buffers[qi];
@@ -278,9 +397,11 @@ impl Router<'_> {
                             new: new.clone(),
                         });
                         targets.push(qi);
+                        self.record(&old, true, raw.clone(), &line);
                     }
                 }
                 for bi in targets {
+                    self.record_in(bi, raw.clone(), &line);
                     self.push(bi, line.clone(), Activity::Events);
                 }
             }
@@ -301,7 +422,9 @@ impl Router<'_> {
                         topic: self.d(&topic),
                     },
                 });
-                let bi = self.net.buffer_for(BufferKind::Channel, &channel);
+                let bi = self.open(BufferKind::Channel, &channel);
+                // Only changes (TOPIC lines), not the topic shown on join.
+                self.record(&channel, false, self.raw_of(&["TOPIC"]), &line);
                 self.push(bi, line, Activity::Events);
             }
             Event::TopicWhoTime {
@@ -353,6 +476,8 @@ impl Router<'_> {
                     Some(0)
                 };
                 if let Some(bi) = bi {
+                    // Mode changes (MODE lines), not the modes shown on join.
+                    self.record_in(bi, self.raw_of(&["MODE"]), &line);
                     self.push(bi, line, Activity::Events);
                 }
             }
@@ -405,6 +530,7 @@ impl Router<'_> {
                 net.registered = false;
                 net.out = None;
                 net.lag = None;
+                net.replies.clear();
                 for b in &mut net.buffers {
                     b.joined = false;
                 }
@@ -478,7 +604,7 @@ impl Router<'_> {
         let registered = st.registered;
 
         let bi = if is_channel {
-            self.net.buffer_for(BufferKind::Channel, chan_target)
+            self.open(BufferKind::Channel, chan_target)
         } else if m.from_self {
             self.net
                 .find(&m.target)
@@ -488,9 +614,12 @@ impl Router<'_> {
         } else {
             match m.kind {
                 MessageKind::Privmsg | MessageKind::Action => {
-                    self.net.buffer_for(BufferKind::Query, &nick_bytes)
+                    self.open(BufferKind::Query, &nick_bytes)
                 }
-                _ => self
+                MessageKind::Notice => self.notice_buffer(&nick_bytes),
+                // Answers a CTCP request the user sent.
+                MessageKind::CtcpReply { .. } => self.reply_buffer(None),
+                MessageKind::Ctcp { .. } => self
                     .net
                     .find(&nick_bytes)
                     .unwrap_or_else(|| self.current_or_server()),
@@ -575,11 +704,71 @@ impl Router<'_> {
         } else {
             level
         };
-        self.push(bi, line.at(m.time).highlighted(highlight), level);
+        let line = line.at(m.time).highlighted(highlight);
+        // Conversations are stored under their protocol target, wherever the
+        // line was shown. Server notices and CTCP aren't conversation.
+        let conversation = matches!(
+            m.kind,
+            MessageKind::Privmsg | MessageKind::Action | MessageKind::Notice
+        ) && registered
+            && !from_server;
+        if conversation {
+            let target = if is_channel {
+                chan_target.to_vec()
+            } else if m.from_self {
+                m.target.clone()
+            } else {
+                nick_bytes.clone()
+            };
+            let raw = self.message_raw(&m);
+            self.record(&target, !is_channel, raw, &line);
+        }
+        self.push(bi, line, level);
+    }
+
+    /// The IRC line of a message: the received one, or for our own messages
+    /// without `echo-message` (shown locally), one built from the event.
+    fn message_raw(&self, m: &MessageEvent) -> Option<Vec<u8>> {
+        let received = self.raw_of(&["PRIVMSG", "NOTICE"]).filter(|raw| {
+            // A message of ours must be its echo, not some unrelated line.
+            !m.from_self
+                || Message::parse(raw).is_ok_and(|msg| {
+                    let own = &self.net.conn.state().nick;
+                    msg.source
+                        .as_ref()
+                        .is_some_and(|s| self.net.same_name(s.nick(), own))
+                })
+        });
+        if received.is_some() || !m.from_self {
+            return received;
+        }
+        let (verb, text) = match m.kind {
+            MessageKind::Privmsg => ("PRIVMSG", m.text.clone()),
+            MessageKind::Action => ("PRIVMSG", ctcp::encode("ACTION", &m.text)),
+            MessageKind::Notice => ("NOTICE", m.text.clone()),
+            _ => return None,
+        };
+        let msg = Message {
+            tags: Default::default(),
+            source: m.source.clone(),
+            command: Command::Verb(verb.into()),
+            params: vec![m.target.clone(), text],
+        };
+        let mut raw = msg.encode().ok()?;
+        raw.truncate(raw.len().saturating_sub(2));
+        Some(raw)
     }
 
     fn server_text(&mut self, msg: Message) {
         let params: Vec<String> = msg.params.iter().map(|p| self.d(p)).collect();
+        // A reply to a command the user typed goes where it was typed.
+        let reply_to = match &msg.command {
+            Command::Numeric(n) => self
+                .net
+                .replies
+                .answer(*n, msg.params.get(1..).unwrap_or_default()),
+            Command::Verb(_) => None,
+        };
         let (text, error) = match &msg.command {
             // Numerics start with our own nick.
             Command::Numeric(n) => (
@@ -589,14 +778,17 @@ impl Router<'_> {
             Command::Verb(v) if v == "ERROR" => (params.join(" "), true),
             Command::Verb(v) => (format!("{v} {}", params.join(" ")), false),
         };
-        if error {
-            let bi = self.current_or_server();
-            let line = self.line(TextEvent::ServerError { text });
-            self.push(bi, line, Activity::Messages);
+        let line = if error {
+            self.line(TextEvent::ServerError { text })
         } else {
-            let line = self.line(TextEvent::ServerText { text });
-            self.push(0, line, Activity::Events);
-        }
+            self.line(TextEvent::ServerText { text })
+        };
+        let (bi, level) = match (reply_to, error) {
+            (Some(origin), _) => (self.reply_buffer(origin.as_deref()), Activity::Messages),
+            (None, true) => (self.current_or_server(), Activity::Messages),
+            (None, false) => (0, Activity::Events),
+        };
+        self.push(bi, line, level);
     }
 }
 
@@ -641,6 +833,7 @@ mod tests {
     struct Harness {
         net: Network,
         templates: Templates,
+        display: DisplaySettings,
     }
 
     impl Harness {
@@ -669,6 +862,8 @@ mod tests {
                 accept_invalid_cert: false,
                 client,
                 reconnect: true,
+                log: true,
+                restore_session: None,
             };
             let mut net = Network::new(1, spec);
             net.port = 6697;
@@ -676,6 +871,7 @@ mod tests {
             let mut h = Self {
                 net,
                 templates: Templates::default(),
+                display: DisplaySettings::default(),
             };
             h.drain(None);
             h
@@ -695,9 +891,16 @@ mod tests {
             while self.net.conn.poll_transmit(Instant::now()).is_some() {}
             let mut actions = Vec::new();
             while let Some(ev) = self.net.conn.poll_event() {
-                actions.extend(route(&mut self.net, &self.templates, current, ev));
+                let (net, templates, display) = (&mut self.net, &self.templates, &self.display);
+                actions.extend(route(net, templates, display, current, ev));
             }
             actions
+        }
+
+        /// The user typed `line` in buffer `origin`.
+        fn typed(&mut self, line: &str, origin: usize) {
+            let target = self.net.buffers[origin].target.clone();
+            self.net.replies.sent(line, Some(target), Instant::now());
         }
 
         fn register(&mut self) {
@@ -791,7 +994,12 @@ mod tests {
         assert_eq!(h.net.buffers[bi].kind, BufferKind::Channel);
         assert!(h.net.buffers[bi].joined);
         assert!(h.net.pending_focus.is_empty());
-        assert!(matches!(actions[0], Action::Select(i) if i == bi));
+        // Filled with its history first, then stored, selected and shown.
+        assert!(matches!(actions[0], Action::Opened(i) if i == bi));
+        assert!(
+            matches!(&actions[1], Action::Record { target, query: false, .. } if target == b"#chan")
+        );
+        assert!(matches!(actions[2], Action::Select(i) if i == bi));
         let (buffer, line, level) = only_push(&actions);
         assert_eq!((buffer, level), (bi, Activity::Events));
         assert!(matches!(line.event, Some(TextEvent::YouJoin { .. })));
@@ -856,25 +1064,109 @@ mod tests {
     }
 
     #[test]
-    fn notices_go_to_query_current_or_server() {
+    fn smart_notices_prefer_query_then_shared_channel_then_current() {
         let mut h = Harness::new();
         let bi = h.in_channel();
+        h.feed(
+            None,
+            ":me!u@h JOIN #other
+             :srv 353 me = #other :me bob carol
+             :srv 366 me #other :End of NAMES",
+        );
+        let other = h.buffer(b"#other");
+        h.feed(None, ":carol!c@h PRIVMSG #other :latest");
 
+        // The current buffer, being a channel bob is in.
         let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :psst");
         assert_eq!(only_push(&actions).0, bi);
+        // Elsewhere: the shared channel with the newest line.
         let actions = h.feed(None, ":bob!b@h NOTICE me :psst");
+        assert_eq!(only_push(&actions).0, other);
+        // Nobody we share a channel with: the current buffer, else the server buffer.
+        let actions = h.feed(Some(bi), ":dave!d@h NOTICE me :hello");
+        assert_eq!(only_push(&actions).0, bi);
+        let actions = h.feed(None, ":dave!d@h NOTICE me :hello");
         assert_eq!(only_push(&actions).0, 0);
 
         h.feed(None, ":bob!b@h PRIVMSG me :hi");
         let qi = h.buffer(b"bob");
         let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :psst");
         assert_eq!(only_push(&actions).0, qi);
+    }
 
+    #[test]
+    fn notice_target_current_and_server() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        h.feed(None, ":bob!b@h PRIVMSG me :hi");
+
+        h.display.notice_target = NoticeTarget::Current;
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :psst");
+        assert_eq!(only_push(&actions).0, bi, "even with a query open");
+        let actions = h.feed(None, ":bob!b@h NOTICE me :psst");
+        assert_eq!(only_push(&actions).0, 0);
+
+        h.display.notice_target = NoticeTarget::Server;
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :psst");
+        assert_eq!(only_push(&actions).0, 0);
+        // Channel notices stay in the channel whatever the setting.
+        let actions = h.feed(None, ":bob!b@h NOTICE #chan :all of you");
+        assert_eq!(only_push(&actions).0, bi);
+    }
+
+    #[test]
+    fn server_notices_go_to_server_buffer() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
         // Server names contain a dot; a bare `srv` would be a nick.
         let actions = h.feed(Some(bi), ":irc.example.org NOTICE me :maintenance");
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert!(matches!(line.event, Some(TextEvent::ServerNotice { .. })));
+    }
+
+    #[test]
+    fn typed_command_replies_go_where_typed() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        h.typed("WHOIS bob", bi);
+        let actions = h.feed(
+            None,
+            ":srv 311 me bob b h * :Bob
+             :srv 318 me bob :End of WHOIS",
+        );
+        let buffers: Vec<usize> = pushes(&actions).iter().map(|p| p.0).collect();
+        assert_eq!(buffers, vec![bi, bi]);
+        assert_eq!(pushes(&actions)[0].2, Activity::Messages);
+
+        // Unrequested: the server buffer.
+        let actions = h.feed(Some(bi), ":srv 311 me bob b h * :Bob");
+        assert_eq!(only_push(&actions).0, 0);
+
+        // The buffer was closed meanwhile: the current one.
+        h.typed("TIME", bi);
+        h.net.buffers.remove(bi);
+        let actions = h.feed(None, ":srv 391 me srv :noon");
+        assert_eq!(only_push(&actions).0, 0);
+
+        h.display.reply_target = ReplyTarget::Server;
+        let bi = h.in_channel();
+        h.typed("WHOIS bob", bi);
+        let actions = h.feed(Some(bi), ":srv 318 me bob :End of WHOIS");
+        assert_eq!(only_push(&actions).0, 0);
+    }
+
+    #[test]
+    fn ctcp_replies_follow_reply_target() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :\x01VERSION x 1.0\x01");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(buffer, bi);
+        assert!(matches!(line.event, Some(TextEvent::CtcpReply { .. })));
+        h.display.reply_target = ReplyTarget::Server;
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :\x01VERSION x 1.0\x01");
+        assert_eq!(only_push(&actions).0, 0);
     }
 
     #[test]
@@ -1158,5 +1450,127 @@ mod tests {
         let raw = Line::new(LineKind::Raw, ">>", "bob https://example.org");
         let raw = h.net.enrich(bi, raw);
         assert_eq!(raw.body.entities().count(), 0);
+    }
+
+    /// The records among `actions` as (target, query, raw line).
+    fn records(actions: &[Action]) -> Vec<(String, bool, String)> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Record {
+                    target, query, raw, ..
+                } => Some((
+                    String::from_utf8_lossy(target).into_owned(),
+                    *query,
+                    String::from_utf8_lossy(raw).into_owned(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn conversations_are_recorded_by_protocol_target() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        let line = ":bob!b@h PRIVMSG #chan :hello";
+        assert_eq!(records(&h.feed(None, line)), [(s("#chan"), false, s(line))]);
+        // Shown in the current channel, stored under bob.
+        let line = ":bob!b@h NOTICE me :psst";
+        let actions = h.feed(Some(bi), line);
+        assert_eq!(only_push(&actions).0, bi);
+        assert_eq!(records(&actions), [(s("bob"), true, s(line))]);
+        // A QUIT goes to every channel it is shown in.
+        let line = ":bob!b@h QUIT :bye";
+        assert_eq!(records(&h.feed(None, line)), [(s("#chan"), false, s(line))]);
+    }
+
+    #[test]
+    fn query_nick_change_is_recorded_under_both_nicks() {
+        let mut h = Harness::new();
+        h.in_channel();
+        h.feed(None, ":bob!b@h PRIVMSG me :hi");
+        let line = ":bob!b@h NICK robert";
+        let mut recs = records(&h.feed(None, line));
+        recs.sort();
+        assert_eq!(
+            recs,
+            [
+                (s("#chan"), false, s(line)),
+                (s("bob"), true, s(line)),
+                (s("robert"), true, s(line)),
+            ]
+        );
+    }
+
+    #[test]
+    fn non_conversation_lines_are_not_recorded() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        h.typed("WHOIS bob", bi);
+        for line in [
+            ":srv 311 me bob b h * :Bob",
+            ":srv 318 me bob :End of WHOIS",
+            ":irc.example.org NOTICE me :maintenance",
+            ":bob!b@h PRIVMSG me :\x01VERSION\x01",
+            ":bob!b@h NOTICE me :\x01VERSION x\x01",
+            ":srv 332 me #chan :the topic",
+            ":srv 324 me #chan +nt",
+        ] {
+            assert_eq!(records(&h.feed(Some(bi), line)), [], "{line}");
+        }
+    }
+
+    #[test]
+    fn own_messages_are_recorded_even_without_echo() {
+        let mut h = Harness::new();
+        h.in_channel();
+        // A line without events right before must not be taken for ours.
+        h.feed(None, "PING :x");
+        h.net.conn.command(ClientCommand::Privmsg {
+            target: b"#chan".to_vec(),
+            text: "hi all".into(),
+        });
+        let recs = records(&h.drain(None));
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        let (target, query, raw) = &recs[0];
+        assert_eq!((target.as_str(), *query), ("#chan", false));
+        assert!(raw.ends_with("PRIVMSG #chan :hi all"), "{raw}");
+        let msg = Message::parse(raw.as_bytes()).unwrap();
+        assert!(h.net.same_name(msg.source.unwrap().nick(), b"me"));
+    }
+
+    /// Replaying a stored line gives the text event shown live.
+    #[test]
+    fn replay_matches_live_lines() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        h.feed(None, ":bob!b@h PRIVMSG me :hi");
+        for line in [
+            ":bob!b@h PRIVMSG #chan :hello \x02there\x02",
+            ":bob!b@h PRIVMSG #chan :\x01ACTION waves\x01",
+            ":bob!b@h PRIVMSG me :private",
+            ":bob!b@h NOTICE #chan :to all",
+            ":carol!c@h JOIN #chan",
+            ":carol!c@h PART #chan :later",
+            ":op!o@h MODE #chan +ov bob carol",
+            ":op!o@h TOPIC #chan :new topic",
+            ":op!o@h KICK #chan bob :out",
+            ":dave!d@h JOIN #chan",
+            ":dave!d@h NICK david",
+            ":david!d@h QUIT :gone",
+            ":me!u@h PART #chan",
+        ] {
+            let actions = h.feed(Some(bi), line);
+            let Some(Action::Record { raw, .. }) =
+                actions.iter().find(|a| matches!(a, Action::Record { .. }))
+            else {
+                panic!("not recorded: {line}");
+            };
+            let live = pushes(&actions)[0].1.clone();
+            let msg = Message::parse(raw).unwrap();
+            let replayed = crate::replay::text_event(&msg, b"me", &h.net);
+            assert_eq!(replayed, Some(live), "{line}");
+        }
     }
 }

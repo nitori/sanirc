@@ -8,6 +8,8 @@ pub mod forms;
 mod networks;
 mod secret_store;
 mod secrets;
+mod session;
+mod settings;
 mod sts;
 mod template;
 mod window;
@@ -17,30 +19,61 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-pub use edit::{TomlDoc, edit_networks, edit_secrets};
+pub use edit::{TomlDoc, edit_networks, edit_secrets, edit_settings};
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets};
 pub use secrets::{NetworkSecrets, SecretsFile};
+pub use session::{NetworkSession, Session};
+pub use settings::{
+    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
+    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
+    SettingsFile, settings_template,
+};
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
 pub use window::{
     Layout, Pane, Rect, WindowMode, WindowPlacement, WindowState, place as place_window,
 };
 
-/// The configuration directory and the files in it.
+/// sanirc's directory and the files in it.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub config_dir: PathBuf,
+    /// Logs and history (`docs/configuration/storage.md`). The same directory
+    /// as the configuration, so everything of sanirc is in one place.
+    pub data_dir: PathBuf,
 }
 
 impl Paths {
     /// `override_dir` (e.g. `--config-dir`), else `$SANIRC_CONFIG_DIR`, else the
-    /// platform config directory plus `sanirc`.
+    /// platform config directory plus `sanirc`. Logs and history live there too.
     pub fn resolve(override_dir: Option<PathBuf>) -> Option<Self> {
         let dir = override_dir
             .or_else(|| std::env::var_os("SANIRC_CONFIG_DIR").map(PathBuf::from))
             .or_else(|| dirs::config_dir().map(|d| d.join("sanirc")))?;
-        Some(Self { config_dir: dir })
+        Some(Self::at(dir))
+    }
+
+    /// Configuration and data both in `dir`.
+    pub fn at(dir: PathBuf) -> Self {
+        Self {
+            data_dir: dir.clone(),
+            config_dir: dir,
+        }
+    }
+
+    /// Chat logs, raw logs and the app log.
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    /// Message history for replay.
+    pub fn history_dir(&self) -> PathBuf {
+        self.data_dir.join("history")
+    }
+
+    pub fn session(&self) -> PathBuf {
+        self.state_dir().join("session.toml")
     }
 
     pub fn networks(&self) -> PathBuf {
@@ -49,6 +82,10 @@ impl Paths {
 
     pub fn secrets(&self) -> PathBuf {
         self.config_dir.join("secrets.toml")
+    }
+
+    pub fn settings(&self) -> PathBuf {
+        self.config_dir.join("settings.toml")
     }
 
     /// Machine-managed state, as opposed to files the user edits.
@@ -184,6 +221,7 @@ pub fn create_networks_file(paths: &Paths, nick: &str) -> std::io::Result<bool> 
 pub struct Config {
     pub networks: NetworksFile,
     pub secrets: SecretsFile,
+    pub settings: SettingsFile,
 }
 
 impl Config {
@@ -219,6 +257,30 @@ impl Config {
                 SecretsFile::default()
             }
         };
-        (Self { networks, secrets }, warnings, errors)
+        let settings = match load::<SettingsFile>(&paths.settings()) {
+            Ok(l) => {
+                warnings.extend(l.warnings);
+                warnings.extend(
+                    l.value
+                        .validate()
+                        .into_iter()
+                        .map(|w| format!("{}: {w}", paths.settings().display())),
+                );
+                l.value
+            }
+            Err(e) => {
+                errors.push(e);
+                SettingsFile::default()
+            }
+        };
+        (
+            Self {
+                networks,
+                secrets,
+                settings,
+            },
+            warnings,
+            errors,
+        )
     }
 }

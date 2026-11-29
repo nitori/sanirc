@@ -10,12 +10,21 @@ use crate::Paths;
 use crate::edit::edit_secrets;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
+use crate::settings::{
+    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
+    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
+    SettingsFile,
+};
 
 pub const NETWORK_FORM: &str = "network.edit";
 pub const IDENTITY_FORM: &str = "identity.edit";
+pub const MESSAGES_FORM: &str = "messages.edit";
+pub const LOGGING_FORM: &str = "logging.edit";
 
 const NETWORK_LAYOUT: &str = include_str!("../forms/network.edit.toml");
 const IDENTITY_LAYOUT: &str = include_str!("../forms/identity.edit.toml");
+const MESSAGES_LAYOUT: &str = include_str!("../forms/messages.edit.toml");
+const LOGGING_LAYOUT: &str = include_str!("../forms/logging.edit.toml");
 
 fn no_spaces(v: &Value) -> Result<(), String> {
     if v.as_str().trim().contains(char::is_whitespace) {
@@ -97,6 +106,15 @@ pub fn network_contract() -> Contract {
             ),
             FieldDef::bool("reconnect", true),
             FieldDef::bool("throttle", true),
+            FieldDef::bool("log", true),
+            FieldDef::enumeration(
+                "restore_session",
+                &[
+                    ("inherit", "As set under Logging"),
+                    ("on", "Reopen them"),
+                    ("off", "Don't reopen them"),
+                ],
+            ),
             FieldDef::bool("accept_invalid_cert", false),
             FieldDef::string("encoding").constraint(Custom(encoding_label)),
         ],
@@ -115,6 +133,42 @@ pub fn identity_contract() -> Contract {
     )
 }
 
+/// Where lines go (`[display]` in `settings.toml`).
+pub fn messages_contract() -> Contract {
+    let notice: Vec<(&'static str, &'static str)> = NoticeTarget::ALL
+        .iter()
+        .map(|&t| {
+            let label = match t {
+                NoticeTarget::Smart => {
+                    "Smart: their query if open, else a channel you share, else the current buffer"
+                }
+                NoticeTarget::Current => "The current buffer",
+                NoticeTarget::Server => "The server buffer",
+            };
+            (t.name(), label)
+        })
+        .collect();
+    let reply: Vec<(&'static str, &'static str)> = ReplyTarget::ALL
+        .iter()
+        .map(|&t| {
+            let label = match t {
+                ReplyTarget::Current => "The buffer you typed the command in",
+                ReplyTarget::Server => "The server buffer",
+            };
+            (t.name(), label)
+        })
+        .collect();
+    Contract::new(
+        MESSAGES_FORM,
+        vec![
+            FieldDef::enumeration("notice_target", &notice)
+                .describe("display.notice_target: where notices from users go."),
+            FieldDef::enumeration("reply_target", &reply)
+                .describe("display.reply_target: where replies to typed commands go."),
+        ],
+    )
+}
+
 /// The network editor with its built-in layout.
 pub fn network_form() -> Result<Form, Vec<Finding>> {
     Form::load(network_contract(), NETWORK_LAYOUT)
@@ -123,6 +177,116 @@ pub fn network_form() -> Result<Form, Vec<Finding>> {
 /// The global identity form with its built-in layout.
 pub fn identity_form() -> Result<Form, Vec<Finding>> {
     Form::load(identity_contract(), IDENTITY_LAYOUT)
+}
+
+/// The message routing form with its built-in layout.
+pub fn messages_form() -> Result<Form, Vec<Finding>> {
+    Form::load(messages_contract(), MESSAGES_LAYOUT)
+}
+
+pub fn messages_values(d: &DisplaySettings) -> Vec<(String, Value)> {
+    vec![
+        ("notice_target".into(), Value::str(d.notice_target.name())),
+        ("reply_target".into(), Value::str(d.reply_target.name())),
+    ]
+}
+
+/// The display settings a draft of the messages form describes; `base`
+/// supplies everything the form doesn't show.
+pub fn messages_entry(draft: &Draft, base: &DisplaySettings) -> DisplaySettings {
+    DisplaySettings {
+        notice_target: NoticeTarget::from_name(draft.get("notice_target").as_str())
+            .unwrap_or(base.notice_target),
+        reply_target: ReplyTarget::from_name(draft.get("reply_target").as_str())
+            .unwrap_or(base.reply_target),
+        ..*base
+    }
+}
+
+/// Chat logs, history and the raw log (`[log]` plus the scrollback keys of
+/// `[display]` in `settings.toml`).
+pub fn logging_contract() -> Contract {
+    let int = |r: IntRange| {
+        FieldDef::int(
+            r.key.rsplit('.').next().unwrap_or(r.key),
+            Some(r.min.into()),
+            Some(r.max.into()),
+        )
+        .constraint(Constraint::NonEmpty)
+    };
+    Contract::new(
+        LOGGING_FORM,
+        vec![
+            FieldDef::bool("enabled", true).describe("log.enabled"),
+            FieldDef::bool("queries", true).describe("log.queries"),
+            int(REPLAY_LINES).describe("display.replay_lines"),
+            int(SCROLLBACK_LINES).describe("display.scrollback_lines"),
+            int(CHAT_MAX_SIZE).describe("log.chat_max_size (MB)"),
+            int(CHAT_KEEP_DAYS).describe("log.chat_keep_days"),
+            FieldDef::bool("raw", true).describe("log.raw"),
+            int(RAW_MAX_SIZE).describe("log.raw_max_size (MB)"),
+            int(RAW_KEEP_DAYS).describe("log.raw_keep_days"),
+            FieldDef::bool("restore_session", false).describe("buffers.restore_session"),
+        ],
+    )
+}
+
+/// The logging form with its built-in layout.
+pub fn logging_form() -> Result<Form, Vec<Finding>> {
+    Form::load(logging_contract(), LOGGING_LAYOUT)
+}
+
+pub fn logging_values(s: &SettingsFile) -> Vec<(String, Value)> {
+    let (d, l) = (&s.display, &s.log);
+    let int = |v: u32| Value::Int(v.into());
+    [
+        ("restore_session", Value::Bool(s.buffers.restore_session)),
+        ("enabled", Value::Bool(l.enabled)),
+        ("queries", Value::Bool(l.queries)),
+        ("replay_lines", int(d.replay_lines)),
+        ("scrollback_lines", int(d.scrollback_lines)),
+        ("chat_max_size", int(l.chat_max_size)),
+        ("chat_keep_days", int(l.chat_keep_days)),
+        ("raw", Value::Bool(l.raw)),
+        ("raw_max_size", int(l.raw_max_size)),
+        ("raw_keep_days", int(l.raw_keep_days)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+/// The settings a (valid) draft of the logging form describes; `base`
+/// supplies everything the form doesn't show.
+pub fn logging_entry(draft: &Draft, base: &SettingsFile) -> SettingsFile {
+    let int = |field: &str, base: u32| {
+        draft
+            .get(field)
+            .as_int()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(base)
+    };
+    let (display, log) = (&base.display, &base.log);
+    SettingsFile {
+        display: DisplaySettings {
+            replay_lines: int("replay_lines", display.replay_lines),
+            scrollback_lines: int("scrollback_lines", display.scrollback_lines),
+            ..*display
+        },
+        buffers: BufferSettings {
+            restore_session: draft.get("restore_session").as_bool(),
+        },
+        log: LogSettings {
+            enabled: draft.get("enabled").as_bool(),
+            queries: draft.get("queries").as_bool(),
+            chat_max_size: int("chat_max_size", log.chat_max_size),
+            chat_keep_days: int("chat_keep_days", log.chat_keep_days),
+            raw: draft.get("raw").as_bool(),
+            raw_max_size: int("raw_max_size", log.raw_max_size),
+            raw_keep_days: int("raw_keep_days", log.raw_keep_days),
+        },
+        ..base.clone()
+    }
 }
 
 // ---------------------------------------------------------------- values
@@ -210,6 +374,15 @@ pub fn network_values(entry: &NetworkEntry, secrets: &Secrets) -> Vec<(String, V
         ("autojoin", Value::Records(autojoin)),
         ("reconnect", Value::Bool(entry.reconnect)),
         ("throttle", Value::Bool(entry.throttle)),
+        ("log", Value::Bool(entry.log)),
+        (
+            "restore_session",
+            Value::str(match entry.restore_session {
+                None => "inherit",
+                Some(true) => "on",
+                Some(false) => "off",
+            }),
+        ),
         (
             "accept_invalid_cert",
             Value::Bool(entry.accept_invalid_cert),
@@ -265,6 +438,12 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
         autojoin,
         reconnect: draft.get("reconnect").as_bool(),
         throttle: draft.get("throttle").as_bool(),
+        log: draft.get("log").as_bool(),
+        restore_session: match draft.get("restore_session").as_str() {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        },
         accept_invalid_cert: draft.get("accept_invalid_cert").as_bool(),
         encoding: text(draft, "encoding"),
     }
@@ -434,7 +613,12 @@ mod tests {
 
     #[test]
     fn built_in_layouts_match_their_contracts() {
-        for form in [network_form(), identity_form()] {
+        for form in [
+            network_form(),
+            identity_form(),
+            messages_form(),
+            logging_form(),
+        ] {
             match form {
                 Ok(form) => assert!(form.findings.is_empty(), "{:?}", form.findings),
                 Err(findings) => {
@@ -461,6 +645,8 @@ sasl_required = true
 autojoin = ["#one", { channel = "#two", key = "k" }]
 reconnect = false
 throttle = false
+log = false
+restore_session = false
 accept_invalid_cert = true
 encoding = "latin1"
 "##;
@@ -523,6 +709,53 @@ encoding = "latin1"
     }
 
     #[test]
+    fn messages_round_trip() {
+        let form = messages_form().unwrap();
+        let d = DisplaySettings {
+            notice_target: NoticeTarget::Server,
+            reply_target: ReplyTarget::Server,
+            ..DisplaySettings::default()
+        };
+        let mut draft = form.draft(messages_values(&d));
+        assert!(form.errors(&draft).is_empty());
+        assert_eq!(messages_entry(&draft, &DisplaySettings::default()), d);
+        draft.set("notice_target", Value::str("current"));
+        assert_eq!(
+            messages_entry(&draft, &d).notice_target,
+            NoticeTarget::Current
+        );
+    }
+
+    #[test]
+    fn logging_round_trip() {
+        let form = logging_form().unwrap();
+        let s = SettingsFile {
+            display: DisplaySettings {
+                replay_lines: 200,
+                ..DisplaySettings::default()
+            },
+            buffers: BufferSettings {
+                restore_session: true,
+            },
+            log: LogSettings {
+                raw: false,
+                queries: false,
+                raw_keep_days: 0,
+                chat_keep_days: 365,
+                ..LogSettings::default()
+            },
+            ..SettingsFile::default()
+        };
+        let mut draft = form.draft(logging_values(&s));
+        assert!(form.errors(&draft).is_empty(), "{:?}", form.errors(&draft));
+        assert_eq!(logging_entry(&draft, &SettingsFile::default()), s);
+        draft.set("scrollback_lines", Value::Int(5));
+        assert_eq!(form.errors(&draft)[0].field, "scrollback_lines");
+        draft.set("scrollback_lines", Value::Empty);
+        assert_eq!(form.errors(&draft)[0].field, "scrollback_lines");
+    }
+
+    #[test]
     fn identity_round_trip() {
         let form = identity_form().unwrap();
         let id = sample().identity;
@@ -540,7 +773,7 @@ encoding = "latin1"
     fn temp_paths(tag: &str) -> Paths {
         let dir = std::env::temp_dir().join(format!("sanirc-forms-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        Paths { config_dir: dir }
+        Paths::at(dir)
     }
 
     fn load_secrets(paths: &Paths) -> SecretsFile {
