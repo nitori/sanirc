@@ -68,3 +68,36 @@ a< :irc.test PONG irc.test :y
 # Without the cap, labels mean nothing.
 b: @label=b1 PING z
 b< :irc.test PONG irc.test :z
+
+# With echo-message: the echo is the labeled response. To someone away, the
+# echo and the away reply come as a batch. Refused: the labeled error, no
+# echo.
+connect d 192.0.2.4
+d: CAP REQ :batch labeled-response echo-message
+d: NICK dave
+d: USER dave 0 * :Dave
+d: CAP END
+d: JOIN #t
+d*
+a*
+b*
+d: @label=e1 PRIVMSG #t :hi all
+d< @label=e1 :dave!~dave@192.0.2.4 PRIVMSG #t :hi all
+a< :dave!~dave@192.0.2.4 PRIVMSG #t :hi all
+b< :dave!~dave@192.0.2.4 PRIVMSG #t :hi all
+b: AWAY :out
+b*
+d: @label=e2 PRIVMSG bob :you there?
+d< @label=e2 :irc.test BATCH +3 labeled-response
+d< @batch=3 :dave!~dave@192.0.2.4 PRIVMSG bob :you there?
+d< @batch=3 :irc.test 301 dave bob :out
+d< :irc.test BATCH -3
+b< :dave!~dave@192.0.2.4 PRIVMSG bob :you there?
+a: MODE #t +m
+a*
+b*
+d*
+d: @label=e3 PRIVMSG #t :anyone?
+d< @label=e3 :irc.test 404 dave #t :Cannot send to channel
+d!
+a!
