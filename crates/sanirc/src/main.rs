@@ -1,5 +1,10 @@
 //! sanirc — desktop IRC client.
 
+// A GUI program on Windows: no console window when started. Output still
+// reaches a parent that captures it (RustRover's run window); everything that
+// matters is in the app log anyway.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod actions;
 mod buffer;
 mod form;
