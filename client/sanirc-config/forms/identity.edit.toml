@@ -1,0 +1,31 @@
+# Built-in layout of the global identity form. The fields are defined in code:
+# client/sanirc-config/src/forms.rs.
+id = "identity.edit"
+version = 1
+title = "Identity"
+
+[[fieldset]]
+label = "Defaults for every network"
+columns = 2
+
+[[fieldset.item]]
+note = "Each network can override these. Empty fields fall back to your system user name."
+
+[[fieldset.item]]
+field = "nick"
+label = "Nickname"
+
+[[fieldset.item]]
+field = "alt_nicks"
+label = "Alternative nicknames"
+placeholder = "nick_, nick__"
+help = "Tried in order when the nickname is taken."
+
+[[fieldset.item]]
+field = "username"
+label = "Username"
+help = "The ident part of your address: nick!username@host."
+
+[[fieldset.item]]
+field = "realname"
+label = "Real name"

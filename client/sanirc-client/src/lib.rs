@@ -1,0 +1,29 @@
+//! Sans-IO IRC client state machine.
+//!
+//! [`Connection`] never touches sockets, clocks or an async runtime. The caller
+//! feeds it received bytes, transport events and the current time, and drains
+//! bytes to send, [`Event`]s and the next timer deadline. See
+//! `docs/client/decisions/0001-sans-io-protocol-core.md`.
+
+mod command;
+mod config;
+mod connection;
+mod decode;
+mod event;
+mod redact;
+mod sasl;
+mod state;
+mod throttle;
+
+pub use command::ClientCommand;
+pub use config::{
+    ConnectionConfig, NickServConfig, SaslConfig, SaslMechanism, Security, ThrottleConfig,
+};
+pub use connection::Connection;
+pub use decode::Decoder;
+pub use event::{Event, MessageEvent, MessageKind};
+pub use redact::{Redactor, redact};
+pub use state::{Channel, Member, State, User};
+pub use throttle::Throttle;
+
+pub use sanirc_proto as proto;

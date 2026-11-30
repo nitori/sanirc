@@ -1,0 +1,12 @@
+[package]
+name = "sanirc-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+encoding_rs = "0.8.44"
+jiff = "1.0.3"
+sanirc-proto = { version = "0.1.0", path = "../../shared/sanirc-proto" }
+
+[lints]
+workspace = true

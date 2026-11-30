@@ -1,28 +1,56 @@
-# sanirc
+# sanirc and sanircd
 
-A desktop IRC client written in Rust, with a [GPUI](https://gpui.rs/) user interface. The protocol logic is a
-sans-IO core that never touches sockets, clocks or runtimes, so it can be tested on its own.
+One repository and one Cargo workspace for two programs that share code:
 
-## Where to find what
+- **sanirc**, a desktop IRC client with a [GPUI](https://gpui.rs/) user interface.
+- **sanircd**, an IRC server (early stage: so far only a placeholder binary).
 
-### Design docs: `docs/`
+Both keep their protocol logic in a sans-IO core that never touches sockets, clocks or runtimes, so it can be
+tested on its own.
 
-The design docs are the spec: what the client must do, with priorities (P0–P2). Start at `docs/README.md`.
+## Layout
 
 | Folder | Contents |
 |---|---|
-| `overview/` | Vision, glossary, roadmap (milestones) |
-| `protocol/` | Connection, registration and auth, IRCv3, ISUPPORT and modes, CTCP, DCC, Twitch |
-| `features/` | Buffers, message display, text events, input, commands, keybindings, custom actions, logging, … |
-| `configuration/` | Config storage and file formats, settings, forms |
-| `extensibility/` | Plugins and bundled extensions |
-| `decisions/` | Architecture decision records, e.g. the sans-IO core |
+| `shared/` | Crates used by both client and server, e.g. `sanirc-proto` |
+| `client/` | The client's crates |
+| `server/` | The server's crates |
+| `docs/client/` | Client design docs |
+| `docs/server/` | Server design docs, starting with `design.md` |
+| `docs/caps/` | Specs of our own custom IRCv3 capabilities, implemented by both sides |
+| `var/` (not in git) | Local reference material only, e.g. `var/zoitechat` |
 
-### Code: `crates/` (a Cargo workspace)
+## Design docs
+
+The design docs are the spec.
+
+- **Client:** what the client must do, with priorities (P0–P2). Start at `docs/client/README.md`.
+
+  | Folder | Contents |
+  |---|---|
+  | `overview/` | Vision, glossary, roadmap (milestones) |
+  | `protocol/` | Connection, registration and auth, IRCv3, ISUPPORT and modes, CTCP, DCC, Twitch |
+  | `features/` | Buffers, message display, text events, input, commands, keybindings, custom actions, logging, … |
+  | `configuration/` | Config storage and file formats, settings, forms |
+  | `extensibility/` | Plugins and bundled extensions |
+  | `decisions/` | Architecture decision records, e.g. the sans-IO core |
+
+- **Server:** scope, architecture and milestones in `docs/server/design.md`.
+- **Custom capabilities:** one file per capability in `docs/caps/`. Write the spec there before implementing
+  it on either side.
+
+## Code
+
+### Shared: `shared/`
 
 | Crate | Role |
 |---|---|
-| `sanirc-proto` | Role-neutral IRC message layer: framing, parse and encode, tags, casemapping, ISUPPORT, modes, CTCP, message splitting, formatting codes. No dependencies. |
+| `sanirc-proto` | Role-neutral IRC message layer: framing, parse and encode, tags, casemapping, ISUPPORT, modes, CTCP, message splitting, formatting codes. No dependencies. Must stay free of client or server assumptions. |
+
+### Client: `client/`
+
+| Crate | Role |
+|---|---|
 | `sanirc-client` | Sans-IO client state machine (`Connection`): registration, CAP, SASL, throttle, channel and user state, events. |
 | `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring), timers. |
 | `sanirc-forms` | The form engine: contracts (fields, types, constraints), TOML layouts, validation, drafts. No IRC, files or UI. |
@@ -32,7 +60,7 @@ The design docs are the spec: what the client must do, with priorities (P0–P2)
 | `sanirc-cli` | Headless test client for trying the stack against a real server. |
 | `sanirc` | The GPUI desktop app. |
 
-Main modules in the GUI app (`crates/sanirc/src/`):
+Main modules in the GUI app (`client/sanirc/src/`):
 
 | Module | Contents |
 |---|---|
@@ -52,9 +80,11 @@ Main modules in the GUI app (`crates/sanirc/src/`):
 | `testbuffer.rs` | `/testbuffer`: sample lines for checking rendering |
 | `window_state.rs` | `state/window.toml`: restores the window's placement and pane widths on start, tracks them, saves on quit |
 
-### `var/` (not in git)
+### Server: `server/`
 
-Local reference material only, e.g. `var/zoitechat`.
+| Crate | Role |
+|---|---|
+| `sanircd` | The server binary. For now it only prints a greeting. The planned crates are listed in `docs/server/design.md`. |
 
 ## Rules
 
@@ -62,16 +92,20 @@ Local reference material only, e.g. `var/zoitechat`.
   text. Implement from `docs/` and the public specs ([modern.ircdocs.horse](https://modern.ircdocs.horse/),
   [ircv3.net](https://ircv3.net/specs/)).
 - Keep the protocol crates free of IO and UI types. Time is an input.
-- Only commit when asked.
+- A change to a `shared/` crate must keep both client and server building and passing their tests.
+- Only commit when asked. Prefix commit subjects with the part they touch when it isn't obvious
+  (`client:`, `server:`, `shared:`).
 
 ## Building and testing
 
 The developer works in RustRover on Windows. Claude runs in WSL.
 
-- **GUI (`sanirc`)**: builds on native Windows only. From WSL, call `cargo.exe`, e.g.
+- **GUI (`sanirc`)**: builds on native Windows only. From WSL, call the Windows cargo
+  (`/mnt/c/Users/chaoz/.cargo/bin/cargo.exe`; `cargo.exe` is not on the WSL `PATH`), e.g.
   `cargo.exe clippy -p sanirc --all-targets -- -D warnings` and `cargo.exe test -p sanirc`. Claude doesn't launch the
   GUI; the developer tests it by hand.
-- **Headless crates**: build in WSL with a separate target directory, so the Windows `target/` isn't clobbered:
-  `CARGO_TARGET_DIR=$HOME/.cache/sanirc-target cargo test -p <crate>` (and `cargo clippy … -- -D warnings`).
+- **Everything else** (shared, server and headless client crates) builds in WSL with a separate target directory,
+  so the Windows `target/` isn't clobbered: `CARGO_TARGET_DIR=$HOME/.cache/sanirc-target cargo test -p <crate>`,
+  or `cargo test --workspace --exclude sanirc` for all of them (and `cargo clippy … -- -D warnings`).
 - **Formatting**: `cargo fmt --all --check`.
 - **Lints**: workspace-wide (`unsafe_code = "forbid"`, clippy `all`). Clippy must be clean with `-D warnings`.
