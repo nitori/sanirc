@@ -20,7 +20,7 @@ Where two documents disagree, the one higher in the list wins.
 | [RFC 2812](https://www.rfc-editor.org/rfc/rfc2812) | Client protocol (2000). The most recent RFC, but superseded in practice by Modern IRC. |
 | [RFC 2811](https://www.rfc-editor.org/rfc/rfc2811) | Channel management (2000). Background for channel modes and privileges. |
 | [RFC 1459](https://www.rfc-editor.org/rfc/rfc1459) | The original protocol (1993). Historical context only. |
-| [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629) | UTF-8, the definition of "valid" for [UTF8ONLY](#utf-8-only-and-malformed-input). |
+| [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629) | UTF-8, the definition of "valid" for [UTF8ONLY](#input-handling). |
 
 Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals](#non-goals).
 
@@ -28,8 +28,10 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
 
 1. **Modern by default.** TLS on 6697 is the normal case, plaintext is an opt-in listener. IRCv3 capability
    negotiation is a first-class part of the design, not a bolt-on.
-2. **Strict input.** The server advertises `UTF8ONLY`. Any malformed line from a client ends the connection
-   with an `ERROR` that says exactly what was wrong (see [below](#utf-8-only-and-malformed-input)).
+2. **UTF-8 only, forgiving otherwise.** The server advertises `UTF8ONLY`, and a line that isn't valid UTF-8
+   ends the connection with an `ERROR` that says where. Everything else that is merely sloppy (odd line
+   endings, stray NULs, bad tag escapes) is handled the way the shared message layer already handles it for
+   the client (see [Input handling](#input-handling)).
 3. **Extensible through capabilities.** Adding a standard IRCv3 capability or a custom sanirc capability
    follows the same path and touches as little existing code as possible.
 4. **Built-in services, later.** Accounts, nick and channel registration will live inside the server process,
@@ -94,7 +96,7 @@ without a restart. Detailed operator tooling (K-lines, etc.) comes later.
                   │                                                                    │
  client ──TCP/TLS──► connection task  ─┐                                              │
                   │  TLS, framing,     │   validated messages      ┌──────────────┐   │
- client ──TCP/TLS──► strict validation,├──────────────────────────►│  core        │   │
+ client ──TCP/TLS──► UTF-8 check,      ├──────────────────────────►│  core        │   │
                   │  parse, recv flood │                           │  (sans-IO,   │   │
  client ──TCP/TLS──► limit, send queue ◄───────────────────────────┤  one owner   │   │
                   │                    │   encoded lines, closes,  │  of all      │   │
@@ -107,8 +109,9 @@ without a restart. Detailed operator tooling (K-lines, etc.) comes later.
 Two kinds of components:
 
 - **Connection tasks**, one per client, running in parallel. Each owns its socket and does everything that
-  needs no shared state: TLS, splitting the byte stream into lines, [strict validation](#utf-8-only-and-malformed-input),
-  parsing, the incoming flood limit, and draining the outgoing queue. Malformed input never reaches the core.
+  needs no shared state: TLS, splitting the byte stream into lines, the [UTF-8 check](#input-handling),
+  parsing, the incoming flood limit, and draining the outgoing queue. Only parsed, valid UTF-8 messages reach
+  the core.
 - **The core**, a single state machine that owns all shared state: clients, nicks, channels, memberships,
   capabilities. It runs on one task and processes one input at a time, so there are no locks and no ordering
   races (a JOIN and a KICK can never interleave halfway). This is the model classic ircds use, and a single
@@ -193,34 +196,35 @@ decided (see [Open questions](#open-questions)).
   absent, so sanirc keeps working on other servers and other clients keep working on sanircd.
 - If a custom capability turns out to be generally useful, it can be proposed to IRCv3 later.
 
-### UTF-8 only and malformed input
+### Input handling
 
-sanircd advertises the `UTF8ONLY` ISUPPORT token: it only accepts and only relays valid UTF-8.
+sanircd is strict about one thing, UTF-8, and otherwise forgiving in the same way as the client: the
+connection task reuses the shared framer and parser from `sanirc-proto`, whose leniency is deliberate. Those
+workarounds exist for real peers that misbehave, and a server meets the same peers as a client.
 
-The connection task checks every incoming line before parsing it. A line is **malformed** if it:
+**Invalid UTF-8 ends the connection.** sanircd advertises the `UTF8ONLY` ISUPPORT token: it only accepts and
+only relays valid UTF-8. Each line is checked after framing and before parsing. A line that isn't valid UTF-8
+(anywhere: tags, source, command or parameters) gets `ERROR :Invalid UTF-8 at byte <n>`, which is flushed
+before the connection closes. Nothing after the bad line is processed. This is deliberately stricter than the
+softer `FAIL … INVALID_UTF8` rejection the UTF8ONLY spec allows: a client that sends broken text is buggy, and
+quietly dropping its input hides the bug.
 
-- is not valid UTF-8 (anywhere: tags, source, command or parameters),
-- contains a NUL byte, or a CR that is not part of the line ending,
-- exceeds the length limits (the message body limit of Modern IRC, and the client tag limit of the IRCv3
-  message-tags spec),
-- has broken tag syntax or escapes, or
-- cannot be parsed into a command.
+**Everything else is tolerated**, as the shared layer already does:
 
-On a malformed line the server sends `ERROR :<reason>`, flushes it, and closes the connection. The reason is
-specific and points at the problem, for example `Invalid UTF-8 at byte 37`, `Line too long (731 > 512 bytes)`
-or `NUL byte in line`. Nothing after the bad line is processed. This is deliberately stricter than the softer
-`FAIL … INVALID_UTF8` rejection described in the UTF8ONLY spec: a client that sends broken lines is a buggy
-client, and quietly dropping its input hides the bug.
+| Input | Handling |
+|---|---|
+| Line endings | CRLF, a bare LF and a bare CR all end a line. Empty lines are ignored. |
+| NUL bytes | Stripped. |
+| Tag escapes | Unescaped as the message-tags spec says: an unknown escape drops the backslash, a lone trailing backslash is dropped. |
+| A source prefix from a client | Ignored, as Modern IRC says. The server always uses the client's real source. |
+| Oversized lines | The framer drops a line beyond its hard cap, so a client that never ends a line can't make the buffer grow without bound. Within the cap, a message body over 512 bytes or client tags over the message-tags limit are answered with `417 ERR_INPUTTOOLONG` and not processed. The client stays connected. |
+| No command | A line with only tags or a source is dropped. |
 
-Line endings: both CRLF and a bare LF end a line. Empty lines are ignored, as the specs require.
+Protocol errors are not input errors either: an unknown command, too few parameters, a nonexistent target or
+missing privileges are answered with the usual numeric or standard reply, and the client stays connected.
 
-What is **not** malformed: an unknown command, too few parameters, a nonexistent target, missing privileges.
-Those are normal protocol errors, answered with a numeric or a standard reply, and the client stays connected.
-The rule is simple: if the line is well-formed bytes with a parseable structure, it is the protocol's job to
-answer it; if it is not, the connection ends.
-
-Because validation happens at the boundary, everything inside the core is guaranteed to be UTF-8 and can use
-plain Rust strings. There is no byte-versus-text handling in the core at all.
+Because UTF-8 is checked at the boundary, everything inside the core is valid UTF-8 and can use plain Rust
+strings. There is no byte-versus-text handling in the core at all.
 
 ### Identifiers and casemapping
 
@@ -258,11 +262,11 @@ conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warni
 | `sanircd-config` | `server/` | The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
 
-**Strict parsing in `sanirc-proto`.** The proto crate is lenient on input, which is right for a client: its
-framer strips NUL bytes and truncates
-oversized lines. The server needs a **strict** counterpart that reports exactly what is wrong instead of
-repairing it. That belongs in `sanirc-proto` as well (it is still role-neutral byte handling), as a separate
-strict framer and validating parse with detailed errors. The client's lenient path stays unchanged.
+**Reusing `sanirc-proto` input handling.** The server uses the same framer and parser as the client, with
+their leniency (see [Input handling](#input-handling)). The framer's `overflows()` counter tells the
+connection task when a line was dropped for its length. The UTF-8 check is small enough to sit in the
+connection task (`std::str::from_utf8`, whose error gives the byte position). Anything more that both sides
+need belongs in `sanirc-proto`, as long as it stays role-neutral.
 
 **Runtime.** The driver uses tokio. The client uses smol only because of GPUI's executor; the server has no
 such constraint, and tokio's TLS, signal and shutdown support is the better fit. The sans-IO core keeps this
@@ -273,8 +277,7 @@ swappable.
 - **Core scripts.** Most tests drive the core directly with scripted sessions and a fake clock, asserting on the
   exact lines each client receives. Each capability gets its own scripts, with and without the capability
   enabled.
-- **Fuzzing.** The strict framer and validator see untrusted bytes. They must never panic, and must agree with
-  the lenient parser on every line they accept.
+- **Fuzzing.** The framer, the UTF-8 check and the parser see untrusted bytes and must never panic.
 - **Interop.** [irctest](https://github.com/progval/irctest) is a conformance suite for IRC servers; run the
   parts that cover implemented features. The sanirc headless client (`sanirc-cli`) serves for manual testing,
   and the GUI client for custom capabilities end to end.
@@ -283,7 +286,7 @@ swappable.
 
 | | Milestone | Contents |
 |---|---|---|
-| M0 | Skeleton | Workspace, config, TLS and plaintext listeners, strict framing and validation with `ERROR` disconnects, CAP negotiation (with an empty registry), NICK/USER registration, welcome burst with ISUPPORT and MOTD, PING/PONG, QUIT, timeouts. |
+| M0 | Skeleton | Workspace, config, TLS and plaintext listeners, framing, the UTF-8 check with `ERROR` disconnects, `417` for oversized input, CAP negotiation (with an empty registry), NICK/USER registration, welcome burst with ISUPPORT and MOTD, PING/PONG, QUIT, timeouts. |
 | M1 | Channels | JOIN, PART, PRIVMSG, NOTICE, TOPIC, NAMES, MODE, KICK, INVITE, LIST, WHO, WHOIS, AWAY. The rank table with operator, moderator and voice; first joiner gets operator. Channel modes listed above. |
 | M2 | IRCv3 base | `message-tags`, `server-time`, `msgid` on every message, `echo-message`, `multi-prefix`, `userhost-in-names`, `extended-join`, `away-notify`, `chghost`, `setname`, `invite-notify`, `cap-notify`, `batch`, `labeled-response`, `standard-replies`. |
 | M3 | First custom capability | One small custom capability specified, implemented in sanircd and sanirc, to prove the extension path end to end. |
