@@ -1,0 +1,10 @@
+# The configured operator login is sent with OPER on request (the raw log
+# hides its password: see the redaction unit tests).
+config nick=alice throttle=off oper=admin:s3cretpw
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+X: oper
+C: OPER admin s3cretpw

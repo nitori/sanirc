@@ -50,6 +50,7 @@ const COMMANDS: &[&str] = &[
     "networks",
     "nick",
     "notice",
+    "oper",
     "part",
     "query",
     "quit",
@@ -2486,6 +2487,19 @@ impl Workspace {
                 let Some(ni) = self.require_net() else { return };
                 self.send_typed(ni, args, cx);
             }
+            // Without arguments: the operator login saved for the network.
+            "oper" => {
+                let Some(ni) = self.require_net() else { return };
+                if !args.is_empty() {
+                    self.send_typed(ni, rest, cx);
+                } else if self.networks[ni].spec.client.oper.is_some() {
+                    self.send(ni, ClientCommand::Oper, cx);
+                } else {
+                    self.push_current(Line::error(
+                        "No operator login saved for this network (Settings → Networks → Login), or use /oper <name> <password>.",
+                    ));
+                }
+            }
             "quit" => {
                 let Some(ni) = self.require_net() else { return };
                 self.send(ni, ClientCommand::Quit(opt(args)), cx);
@@ -3195,6 +3209,8 @@ impl Workspace {
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog).disabled(net.is_none()),
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
+                    MenuItem::action("Become operator", run("/oper".into()))
+                        .disabled(!net.is_some_and(Network::can_oper)),
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",
@@ -3337,6 +3353,8 @@ impl Workspace {
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog),
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
+                    MenuItem::action("Become operator", run("/oper".into()))
+                        .disabled(!net.can_oper()),
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",
@@ -3371,7 +3389,7 @@ impl Workspace {
                 let nick = net.decode(&b.target);
                 vec![MenuItem::action("Whois", run(format!("/whois {nick}"))).disabled(!online)]
             }
-            BufferKind::Raw | BufferKind::Status => Vec::new(),
+            BufferKind::Raw | BufferKind::Status | BufferKind::ServerNotices => Vec::new(),
         };
         items.extend([
             clear(),
@@ -3499,7 +3517,7 @@ impl Workspace {
                 } else {
                     let active = match b.kind {
                         BufferKind::Channel => b.joined,
-                        BufferKind::Raw => net.is_online(),
+                        BufferKind::Raw | BufferKind::ServerNotices => net.is_online(),
                         _ => true,
                     };
                     (b.title.clone(), 1, active)

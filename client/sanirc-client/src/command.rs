@@ -30,6 +30,9 @@ pub enum ClientCommand {
     },
     Nick(String),
     Quit(Option<String>),
+    /// Log in as an IRC operator with the configured login
+    /// ([`ConnectionConfig::oper`](crate::ConnectionConfig::oper)).
+    Oper,
     /// A raw line typed by the user (`/quote`). Validated before sending.
     Raw(Vec<u8>),
     /// A line typed by the user whose replies the application routes: with

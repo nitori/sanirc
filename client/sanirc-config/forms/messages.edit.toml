@@ -8,7 +8,7 @@ title = "Messages"
 label = "Where lines go"
 
 [[fieldset.item]]
-note = "Notices to a channel always go to that channel, and notices from the server to its server buffer."
+note = "Notices to a channel always go to that channel."
 
 [[fieldset.item]]
 field = "notice_target"
@@ -20,3 +20,9 @@ field = "reply_target"
 label = "Replies to your commands"
 widget = "radio"
 help = "WHOIS, WHO, TIME, MOTD, ban lists, CTCP replies and the like. Replies the server sends on its own (the MOTD on connect, the names on join) stay in the server buffer."
+
+[[fieldset.item]]
+field = "server_notice_target"
+label = "Notices from the server"
+widget = "radio"
+help = "As an IRC operator you get server notices about kills, K-lines, failed logins and the like; a buffer of their own keeps them out of the server buffer."

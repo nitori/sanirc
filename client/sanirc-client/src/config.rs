@@ -85,6 +85,23 @@ pub struct SaslConfig {
     pub required: bool,
 }
 
+/// An IRC operator login (`OPER <name> <password>`), sent when asked.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OperConfig {
+    pub name: String,
+    pub password: String,
+}
+
+// Never print the password.
+impl std::fmt::Debug for OperConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OperConfig")
+            .field("name", &self.name)
+            .field("password", &"****")
+            .finish()
+    }
+}
+
 /// `PRIVMSG NickServ :IDENTIFY [account] <password>`.
 #[derive(Clone)]
 pub struct NickServConfig {
@@ -131,6 +148,8 @@ pub struct ConnectionConfig {
     /// Identify to NickServ once registered, before joining channels; for
     /// networks without SASL.
     pub nickserv: Option<NickServConfig>,
+    /// The IRC operator login, sent with [`ClientCommand::Oper`](crate::ClientCommand::Oper).
+    pub oper: Option<OperConfig>,
     pub wanted_caps: Vec<String>,
     /// `None` disables outgoing throttling.
     pub throttle: Option<ThrottleConfig>,
@@ -156,6 +175,7 @@ impl ConnectionConfig {
             password: None,
             sasl: None,
             nickserv: None,
+            oper: None,
             wanted_caps: DEFAULT_CAPS.iter().map(|s| s.to_string()).collect(),
             throttle: Some(ThrottleConfig::default()),
             ping_interval: Duration::from_secs(30),

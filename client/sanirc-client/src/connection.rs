@@ -122,6 +122,7 @@ impl Connection {
                 config.password.clone(),
                 sasl_password,
                 config.nickserv.as_ref().map(|n| n.password.clone()),
+                config.oper.as_ref().map(|o| o.password.clone()),
             ]
             .into_iter()
             .flatten(),
@@ -327,6 +328,15 @@ impl Connection {
                 let params: Vec<Vec<u8>> = reason.map(String::into_bytes).into_iter().collect();
                 self.enqueue(Message::new("QUIT", params), true);
             }
+            ClientCommand::Oper => match &self.config.oper {
+                Some(oper) => {
+                    let msg = Message::new("OPER", [oper.name.clone(), oper.password.clone()]);
+                    self.enqueue(msg, false);
+                }
+                None => self
+                    .events
+                    .push_back(Event::Error("no operator login configured".into())),
+            },
             ClientCommand::Raw(line) => self.send_raw(&line, None),
             ClientCommand::Request { line, id } => self.send_raw(&line, Some(id)),
         }
@@ -1590,6 +1600,36 @@ mod tests {
         std::iter::from_fn(|| c.poll_transmit(now))
             .map(|b| String::from_utf8(b).unwrap().trim_end().to_string())
             .collect()
+    }
+
+    #[test]
+    fn the_oper_password_is_hidden_in_the_raw_log() {
+        let t0 = Instant::now();
+        let mut cfg = ConnectionConfig::new("me");
+        cfg.throttle = None;
+        cfg.oper = Some(crate::config::OperConfig {
+            name: "admin".into(),
+            password: "s3cretpw".into(),
+        });
+        let mut c = Connection::new(cfg, t0);
+        c.handle_connected(t0, Security::Tls);
+        while c.poll_transmit(t0).is_some() {}
+        c.handle_bytes(b":srv 001 me :hi\r\n:srv 376 me :end\r\n", t0);
+        c.handle_bytes(b":srv NOTICE me :you said s3cretpw?\r\n", t0);
+        c.command(ClientCommand::Oper);
+        while c.poll_transmit(t0).is_some() {}
+        let raw: Vec<String> = std::iter::from_fn(|| c.poll_event())
+            .filter_map(|e| match e {
+                Event::RawIn(b) | Event::RawOut(b) => Some(String::from_utf8(b).unwrap()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            raw.contains(&":srv NOTICE me :you said ****?".to_string()),
+            "{raw:?}"
+        );
+        assert!(raw.contains(&"OPER admin ****".to_string()), "{raw:?}");
+        assert!(!raw.iter().any(|l| l.contains("s3cretpw")), "{raw:?}");
     }
 
     #[test]

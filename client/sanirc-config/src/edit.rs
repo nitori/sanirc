@@ -270,6 +270,9 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
     if changed!(sasl_required) {
         set(t, "sasl_required", flag(n.sasl_required, false));
     }
+    if changed!(oper_name) {
+        set(t, "oper_name", opt_str(&n.oper_name));
+    }
     if changed!(autojoin) {
         let v =
             (!n.autojoin.is_empty()).then(|| inline_array(n.autojoin.iter().map(autojoin_value)));
@@ -359,6 +362,12 @@ impl TomlDoc {
                 old.reply_target != new.reply_target,
                 new.reply_target == d.reply_target,
                 || new.reply_target.name().into(),
+            );
+            s.key(
+                "server_notice_target",
+                old.server_notice_target != new.server_notice_target,
+                new.server_notice_target == d.server_notice_target,
+                || new.server_notice_target.name().into(),
             );
             s.int(
                 "replay_lines",

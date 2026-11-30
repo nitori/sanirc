@@ -1,0 +1,10 @@
+# Without an operator login, there's nothing to send.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+X: oper
+C!
+E: Error no operator login configured

@@ -18,6 +18,8 @@ use crate::replies::PendingReplies;
 /// Target of the raw log buffer. NUL never occurs in IRC names, so this cannot
 /// collide with a channel or nick.
 pub const RAW_TARGET: &[u8] = b"\0raw";
+/// The target of a network's "Server notices" buffer (not a real one either).
+pub const SERVER_NOTICES_TARGET: &[u8] = b"\0notices";
 
 /// First reconnect delay; doubles per failed attempt up to `RECONNECT_MAX`.
 const RECONNECT_BASE: Duration = Duration::from_secs(5);
@@ -183,6 +185,14 @@ impl Network {
     }
 
     /// The transport is up and the connection has not closed.
+    /// "Become operator" makes sense: online, an operator login saved, and
+    /// not an operator yet.
+    pub fn can_oper(&self) -> bool {
+        self.is_online()
+            && self.spec.client.oper.is_some()
+            && !self.conn.state().user_modes.contains(&b'o')
+    }
+
     pub fn is_online(&self) -> bool {
         self.out.is_some() && !self.conn.is_closed()
     }
@@ -281,14 +291,14 @@ impl Network {
         if let Some(i) = self.find(target) {
             return i;
         }
-        let title = if kind == BufferKind::Raw {
-            "raw log".to_string()
-        } else {
-            self.decode(target)
+        let title = match kind {
+            BufferKind::Raw => "raw log".to_string(),
+            BufferKind::ServerNotices => "server notices".to_string(),
+            _ => self.decode(target),
         };
         let cm = self.conn.state().casemapping();
         let rank = |k: BufferKind| match k {
-            BufferKind::Raw => 0,
+            BufferKind::Raw | BufferKind::ServerNotices => 0,
             BufferKind::Channel => 1,
             _ => 2,
         };

@@ -24,6 +24,7 @@ pub struct SecretsFile {
 pub struct NetworkSecrets {
     pub server_password: Option<String>,
     pub sasl_password: Option<String>,
+    pub oper_password: Option<String>,
 }
 
 impl SecretsFile {
@@ -40,6 +41,7 @@ impl SecretsFile {
         match kind {
             SecretKind::SaslPassword => s.sasl_password.as_deref(),
             SecretKind::ServerPassword => s.server_password.as_deref(),
+            SecretKind::OperPassword => s.oper_password.as_deref(),
         }
         .filter(|pw| !pw.is_empty())
     }
@@ -58,6 +60,7 @@ impl fmt::Debug for NetworkSecrets {
         f.debug_struct("NetworkSecrets")
             .field("server_password", &hide(&self.server_password))
             .field("sasl_password", &hide(&self.sasl_password))
+            .field("oper_password", &hide(&self.oper_password))
             .finish()
     }
 }

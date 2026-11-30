@@ -123,6 +123,8 @@ pub struct DisplaySettings {
     pub notice_target: NoticeTarget,
     /// Where replies to commands the user typed go (WHOIS, WHO, TIME, CTCP replies, …).
     pub reply_target: ReplyTarget,
+    /// Where notices from the server go (e.g. an operator's server notices).
+    pub server_notice_target: ServerNoticeTarget,
     /// Lines restored from history when a channel or query buffer opens.
     pub replay_lines: u32,
     /// Lines kept per buffer; older ones are dropped.
@@ -134,6 +136,7 @@ impl Default for DisplaySettings {
         Self {
             notice_target: NoticeTarget::default(),
             reply_target: ReplyTarget::default(),
+            server_notice_target: ServerNoticeTarget::default(),
             replay_lines: 1000,
             scrollback_lines: 10_000,
         }
@@ -212,6 +215,32 @@ pub enum ReplyTarget {
     Current,
     /// The server buffer.
     Server,
+}
+
+/// `display.server_notice_target`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerNoticeTarget {
+    /// The network's server buffer.
+    #[default]
+    Server,
+    /// A "Server notices" buffer of their own, per network.
+    Dedicated,
+}
+
+impl ServerNoticeTarget {
+    pub const ALL: [Self; 2] = [Self::Server, Self::Dedicated];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Dedicated => "dedicated",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
 }
 
 impl NoticeTarget {

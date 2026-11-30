@@ -5,11 +5,11 @@
 use gpui::Hsla;
 use sanirc_client::proto::{Command, Message, ctcp, formatting};
 use sanirc_client::{Event, MessageEvent, MessageKind};
-use sanirc_config::{DisplaySettings, NoticeTarget, ReplyTarget};
+use sanirc_config::{DisplaySettings, NoticeTarget, ReplyTarget, ServerNoticeTarget};
 use sanirc_text::{Templates, TextEvent};
 
 use crate::buffer::{Activity, BufferKind, Delivery, Line, LineKind};
-use crate::network::{Network, RAW_TARGET, Unconfirmed};
+use crate::network::{Network, RAW_TARGET, SERVER_NOTICES_TARGET, Unconfirmed};
 use crate::theme;
 
 /// What the workspace must do for one event, in order.
@@ -676,6 +676,13 @@ impl Router<'_> {
             self.net
                 .find(&m.target)
                 .unwrap_or_else(|| self.current_or_server())
+        } else if from_server
+            && registered
+            && m.kind == MessageKind::Notice
+            && self.display.server_notice_target == ServerNoticeTarget::Dedicated
+        {
+            self.net
+                .buffer_for(BufferKind::ServerNotices, SERVER_NOTICES_TARGET)
         } else if from_server || !registered {
             0
         } else {
@@ -1260,6 +1267,20 @@ mod tests {
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert!(matches!(line.event, Some(TextEvent::ServerNotice { .. })));
+        // With the setting: a buffer of their own, made on the first one.
+        h.display.server_notice_target = ServerNoticeTarget::Dedicated;
+        let actions = h.feed(Some(bi), ":irc.example.org NOTICE me :*** Notice -- a kill");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(h.net.buffers[buffer].kind, BufferKind::ServerNotices);
+        assert!(matches!(line.event, Some(TextEvent::ServerNotice { .. })));
+        let actions = h.feed(
+            Some(bi),
+            ":irc.example.org NOTICE me :*** Notice -- another",
+        );
+        assert_eq!(only_push(&actions).0, buffer);
+        // Notices from users still go where they did.
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :hi");
+        assert_ne!(only_push(&actions).0, buffer);
     }
 
     #[test]

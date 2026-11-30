@@ -18,7 +18,8 @@ mod throttle;
 
 pub use command::ClientCommand;
 pub use config::{
-    ConnectionConfig, NickServConfig, SaslConfig, SaslMechanism, Security, ThrottleConfig,
+    ConnectionConfig, NickServConfig, OperConfig, SaslConfig, SaslMechanism, Security,
+    ThrottleConfig,
 };
 pub use connection::Connection;
 pub use decode::Decoder;

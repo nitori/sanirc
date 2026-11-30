@@ -71,6 +71,7 @@ Operator commands are listed in [channels](channels.md#operator-actions).
 | Command | Description | Pri |
 |---|---|---|
 | `/nick <nick>` | Change nick | P0 |
+| `/oper [name password]` | Log in as an IRC operator; without arguments, with the login saved for the network (done) | P1 |
 | `/away [reason]` | Set away | P1 |
 | `/back` | Clear away | P1 |
 | `/notify [-n net1,net2] [nick]` | Show the notify list, or add/remove a nick (toggle) | P1 |

@@ -15,16 +15,23 @@ use crate::secrets::SecretsFile;
 pub enum SecretKind {
     SaslPassword,
     ServerPassword,
+    /// The IRC operator login's password (`OPER`).
+    OperPassword,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 2] = [SecretKind::SaslPassword, SecretKind::ServerPassword];
+    pub const ALL: [SecretKind; 3] = [
+        SecretKind::SaslPassword,
+        SecretKind::ServerPassword,
+        SecretKind::OperPassword,
+    ];
 
     /// The key in `secrets.toml` and the last part of the keyring entry name.
     pub fn key(self) -> &'static str {
         match self {
             SecretKind::SaslPassword => "sasl_password",
             SecretKind::ServerPassword => "server_password",
+            SecretKind::OperPassword => "oper_password",
         }
     }
 
@@ -34,6 +41,7 @@ impl SecretKind {
             // Also used by NickServ logins.
             SecretKind::SaslPassword => "account password",
             SecretKind::ServerPassword => "server password",
+            SecretKind::OperPassword => "operator password",
         }
     }
 }

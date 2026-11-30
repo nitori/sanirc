@@ -27,7 +27,7 @@ pub use session::{NetworkSession, Session};
 pub use settings::{
     BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
     NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    SettingsFile, settings_template,
+    ServerNoticeTarget, SettingsFile, settings_template,
 };
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;

@@ -13,7 +13,7 @@ use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
     BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
     NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    SettingsFile,
+    ServerNoticeTarget, SettingsFile,
 };
 
 pub const NETWORK_FORM: &str = "network.edit";
@@ -93,6 +93,8 @@ pub fn network_contract() -> Contract {
             FieldDef::string("realname"),
             FieldDef::enumeration("login", &logins),
             FieldDef::string("sasl_username").constraint(Custom(no_spaces)),
+            FieldDef::string("oper_name").constraint(Custom(no_spaces)),
+            FieldDef::secret("oper_password"),
             // The account password, for SASL and NickServ logins.
             FieldDef::secret("sasl_password").constraint(NonEmptyWhen(Condition::In {
                 field: "login".into(),
@@ -163,13 +165,25 @@ pub fn messages_contract() -> Contract {
             (t.name(), label)
         })
         .collect();
+    let server: Vec<(&'static str, &'static str)> = ServerNoticeTarget::ALL
+        .iter()
+        .map(|&t| {
+            let label = match t {
+                ServerNoticeTarget::Server => "The server buffer",
+                ServerNoticeTarget::Dedicated => "A \"Server notices\" buffer of their own",
+            };
+            (t.name(), label)
+        })
+        .collect();
     Contract::new(
         MESSAGES_FORM,
-        // display.notice_target, display.reply_target. (A description would be
-        // shown as help where the layout has none.)
+        // display.notice_target, display.reply_target,
+        // display.server_notice_target. (A description would be shown as help
+        // where the layout has none.)
         vec![
             FieldDef::enumeration("notice_target", &notice),
             FieldDef::enumeration("reply_target", &reply),
+            FieldDef::enumeration("server_notice_target", &server),
         ],
     )
 }
@@ -193,6 +207,10 @@ pub fn messages_values(d: &DisplaySettings) -> Vec<(String, Value)> {
     vec![
         ("notice_target".into(), Value::str(d.notice_target.name())),
         ("reply_target".into(), Value::str(d.reply_target.name())),
+        (
+            "server_notice_target".into(),
+            Value::str(d.server_notice_target.name()),
+        ),
     ]
 }
 
@@ -204,6 +222,10 @@ pub fn messages_entry(draft: &Draft, base: &DisplaySettings) -> DisplaySettings 
             .unwrap_or(base.notice_target),
         reply_target: ReplyTarget::from_name(draft.get("reply_target").as_str())
             .unwrap_or(base.reply_target),
+        server_notice_target: ServerNoticeTarget::from_name(
+            draft.get("server_notice_target").as_str(),
+        )
+        .unwrap_or(base.server_notice_target),
         ..*base
     }
 }
@@ -378,6 +400,8 @@ pub fn network_values(entry: &NetworkEntry, secrets: &Secrets) -> Vec<(String, V
         ("sasl_username", opt_str(&entry.sasl_username)),
         ("sasl_password", stored(SecretKind::SaslPassword)),
         ("sasl_required", Value::Bool(entry.sasl_required)),
+        ("oper_name", opt_str(&entry.oper_name)),
+        ("oper_password", stored(SecretKind::OperPassword)),
         ("server_password", stored(SecretKind::ServerPassword)),
         ("autojoin", Value::Records(autojoin)),
         ("reconnect", Value::Bool(entry.reconnect)),
@@ -443,6 +467,7 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
         login: Login::from_name(draft.get("login").as_str()).unwrap_or_default(),
         sasl_username: text(draft, "sasl_username"),
         sasl_required: draft.get("sasl_required").as_bool(),
+        oper_name: text(draft, "oper_name"),
         autojoin,
         reconnect: draft.get("reconnect").as_bool(),
         throttle: draft.get("throttle").as_bool(),
@@ -464,6 +489,7 @@ pub fn secret_edits(draft: &Draft) -> Vec<(SecretKind, SecretEdit)> {
     [
         ("sasl_password", SecretKind::SaslPassword),
         ("server_password", SecretKind::ServerPassword),
+        ("oper_password", SecretKind::OperPassword),
     ]
     .into_iter()
     .filter_map(|(field, kind)| draft.get(field).as_secret().map(|e| (kind, e.clone())))

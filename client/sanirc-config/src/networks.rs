@@ -1,6 +1,6 @@
 //! `networks.toml`: the network list and the global identity.
 
-use sanirc_client::{ConnectionConfig, NickServConfig, SaslConfig, SaslMechanism};
+use sanirc_client::{ConnectionConfig, NickServConfig, OperConfig, SaslConfig, SaslMechanism};
 use serde::Deserialize;
 
 use crate::secret_store::{SecretKind, Secrets};
@@ -140,6 +140,9 @@ pub struct NetworkEntry {
     /// Disconnect instead of continuing unauthenticated when SASL fails.
     #[serde(default)]
     pub sasl_required: bool,
+    /// The IRC operator login's name (`OPER <name> <password>`; the password
+    /// is a secret).
+    pub oper_name: Option<String>,
     #[serde(default)]
     pub autojoin: Vec<AutoJoin>,
     /// Reconnect automatically after an unexpected disconnect.
@@ -222,6 +225,7 @@ impl NetworkEntry {
             login: Login::None,
             sasl_username: None,
             sasl_required: false,
+            oper_name: None,
             autojoin: Vec::new(),
             reconnect: true,
             throttle: true,
@@ -301,6 +305,12 @@ impl NetworkEntry {
                     password,
                 });
             }
+        }
+        // An operator login is optional: without a password, there is none.
+        if let Some(name) = self.oper_name.clone().filter(|n| !n.is_empty())
+            && let Some(password) = lookup(SecretKind::OperPassword)?
+        {
+            cfg.oper = Some(OperConfig { name, password });
         }
         // A server password can accompany any login method (e.g. a bouncer).
         if cfg.password.is_none() {

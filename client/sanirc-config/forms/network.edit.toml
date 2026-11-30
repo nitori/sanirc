@@ -61,6 +61,18 @@ field = "server_password"
 label = "Server password"
 help = "Sent with PASS before registering, e.g. to log in to a bouncer."
 
+[[page.fieldset]]
+label = "IRC operator (optional)"
+
+[[page.fieldset.item]]
+row = [
+  { field = "oper_name", label = "Operator name", placeholder = "from the server's operator entry" },
+  { field = "oper_password", label = "Password" },
+]
+
+[[page.fieldset.item]]
+note = "With both set, \"Become operator\" in the Server menu logs in with OPER."
+
 [[page]]
 title = "Channels"
 

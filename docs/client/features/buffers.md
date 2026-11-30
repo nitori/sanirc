@@ -11,7 +11,7 @@ A **buffer** is a scrollback plus (usually) an input target. Buffers are grouped
 | Query | P0 | We `/query` or `/msg` someone, or receive a private message (setting) | The nick |
 | DCC chat | P2 | A DCC chat is established | The DCC connection |
 | Notices | P2 | Notice routing is set to "dedicated buffer" | — |
-| Server notices | P2 | Server-notice routing is set to "dedicated buffer" | — |
+| Server notices | P2 | Server-notice routing is set to "dedicated buffer" (done: a per-network "server notices" buffer, made on the first notice) | — |
 | Plugin buffers | P2 | A plugin creates a buffer | The plugin handles input |
 
 ## Lifecycle

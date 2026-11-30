@@ -99,7 +99,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `display.away_reply_once` | bool | true | Show each user's away reply only once | P1 |
 | `display.reply_target` | enum | current | Where replies to typed commands (WHOIS, WHO, TIME, CTCP replies, …) go: current (the buffer the command was typed in) / server | P1 |
 | `display.notice_target` | enum | smart | Where notices from users go: smart / current / server (dedicated: P2) | P1 |
-| `display.server_notice_target` | enum | server | server / dedicated | P2 |
+| `display.server_notice_target` | enum | server | server / dedicated (in Settings → Messages; done) | P2 |
 
 ### Buffers
 | Key | Type | Default | Description | Pri |

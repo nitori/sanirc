@@ -93,7 +93,12 @@ The login method is set per network.
 
 ## Secret storage
 
-- Passwords (server, SASL, NickServ, proxy) are stored in the OS keyring/credential store by default. **P1**
+- Passwords (server, SASL, NickServ, IRC operator, proxy) are stored in the OS keyring/credential store by default. **P1**
+- **IRC operator login:** a network can keep an operator name (`oper_name` in `networks.toml`) and its password
+  (keyring), set in the network editor's Login tab. "Become operator" in the Server menu and the server buffer's
+  context menu sends `OPER` with them, and is disabled offline, without a saved login, or once an operator.
+  `/oper` without arguments does the same; with arguments it's passed through. The password is hidden in the
+  raw log, also where it appears outside the OPER line. Done.
 - If no keyring is available, either store them in the config file with a clear warning, or prompt at
   connect. The user chooses. **P1**
 - Passwords never appear in logs, the raw log view (redact `PASS`, `OPER`, `AUTHENTICATE` and `IDENTIFY` payloads),

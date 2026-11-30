@@ -30,6 +30,8 @@ pub enum BufferKind {
     Query,
     /// Protocol lines of one network, for debugging.
     Raw,
+    /// Notices from the server, with `display.server_notice_target = dedicated`.
+    ServerNotices,
 }
 
 pub use sanirc_text::LineKind;
