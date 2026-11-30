@@ -1,3 +1,5 @@
 .idea/
 /target
 /var
+# sanircd services database (default --db), with its WAL files
+sanircd.db*
