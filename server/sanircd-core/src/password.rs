@@ -1,5 +1,5 @@
-//! Password hashing (argon2id). Slow on purpose: only ever called inside
-//! jobs, never on the core thread.
+//! Password hashing (argon2id), for operators and services' accounts. Slow
+//! on purpose: only ever called inside jobs, never on the core thread.
 
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};

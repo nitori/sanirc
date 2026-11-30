@@ -14,7 +14,6 @@ mod channels;
 mod chanserv;
 mod guard;
 mod nickserv;
-mod password;
 mod register;
 mod sasl;
 
@@ -31,7 +30,8 @@ use sanircd_store::{AccountRecord, Snapshot, Store, StoreError};
 use accounts::Accounts;
 use channels::{Channels, RegChannel, Role};
 use chanserv::CHANSERV;
-pub use password::HashCost;
+use sanircd_core::password;
+pub use sanircd_core::password::HashCost;
 
 const NICKSERV: &str = "NickServ";
 

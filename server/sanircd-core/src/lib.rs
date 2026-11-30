@@ -19,6 +19,7 @@ mod mask;
 mod modes;
 mod module;
 mod names;
+pub mod password;
 mod rank;
 mod reply;
 mod server;
@@ -29,7 +30,7 @@ mod user;
 pub mod testing;
 
 pub use caps::CapSpec;
-pub use config::{Limits, ServerConfig};
+pub use config::{Limits, OperConfig, Reload, Reloader, ServerConfig};
 pub use core::casefold;
 pub use module::{
     BanInfo, ChannelInfo, ChannelState, CommandSpec, Ctx, Job, JobResult, Module, PseudoUser,

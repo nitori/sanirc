@@ -1,0 +1,123 @@
+# Operators: OPER (name and host from the config, password checked as a
+# job), user modes +o/+s/+w, KILL, WALLOPS, server notices (only to +s),
+# WHOIS/WHO/LUSERS, and channel override.
+config module=test oper=admin:secret:*@192.0.2.* oper=far:pw:*@203.0.113.1 oper=off:pw:
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a*
+b*
+c*
+
+# Not an operator.
+a: KILL bob
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
+a: WALLOPS :hello
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
+a: REHASH
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
+a: DIE
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
+
+# No such entry, a host that doesn't match, an entry without hosts: the same
+# answer, and no password check.
+a: OPER nobody secret
+a< :irc.test 491 alice :No O-lines for your host
+a: OPER far pw
+a< :irc.test 491 alice :No O-lines for your host
+a: OPER off pw
+a< :irc.test 491 alice :No O-lines for your host
+J!
+
+# The password is checked off the core thread.
+a: OPER admin wrong
+a!
+J: run
+a< :irc.test 464 alice :Password incorrect
+a: OPER admin secret
+J: run
+a< :irc.test 381 alice :You are now an IRC operator
+a< :alice!~alice@192.0.2.1 MODE alice +os
+a< :irc.test NOTICE alice :*** Notice -- alice (~alice@192.0.2.1) is now an operator (admin)
+a: MODE alice
+a< :irc.test 221 alice :+os
+# Again: already one.
+a: OPER admin secret
+a< :irc.test 381 alice :You are now an IRC operator
+J!
+
+# Failed attempts are announced to operators with +s.
+b: OPER admin nope
+J: run
+b< :irc.test 464 bob :Password incorrect
+a< :irc.test NOTICE alice :*** Notice -- Failed OPER attempt by bob (~bob@192.0.2.2) as admin: wrong password
+b: OPER nobody x
+b< :irc.test 491 bob :No O-lines for your host
+a< :irc.test NOTICE alice :*** Notice -- Failed OPER attempt by bob (~bob@192.0.2.2) as nobody: no matching entry
+
+# +o only comes from OPER, +s only for operators; +w for anyone.
+b: MODE bob +os
+b!
+b: MODE bob +w
+b< :bob!~bob@192.0.2.2 MODE bob +w
+
+# Seen in WHOIS, WHO and LUSERS.
+c: WHOIS alice
+c~ :irc.test 313 carol alice :is an IRC operator
+c*
+c: WHO alice
+c< :irc.test 352 carol * ~alice 192.0.2.1 irc.test alice H* :0 alice
+c*
+c: LUSERS
+c~ :irc.test 252 carol 1 :operator(s) online
+c*
+
+# WALLOPS: to everyone with +w.
+a: WALLOPS :maintenance at ten
+b< :alice!~alice@192.0.2.1 WALLOPS :maintenance at ten
+a!
+c!
+
+# Override: an operator may change modes and topics, kick and invite in any
+# channel, even without being in it. It is announced.
+b: JOIN #b
+b*
+a: TOPIC #b :set by an oper
+a< :irc.test NOTICE alice :*** Notice -- alice used operator override on #b: TOPIC
+b< :alice!~alice@192.0.2.1 TOPIC #b :set by an oper
+a: MODE #b +m
+a< :irc.test NOTICE alice :*** Notice -- alice used operator override on #b: MODE +m
+b< :alice!~alice@192.0.2.1 MODE #b +m
+c: JOIN #i
+c: MODE #i +i
+c*
+a: INVITE bob #i
+a< :irc.test NOTICE alice :*** Notice -- alice used operator override on #i: INVITE bob
+a< :irc.test 341 alice bob #i
+b< :alice!~alice@192.0.2.1 INVITE bob #i
+a: KICK #b bob :out
+a< :irc.test NOTICE alice :*** Notice -- alice used operator override on #b: KICK bob
+b< :alice!~alice@192.0.2.1 KICK #b bob :out
+# With the rank for it, nothing to announce.
+a: JOIN #a
+a*
+a: MODE #a +m
+a< :alice!~alice@192.0.2.1 MODE #a +m
+a!
+
+# KILL: not services; a user's connections close, with the reason.
+a: KILL TestServ :no
+a< :irc.test 483 alice :You can't kill a service
+a: KILL carol :spam
+c< ERROR :Closing Link: 192.0.2.3 (Killed (alice (spam)))
+A: closed c
+a< :irc.test NOTICE alice :*** Notice -- alice killed carol (spam)
+
+# Giving up +o takes +s along.
+a: MODE alice -o
+a< :alice!~alice@192.0.2.1 MODE alice -os
+a: KILL bob
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator

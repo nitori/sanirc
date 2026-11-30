@@ -200,21 +200,34 @@ pub fn topic(srv: &mut Server, id: SessionId, p: &[String]) {
         }
         return;
     };
-    let Some(ranks) = ranks else {
-        s.numeric(
-            id,
-            ERR_NOTONCHANNEL,
-            [name.as_str(), "You're not on that channel"],
-        );
-        return;
+    // Operators may set any topic (override), which is announced.
+    let oper = s.user(uid).oper.is_some();
+    let overridden = match ranks {
+        None if oper => true,
+        None => {
+            s.numeric(
+                id,
+                ERR_NOTONCHANNEL,
+                [name.as_str(), "You're not on that channel"],
+            );
+            return;
+        }
+        Some(ranks) if ch.has(modes::TOPIC_LOCK) && !ranks.at_least(MODERATOR) => {
+            if !oper {
+                s.numeric(
+                    id,
+                    ERR_CHANOPRIVSNEEDED,
+                    [name.as_str(), "You're not channel operator"],
+                );
+                return;
+            }
+            true
+        }
+        Some(_) => false,
     };
-    if ch.has(modes::TOPIC_LOCK) && !ranks.at_least(MODERATOR) {
-        s.numeric(
-            id,
-            ERR_CHANOPRIVSNEEDED,
-            [name.as_str(), "You're not channel operator"],
-        );
-        return;
+    if overridden {
+        let nick = s.user(uid).nick().to_string();
+        s.server_notice(&format!("{nick} used operator override on {name}: TOPIC"));
     }
     let text = truncate(text, s.config.limits.topic_len).to_string();
     let prefix = s.user(uid).prefix();
@@ -284,14 +297,22 @@ pub fn invite(srv: &mut Server, id: SessionId, p: &[String]) {
         return;
     };
     let name = ch.name.clone();
-    let Some(ranks) = ch.ranks(uid) else {
-        s.numeric(
-            id,
-            ERR_NOTONCHANNEL,
-            [name.as_str(), "You're not on that channel"],
-        );
-        return;
+    // Operators may invite anywhere (override), which is announced.
+    let oper = s.user(uid).oper.is_some();
+    let member = ch.ranks(uid);
+    let ranks = match member {
+        Some(r) => r,
+        None if oper => Ranks::default(),
+        None => {
+            s.numeric(
+                id,
+                ERR_NOTONCHANNEL,
+                [name.as_str(), "You're not on that channel"],
+            );
+            return;
+        }
     };
+    let mut overridden = member.is_none();
     let target_nick = s.user(target).nick().to_string();
     if ch.is_member(target) {
         s.numeric(
@@ -302,12 +323,21 @@ pub fn invite(srv: &mut Server, id: SessionId, p: &[String]) {
         return;
     }
     if ch.has(modes::INVITE_ONLY) && !ranks.at_least(MODERATOR) {
-        s.numeric(
-            id,
-            ERR_CHANOPRIVSNEEDED,
-            [name.as_str(), "You're not channel operator"],
-        );
-        return;
+        if !oper {
+            s.numeric(
+                id,
+                ERR_CHANOPRIVSNEEDED,
+                [name.as_str(), "You're not channel operator"],
+            );
+            return;
+        }
+        overridden = true;
+    }
+    if overridden {
+        let nick = s.user(uid).nick().to_string();
+        s.server_notice(&format!(
+            "{nick} used operator override on {name}: INVITE {target_nick}"
+        ));
     }
     s.channels
         .get_mut(&k)
@@ -343,15 +373,21 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
         return;
     };
     let name = ch.name.clone();
-    let Some(actor) = ch.ranks(uid) else {
-        s.numeric(
-            id,
-            ERR_NOTONCHANNEL,
-            [name.as_str(), "You're not on that channel"],
-        );
-        return;
+    // Operators may kick anyone anywhere (override), which is announced.
+    let oper = s.user(uid).oper.is_some();
+    let actor = match ch.ranks(uid) {
+        Some(r) => r,
+        None if oper => Ranks::default(),
+        None => {
+            s.numeric(
+                id,
+                ERR_NOTONCHANNEL,
+                [name.as_str(), "You're not on that channel"],
+            );
+            return;
+        }
     };
-    if !actor.at_least(MODERATOR) {
+    if !actor.at_least(MODERATOR) && !oper {
         s.numeric(
             id,
             ERR_CHANOPRIVSNEEDED,
@@ -376,7 +412,8 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
             );
             continue;
         };
-        if !rank::can_kick(actor, ch.ranks(target).unwrap_or_default()) {
+        let allowed = rank::can_kick(actor, ch.ranks(target).unwrap_or_default());
+        if !allowed && !oper {
             s.numeric(
                 id,
                 ERR_CHANOPRIVSNEEDED,
@@ -385,6 +422,12 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
             continue;
         }
         let target_nick = s.user(target).nick().to_string();
+        if !allowed {
+            let nick = s.user(uid).nick().to_string();
+            s.server_notice(&format!(
+                "{nick} used operator override on {name}: KICK {target_nick}"
+            ));
+        }
         let event = s.event_from(
             uid,
             "KICK",

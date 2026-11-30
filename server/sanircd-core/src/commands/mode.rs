@@ -64,18 +64,53 @@ fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
         return;
     }
     let Some(modestr) = p.get(1) else {
-        let current = if s.user(uid).invisible { "+i" } else { "+" };
+        let u = s.user(uid);
+        let mut current = String::from("+");
+        for (on, letter) in [
+            (u.invisible, 'i'),
+            (u.oper.is_some(), 'o'),
+            (u.snotices, 's'),
+            (u.wallops, 'w'),
+        ] {
+            if on {
+                current.push(letter);
+            }
+        }
         s.numeric(id, RPL_UMODEIS, [current]);
         return;
     };
     let mut out = ModeLine::default();
     let mut unknown = false;
     for change in parse_user_modes(modestr.as_bytes()) {
-        match change.mode {
-            b'i' => {
-                if s.user(uid).invisible != change.set {
-                    s.set_invisible(uid, change.set);
-                    out.push(change.set, b'i', None);
+        if change.mode == b'i' {
+            if s.user(uid).invisible != change.set {
+                s.set_invisible(uid, change.set);
+                out.push(change.set, b'i', None);
+            }
+            continue;
+        }
+        let u = s.user_mut(uid);
+        match (change.mode, change.set) {
+            // Only OPER makes an operator; giving it up takes +s along.
+            (b'o', true) => {}
+            (b'o', false) => {
+                if u.oper.take().is_some() {
+                    out.push(false, b'o', None);
+                    if std::mem::take(&mut u.snotices) {
+                        out.push(false, b's', None);
+                    }
+                }
+            }
+            (b's', set) => {
+                if u.snotices != set && (!set || u.oper.is_some()) {
+                    u.snotices = set;
+                    out.push(set, b's', None);
+                }
+            }
+            (b'w', set) => {
+                if u.wallops != set {
+                    u.wallops = set;
+                    out.push(set, b'w', None);
                 }
             }
             _ => unknown = true,
@@ -111,6 +146,9 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
     let args: Vec<Vec<u8>> = p[2..].iter().map(|a| a.clone().into_bytes()).collect();
     let changes = parse_channel_modes(modestr.as_bytes(), &args, &s.chanmodes, &s.prefix);
     let actor = ch.ranks(uid);
+    // Operators may do anything here (override), which is announced.
+    let oper = s.user(uid).oper.is_some();
+    let mut overridden = false;
     let prefix = s.user(uid).prefix();
     let now_unix = s.now.unix();
     let limits = s.config.limits.clone();
@@ -156,8 +194,11 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
             && !change.set
             && arg.as_deref().and_then(|n| s.find_nick(n)) == Some(uid);
         if !self_demote && !actor.is_some_and(|r| r.at_least(required)) {
-            need_privs = true;
-            continue;
+            if !oper {
+                need_privs = true;
+                continue;
+            }
+            overridden = true;
         }
         if arg.is_some() {
             if with_param >= limits.modes_per_command {
@@ -190,8 +231,11 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
             // ops).
             if !change.set && target != uid && !rank::can_demote(actor.unwrap_or_default(), *ranks)
             {
-                need_privs = true;
-                continue;
+                if !oper {
+                    need_privs = true;
+                    continue;
+                }
+                overridden = true;
             }
             if ranks.set(r.rank, change.set) {
                 out.push(change.set, letter, Some(target_nick));
@@ -301,8 +345,15 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
                 channel: name.clone(),
             });
         }
-        let mut params = vec![name, out.letters];
+        let mut params = vec![name.clone(), out.letters];
         params.extend(out.args);
+        if overridden {
+            let nick = s.user(uid).nick().to_string();
+            let what = params[1..].join(" ");
+            s.server_notice(&format!(
+                "{nick} used operator override on {name}: MODE {what}"
+            ));
+        }
         let event = s.event_from(uid, "MODE", params);
         let to = s.channel_sessions(&k, None);
         s.deliver(&event, to);

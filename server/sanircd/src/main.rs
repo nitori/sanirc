@@ -3,19 +3,25 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use clap::Parser;
 use sanircd_config::{Config, MotdSection, TlsSection};
-use sanircd_core::{Limits, Server, ServerConfig};
+use sanircd_core::password::{self, HashCost};
+use sanircd_core::{Limits, OperConfig, Reload, Reloader, Server, ServerConfig};
 use sanircd_services::{Services, ServicesConfig};
 use sanircd_store::Store;
 
 /// The settings come from the config file (`sanircd.toml`, see
 /// `sanircd.example.toml`); the flags override single settings in it.
-#[derive(Parser)]
+#[derive(Clone, Parser)]
 #[command(version, about = "sanircd, an IRC server")]
 struct Args {
+    /// Read a password from stdin, print its argon2 hash (for an [[oper]]
+    /// entry's password) and exit.
+    #[arg(long)]
+    hash_password: bool,
     /// The config file. Default: sanircd.toml in the working directory, if
     /// there is one (otherwise the defaults are used).
     #[arg(long)]
@@ -173,6 +179,75 @@ fn tls_setup(
     }
 }
 
+/// The `[[oper]]` entries, for the core.
+fn opers(config: &Config) -> Vec<OperConfig> {
+    config
+        .opers
+        .iter()
+        .map(|o| OperConfig {
+            name: o.name.clone(),
+            password_hash: o.password.clone(),
+            hosts: o.hosts.clone(),
+        })
+        .collect()
+}
+
+/// How REHASH reads the configuration again: the same file and flags as at
+/// startup. What can change while running is applied (MOTD, limits,
+/// operators); other changes are reported as needing a restart.
+fn reloader(args: Args, startup: Config) -> Reloader {
+    Arc::new(move || {
+        let (mut fresh, path) = load_config(&args)?;
+        let dir = path
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        apply_flags(&mut fresh, &args, &dir);
+        let motd = fresh.motd_lines().map_err(|e| e.to_string())?;
+        let restart_needed = [
+            ("[server]", fresh.server != startup.server),
+            ("[listen]", fresh.listen != startup.listen),
+            ("[tls]", fresh.tls != startup.tls),
+            ("[services]", fresh.services != startup.services),
+            ("[log]", fresh.log != startup.log),
+        ]
+        .into_iter()
+        .filter(|(_, changed)| *changed)
+        .map(|(section, _)| section.to_string())
+        .collect();
+        for oper in fresh.opers.iter().filter(|o| o.hosts.is_empty()) {
+            log::warn!("[[oper]] {}: no hosts, so it can't be used", oper.name);
+        }
+        Ok(Reload {
+            motd,
+            limits: limits(&fresh),
+            opers: opers(&fresh),
+            restart_needed,
+        })
+    })
+}
+
+/// `--hash-password`: one line from stdin, its hash to stdout.
+fn hash_password() -> ExitCode {
+    use std::io::{BufRead, IsTerminal, Write};
+    if std::io::stdin().is_terminal() {
+        eprint!("Password (shown as you type): ");
+        let _ = std::io::stderr().flush();
+    }
+    let mut line = String::new();
+    if let Err(e) = std::io::stdin().lock().read_line(&mut line) {
+        eprintln!("sanircd: {e}");
+        return ExitCode::FAILURE;
+    }
+    let password = line.trim_end_matches(['\r', '\n']);
+    if password.is_empty() {
+        eprintln!("sanircd: no password given");
+        return ExitCode::FAILURE;
+    }
+    println!("{}", password::hash(password, HashCost::Default));
+    ExitCode::SUCCESS
+}
+
 /// The config's `[limits]` over the defaults.
 fn limits(config: &Config) -> Limits {
     let l = &config.limits;
@@ -218,6 +293,9 @@ fn start_log(flag: Option<&str>, config: Option<&str>) -> Option<flexi_logger::L
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
+    if args.hash_password {
+        return hash_password();
+    }
     // Before logging starts: its level may come from the file.
     let (mut config, config_path) = match load_config(&args) {
         Ok(loaded) => loaded,
@@ -261,6 +339,13 @@ async fn main() -> ExitCode {
     );
     server_config.motd = motd;
     server_config.limits = limits(&config);
+    server_config.opers = opers(&config);
+    for oper in config.opers.iter().filter(|o| o.hosts.is_empty()) {
+        log::warn!(
+            "[[oper]] {}: no hosts, so it can't be used (\"*@*\" allows any host)",
+            oper.name
+        );
+    }
 
     // All services state is loaded before the server listens, so ranks and
     // accounts are right from the first client on.
@@ -285,13 +370,18 @@ async fn main() -> ExitCode {
         ..ServicesConfig::default()
     };
     let services = Services::new(services_config, store.clone(), snapshot);
-    let server = match Server::with_modules(server_config, vec![Box::new(services)]) {
+    let mut server = match Server::with_modules(server_config, vec![Box::new(services)]) {
         Ok(server) => server,
         Err(e) => {
             log::error!("can't set up the server: {e}");
             return ExitCode::FAILURE;
         }
     };
+    let file = config_path.as_ref().map_or_else(
+        || sanircd_config::DEFAULT_PATH.to_string(),
+        |p| p.display().to_string(),
+    );
+    server.set_reloader(file, reloader(args.clone(), config.clone()));
 
     let listeners = match sanircd_net::bind(&config.listen.plain, &tls_addrs, tls.as_ref()).await {
         Ok(l) => l,

@@ -10,7 +10,7 @@ ring = "0.17.14"
 # PEM parsing (`PemObject`).
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
-tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 # ring, like the client: no extra build tools on Windows.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 

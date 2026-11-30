@@ -55,6 +55,9 @@ pub fn setname(srv: &mut Server, id: SessionId, p: &[String]) {
 /// `H` (here) or `G` (gone), plus the channel rank's symbol(s).
 fn who_flags(u: &User, ranks: Option<Ranks>, all_prefixes: bool) -> String {
     let mut flags = String::from(if u.away.is_some() { "G" } else { "H" });
+    if u.oper.is_some() {
+        flags.push('*');
+    }
     if let Some(r) = ranks {
         flags.push_str(&r.prefix(all_prefixes));
     }
@@ -159,6 +162,7 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
         .collect();
     let away = u.away.clone();
     let account = u.account.clone();
+    let oper = u.oper.is_some();
     // Pseudo-users have no connection to speak of.
     let secure = !u.sessions.is_empty()
         && u.sessions
@@ -185,6 +189,9 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
         RPL_WHOISSERVER,
         [nick.as_str(), server.as_str(), info.as_str()],
     );
+    if oper {
+        s.numeric(id, RPL_WHOISOPERATOR, [nick.as_str(), "is an IRC operator"]);
+    }
     if secure {
         s.numeric(
             id,

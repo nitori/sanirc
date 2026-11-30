@@ -7,6 +7,7 @@
 mod channel;
 mod message;
 mod mode;
+mod oper;
 mod query;
 mod registration;
 
@@ -16,6 +17,7 @@ use crate::caps::{self, CapId, MESSAGE_TAGS, SETNAME};
 use crate::core::Core;
 use crate::server::{Server, SessionId};
 
+pub use oper::{job_done as core_job_done, start_rehash};
 pub use registration::{change_nick, try_register};
 
 type Handler = fn(&mut Server, SessionId, &[String]);
@@ -53,6 +55,12 @@ pub const CORE_COMMANDS: &[(&str, usize, bool, Option<CapId>, Handler)] = &[
     ("USERHOST", 1, false, None, query::userhost),
     ("MOTD", 0, false, None, query::motd),
     ("LUSERS", 0, false, None, query::lusers),
+    // Operators.
+    ("OPER", 2, false, None, oper::oper),
+    ("KILL", 1, false, None, oper::kill),
+    ("WALLOPS", 1, false, None, oper::wallops),
+    ("REHASH", 0, false, None, oper::rehash),
+    ("DIE", 0, false, None, oper::die),
 ];
 
 pub fn unknown(core: &mut Core, id: SessionId, verb: &str) {

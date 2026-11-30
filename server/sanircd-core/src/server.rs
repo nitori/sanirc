@@ -12,7 +12,7 @@ use sanirc_proto::{Command, Message, Tags};
 use crate::caps::CapId;
 use crate::commands;
 use crate::config::ServerConfig;
-use crate::core::{Core, key};
+use crate::core::{Core, JobOwner, key};
 use crate::module::{ChannelState, Ctx, HookCall, Job, JobResult, Module, Refusal};
 use crate::session::Session;
 use crate::user::host_of;
@@ -57,6 +57,9 @@ pub enum Output {
     /// Run this outside the core and report the result with
     /// [`Server::job_done`].
     Job { id: JobId, job: Job },
+    /// An operator asked the server to stop (`DIE`): shut down as for a
+    /// signal.
+    Shutdown { reason: String },
 }
 
 impl fmt::Debug for Output {
@@ -70,6 +73,9 @@ impl fmt::Debug for Output {
             Output::Close { session } => f.debug_struct("Close").field("session", session).finish(),
             Output::Log(text) => f.debug_tuple("Log").field(text).finish(),
             Output::Job { id, .. } => f.debug_struct("Job").field("id", id).finish(),
+            Output::Shutdown { reason } => {
+                f.debug_struct("Shutdown").field("reason", reason).finish()
+            }
         }
     }
 }
@@ -190,6 +196,19 @@ impl Server {
         &self.core.config
     }
 
+    /// How `REHASH` reads the configuration again. Without one, REHASH
+    /// can't reload anything.
+    /// `file`: the configuration file's name, as `382` shows it.
+    pub fn set_reloader(&mut self, file: impl Into<String>, reloader: crate::config::Reloader) {
+        self.core.reloader = Some((file.into(), reloader));
+    }
+
+    /// Reload the configuration as `REHASH` does, e.g. on SIGHUP.
+    pub fn rehash(&mut self, now: Time) {
+        self.core.now = now;
+        commands::start_rehash(&mut self.core, None);
+    }
+
     /// A new connection from `ip`, over TLS or not.
     pub fn connected(&mut self, id: SessionId, ip: IpAddr, tls: bool, now: Time) {
         self.core.now = now;
@@ -240,14 +259,20 @@ impl Server {
     pub fn job_done(&mut self, id: JobId, result: JobResult, now: Time) {
         self.core.now = now;
         let label = self.core.take_job_label(id);
-        if let Some(module) = self.core.jobs.remove(&id) {
-            let (start, first_job) = (self.core.out.len(), self.core.next_job_id());
-            let mut ctx = Ctx::new(&mut self.core, module);
-            self.modules[module].on_job_done(&mut ctx, id, result);
-            self.run_hooks();
-            if let Some(label) = label {
-                self.core.finish_label(label, start, first_job);
+        let Some(owner) = self.core.jobs.remove(&id) else {
+            return;
+        };
+        let (start, first_job) = (self.core.out.len(), self.core.next_job_id());
+        match owner {
+            JobOwner::Module(module) => {
+                let mut ctx = Ctx::new(&mut self.core, module);
+                self.modules[module].on_job_done(&mut ctx, id, result);
             }
+            JobOwner::Core(job) => commands::core_job_done(self, job, result),
+        }
+        self.run_hooks();
+        if let Some(label) = label {
+            self.core.finish_label(label, start, first_job);
         }
     }
 

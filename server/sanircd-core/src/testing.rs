@@ -7,6 +7,7 @@
 //! ```text
 //! config [k=v …]     start a new server: name=irc.test network=Test
 //!                    limits: nicklen, chanlimit, maxlist, modes, targets;
+//!                    oper=name:password:mask[,mask…] adds an operator;
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
 //!                    of the line
@@ -95,6 +96,8 @@ pub struct Harness {
     received: HashMap<SessionId, VecDeque<String>>,
     closed: HashSet<SessionId>,
     jobs: VecDeque<(JobId, Job)>,
+    /// The server asked to be shut down (`DIE`), with this reason.
+    pub shutdown_requested: Option<String>,
 }
 
 impl Harness {
@@ -123,6 +126,27 @@ impl Harness {
                 "maxlist" => config.limits.max_list = num()?,
                 "modes" => config.limits.modes_per_command = num()?,
                 "targets" => config.limits.max_targets = num()?,
+                // An operator: name:password:mask[,mask…] (no masks: unusable).
+                "oper" => {
+                    let mut parts = v.splitn(3, ':');
+                    let (Some(name), Some(password), Some(masks)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        return Err(format!("oper: name:password:masks, not {v:?}"));
+                    };
+                    config.opers.push(crate::config::OperConfig {
+                        name: name.into(),
+                        password_hash: crate::password::hash(
+                            password,
+                            crate::password::HashCost::Test,
+                        ),
+                        hosts: masks
+                            .split(',')
+                            .filter(|m| !m.is_empty())
+                            .map(String::from)
+                            .collect(),
+                    });
+                }
                 _ => return Err(format!("unknown config key {k:?}")),
             }
         }
@@ -139,6 +163,7 @@ impl Harness {
             received: HashMap::new(),
             closed: HashSet::new(),
             jobs: VecDeque::new(),
+            shutdown_requested: None,
         }
     }
 
@@ -169,6 +194,7 @@ impl Harness {
                 }
                 Output::Job { id, job } => self.jobs.push_back((id, job)),
                 Output::Log(_) => {}
+                Output::Shutdown { reason } => self.shutdown_requested = Some(reason),
             }
         }
     }

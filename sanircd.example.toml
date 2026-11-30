@@ -73,6 +73,17 @@ guard_delay = 30
 max_failed_logins = 5
 min_password_len = 8
 
+# Operators: `/oper <name> <password>` from a matching host. The name is
+# only for OPER (not a nick or an account). The password is an argon2 hash:
+#   echo 'my password' | sanircd --hash-password
+# hosts is required: user@host masks ("*@*" for anywhere); [] disables the
+# entry. All operators can do the same: KILL, WALLOPS, REHASH (reload this
+# file), DIE, and override channel ranks. Repeat the section for more.
+# [[oper]]
+# name = "admin"
+# password = "$argon2id$v=19$m=19456,t=2,p=1$…"
+# hosts = ["*@127.0.0.1"]
+
 [log]
 # off, error, warn, info, debug, trace; or per module, e.g.
 # "warn,sanircd_net=debug". $SANIRCD_LOG and --log-level win over this.

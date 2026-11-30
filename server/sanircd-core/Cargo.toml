@@ -8,6 +8,9 @@ edition.workspace = true
 testing = []
 
 [dependencies]
+argon2 = "0.5.3"
+# Salts from the OS RNG.
+password-hash = { version = "0.5.0", features = ["getrandom"] }
 sanirc-proto = { version = "0.1.0", path = "../../shared/sanirc-proto" }
 
 [dev-dependencies]

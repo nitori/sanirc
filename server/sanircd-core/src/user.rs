@@ -22,6 +22,12 @@ pub struct User {
     pub away: Option<String>,
     /// User mode `+i`.
     pub invisible: bool,
+    /// An operator (user mode `+o`), with the `[[oper]]` entry it used.
+    pub oper: Option<String>,
+    /// User mode `+s`: gets server notices (operators only).
+    pub snotices: bool,
+    /// User mode `+w`: gets WALLOPS.
+    pub wallops: bool,
     /// Channels joined, in join order.
     pub channels: Vec<IrcKey>,
     /// The connections behind this user; empty for pseudo-users.
@@ -46,6 +52,9 @@ impl User {
             registered: false,
             away: None,
             invisible: false,
+            oper: None,
+            snotices: false,
+            wallops: false,
             channels: Vec::new(),
             sessions: Vec::new(),
             signon: 0,

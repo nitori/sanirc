@@ -5345,6 +5345,8 @@ dependencies = [
 name = "sanircd-core"
 version = "0.1.0"
 dependencies = [
+ "argon2",
+ "password-hash",
  "sanirc-proto",
  "sanircd-core",
 ]
@@ -5367,9 +5369,7 @@ dependencies = [
 name = "sanircd-services"
 version = "0.1.0"
 dependencies = [
- "argon2",
  "base64",
- "password-hash",
  "sanircd-core",
  "sanircd-store",
  "tempfile",

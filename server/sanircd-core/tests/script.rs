@@ -331,3 +331,124 @@ fn tags_the_encoder_cant_write_are_dropped() {
         ["@msgid=6b49d200-1;+ok=2 :alice!~alice@192.0.2.1 TAGMSG bob"]
     );
 }
+
+/// An operator `alice` (password `pw`) on a server whose next reload returns
+/// what `next` holds.
+fn oper_server(
+    reloader: bool,
+) -> (
+    Harness,
+    std::sync::Arc<std::sync::Mutex<Result<sanircd_core::Reload, String>>>,
+) {
+    use sanircd_core::password::{HashCost, hash};
+    use std::sync::{Arc, Mutex};
+    let mut config = ServerConfig::new("irc.test", "Test", START_UNIX);
+    config.opers.push(sanircd_core::OperConfig {
+        name: "admin".into(),
+        password_hash: hash("pw", HashCost::Test),
+        hosts: vec!["*@*".into()],
+    });
+    let next = Arc::new(Mutex::new(Err("nothing set".to_string())));
+    let mut server = Server::new(config);
+    if reloader {
+        let source = Arc::clone(&next);
+        server.set_reloader(
+            "test.toml",
+            Arc::new(move || source.lock().unwrap().clone()),
+        );
+    }
+    let mut h = Harness::with_server(server);
+    h.step("connect a 192.0.2.1").unwrap();
+    h.step("register a alice").unwrap();
+    h.send("a", "OPER admin pw").unwrap();
+    h.step("J: run").unwrap();
+    h.queue("a").unwrap().clear();
+    (h, next)
+}
+
+fn drain(h: &mut Harness, c: &str) -> Vec<String> {
+    h.queue(c).unwrap().drain(..).collect()
+}
+
+#[test]
+fn rehash_applies_or_reports() {
+    use sanircd_core::password::{HashCost, hash};
+    let (mut h, next) = oper_server(true);
+    // A broken file changes nothing.
+    *next.lock().unwrap() = Err("test.toml: line 3: unknown field `nmae`".into());
+    h.send("a", "REHASH").unwrap();
+    assert_eq!(
+        drain(&mut h, "a"),
+        [":irc.test 382 alice test.toml :Rehashing"]
+    );
+    h.step("J: run").unwrap();
+    assert_eq!(
+        drain(&mut h, "a"),
+        [
+            ":irc.test NOTICE alice :*** Notice -- Rehash by alice failed, nothing changed: test.toml: line 3: unknown field `nmae`"
+        ]
+    );
+    // A good one: new MOTD and operators; what needs a restart is listed.
+    let admin = h_admin();
+    *next.lock().unwrap() = Ok(sanircd_core::Reload {
+        motd: vec!["Fresh MOTD".into()],
+        limits: sanircd_core::Limits::default(),
+        opers: vec![
+            admin,
+            sanircd_core::OperConfig {
+                name: "second".into(),
+                password_hash: hash("pw2", HashCost::Test),
+                hosts: vec!["*@*".into()],
+            },
+        ],
+        restart_needed: vec!["listen".into(), "tls".into()],
+    });
+    h.send("a", "REHASH").unwrap();
+    h.step("J: run").unwrap();
+    assert_eq!(
+        drain(&mut h, "a")[1],
+        ":irc.test NOTICE alice :*** Notice -- Configuration reloaded by alice; these changes need a restart: listen, tls"
+    );
+    h.send("a", "MOTD").unwrap();
+    assert!(drain(&mut h, "a").contains(&":irc.test 372 alice :- Fresh MOTD".to_string()));
+    h.step("connect b 192.0.2.2").unwrap();
+    h.step("register b bob").unwrap();
+    h.send("b", "OPER second pw2").unwrap();
+    h.step("J: run").unwrap();
+    assert!(
+        drain(&mut h, "b").contains(&":irc.test 381 bob :You are now an IRC operator".to_string())
+    );
+}
+
+/// The test operator entry, as configured by `oper_server`.
+fn h_admin() -> sanircd_core::OperConfig {
+    sanircd_core::OperConfig {
+        name: "admin".into(),
+        password_hash: sanircd_core::password::hash("pw", sanircd_core::password::HashCost::Test),
+        hosts: vec!["*@*".into()],
+    }
+}
+
+#[test]
+fn rehash_without_a_config_file() {
+    let (mut h, _) = oper_server(false);
+    h.send("a", "REHASH").unwrap();
+    assert_eq!(
+        drain(&mut h, "a"),
+        [":irc.test NOTICE alice :*** Notice -- Can't rehash: no configuration file to read"]
+    );
+    h.step("J!").unwrap();
+}
+
+#[test]
+fn die_asks_the_driver_to_shut_down() {
+    let (mut h, _) = oper_server(true);
+    h.send("a", "DIE :maintenance").unwrap();
+    assert_eq!(
+        drain(&mut h, "a"),
+        [
+            ":irc.test NOTICE alice :*** Notice -- alice (~alice@192.0.2.1) is shutting the server down (maintenance)"
+        ]
+    );
+    assert_eq!(h.shutdown_requested.as_deref(), Some("maintenance"));
+}

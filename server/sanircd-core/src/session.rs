@@ -24,6 +24,8 @@ pub struct Session {
     pub last_recv: Instant,
     /// When the server's PING went out, while unanswered.
     pub ping_sent: Option<Instant>,
+    /// An OPER password check is running for this session.
+    pub oper_pending: bool,
 }
 
 impl Session {
@@ -39,6 +41,7 @@ impl Session {
             connected_at: now,
             last_recv: now,
             ping_sent: None,
+            oper_pending: false,
         }
     }
 }

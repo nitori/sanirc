@@ -58,6 +58,22 @@ impl Hasher for IdHasher {
 pub type IdMap<K, V> = HashMap<K, V, BuildHasherDefault<IdHasher>>;
 pub type IdSet<K> = HashSet<K, BuildHasherDefault<IdHasher>>;
 
+/// Who started a job.
+pub enum JobOwner {
+    Module(usize),
+    Core(CoreJob),
+}
+
+/// The core's own jobs.
+pub enum CoreJob {
+    /// Checking an OPER password; the result is a `bool`.
+    Oper { session: SessionId, name: String },
+    /// Reading the configuration again; the result is a
+    /// `Result<Reload, String>`. `by`: the operator's session (`None`:
+    /// SIGHUP).
+    Rehash { by: Option<SessionId> },
+}
+
 /// Registered users (pseudo-users not included), kept up to date for LUSERS.
 #[derive(Default)]
 pub struct Counts {
@@ -87,8 +103,10 @@ pub struct Core {
     /// Module notifications, run after the current input (so nothing
     /// re-enters a module while it is running).
     pub hooks: VecDeque<HookCall>,
-    /// Which module started each pending job.
-    pub jobs: HashMap<JobId, usize>,
+    /// Who started each pending job, and so gets its result.
+    pub jobs: HashMap<JobId, JobOwner>,
+    /// Reads the configuration again for `REHASH`, with the file's name.
+    pub reloader: Option<(String, crate::config::Reloader)>,
     /// Module timers: (when, sequence, module, token), earliest first.
     timers: BinaryHeap<Reverse<(Instant, u64, usize, u64)>>,
     next_timer: u64,
@@ -124,6 +142,7 @@ impl Core {
             out: VecDeque::new(),
             hooks: VecDeque::new(),
             jobs: HashMap::new(),
+            reloader: None,
             timers: BinaryHeap::new(),
             next_timer: 0,
             next_user: 1,
@@ -283,9 +302,13 @@ impl Core {
     }
 
     pub fn spawn_job(&mut self, module: usize, job: Job) -> JobId {
+        self.spawn_job_for(JobOwner::Module(module), job)
+    }
+
+    pub fn spawn_job_for(&mut self, owner: JobOwner, job: Job) -> JobId {
         let id = JobId(self.next_job);
         self.next_job += 1;
-        self.jobs.insert(id, module);
+        self.jobs.insert(id, owner);
         self.out.push_back(Output::Job { id, job });
         id
     }

@@ -27,6 +27,22 @@ pub struct Config {
     pub limits: LimitsSection,
     pub services: ServicesSection,
     pub log: LogSection,
+    /// `[[oper]]` entries: who may become an operator.
+    #[serde(rename = "oper")]
+    pub opers: Vec<OperSection>,
+}
+
+/// One `[[oper]]` entry: `OPER <name> <password>` from a matching host.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OperSection {
+    /// What `OPER` asks for; not a nick or an account.
+    pub name: String,
+    /// An argon2 hash (`$argon2id$…`), from `sanircd --hash-password`.
+    pub password: String,
+    /// `user@host` masks the operator may connect from. Required: `[]`
+    /// makes the entry unusable, `["*@*"]` allows any host.
+    pub hosts: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -235,6 +251,28 @@ impl Config {
         if self.services.max_failed_logins == 0 {
             return Err("services.max_failed_logins must be at least 1".into());
         }
+        let mut names = std::collections::HashSet::new();
+        for oper in &self.opers {
+            let name = &oper.name;
+            if !is_token(name) {
+                return Err(format!(
+                    "[[oper]] name = {name:?}: use letters, digits, '.', '-' and '_' only"
+                ));
+            }
+            if !names.insert(name) {
+                return Err(format!("[[oper]] {name:?} is there twice"));
+            }
+            if !oper.password.starts_with("$argon2") {
+                return Err(format!(
+                    "[[oper]] {name:?}: password must be an argon2 hash (make one with sanircd --hash-password)"
+                ));
+            }
+            if let Some(mask) = oper.hosts.iter().find(|m| !m.contains('@')) {
+                return Err(format!(
+                    "[[oper]] {name:?}: host mask {mask:?} needs a user part, e.g. \"*@{mask}\""
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -321,6 +359,35 @@ mod tests {
         assert!(err.message.contains("ping_interval"), "{err}");
         let err = Config::parse("[tls]\ncert = \"c.pem\"\n").unwrap_err();
         assert!(err.message.contains("key"), "{err}");
+    }
+
+    #[test]
+    fn opers() {
+        let hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNo";
+        let entry = |name: &str, password: &str, hosts: &str| {
+            format!("[[oper]]\nname = \"{name}\"\npassword = \"{password}\"\nhosts = {hosts}\n")
+        };
+        let config = Config::parse(&format!(
+            "{}{}",
+            entry("admin", hash, r#"["*@127.0.0.1"]"#),
+            entry("off", hash, "[]")
+        ))
+        .unwrap();
+        assert_eq!(config.opers.len(), 2);
+        assert_eq!(config.opers[0].hosts, ["*@127.0.0.1"]);
+        assert!(config.opers[1].hosts.is_empty());
+        // hosts is required.
+        let err =
+            Config::parse(&format!("[[oper]]\nname = \"a\"\npassword = \"{hash}\"\n")).unwrap_err();
+        assert!(err.message.contains("hosts"), "{err}");
+        let err = Config::parse(&entry("admin", "secret", "[]")).unwrap_err();
+        assert!(err.message.contains("argon2"), "{err}");
+        let err = Config::parse(&entry("admin", hash, r#"["127.0.0.1"]"#)).unwrap_err();
+        assert!(err.message.contains("*@127.0.0.1"), "{err}");
+        let err = Config::parse(&entry("a b", hash, "[]")).unwrap_err();
+        assert!(err.message.contains("name"), "{err}");
+        let twice = format!("{}{}", entry("a", hash, "[]"), entry("a", hash, "[]"));
+        assert!(Config::parse(&twice).unwrap_err().message.contains("twice"));
     }
 
     #[test]

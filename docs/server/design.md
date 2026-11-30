@@ -90,8 +90,33 @@ defined in one table that also produces `CHANMODES` for ISUPPORT.
 
 ### Server operators
 
-`OPER` with credentials from the config file, `KILL`, server notices for operators, and config reload
-without a restart. Detailed operator tooling (K-lines, etc.) comes later.
+Done. Operators come from `[[oper]]` entries in `sanircd.toml`:
+
+- **Entries.** Each has a `name` (only for `OPER`, not a nick or an account), an argon2 `password` hash (made
+  with `sanircd --hash-password`), and required `hosts`: `user@host` masks the operator may connect from.
+  `[]` disables the entry; `["*@*"]` allows any host.
+- **OPER.**
+  - No matching name and host: `491`, without saying which part was wrong.
+  - Otherwise the password is checked as a job, off the core thread.
+  - Success: `381` and user modes `+o` and `+s`.
+- **Privileges.** All operators are equal:
+  - `KILL` (not services' pseudo-users);
+  - `WALLOPS` to users with `+w`;
+  - `REHASH`, also on SIGHUP on Unix;
+  - `DIE`, the same shutdown as Ctrl-C;
+  - **channel override:** MODE, KICK, TOPIC and INVITE in any channel, even without being in it. Joining
+    through `+i`/`+k`/`+l`/bans isn't part of it.
+- **User modes.** `+o` only comes from OPER, and `-o` takes `+s` along. `+s` is for operators only; `+w` is for
+  anyone.
+- **Server notices** go to users with `+s`: OPER (success and failure), KILL, REHASH, DIE, and every override
+  that was actually needed. Connections aren't announced (too noisy).
+- **REHASH** re-reads the same file with the same command-line flags.
+  - Applied at once: MOTD, limits, operators.
+  - Changes to `[server]`, `[listen]`, `[tls]`, `[services]` and `[log]` are listed as needing a restart.
+  - A broken file changes nothing, and the error is in the notice.
+- **Queries.** WHOIS shows `313`, WHO the `*` flag, and LUSERS counts operators (`252`).
+
+K-lines and other ban tooling come with the M4 protections.
 
 ## Architecture
 
@@ -471,7 +496,7 @@ swappable.
 features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
 the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
-**Status:** M0 and M1 are done. Config reload (`REHASH`) isn't there yet. Per-IP connection
+**Status:** M0 and M1 are done. Per-IP connection
 limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
 second).
 
@@ -498,7 +523,8 @@ commands specced with them (`REGISTER`, `SETNAME`); `batch` has no other users y
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
 PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
-state; owner and admin ranks; everything durable in `sanircd-store`. TLS and the config file are done too.
+state; owner and admin ranks; everything durable in `sanircd-store`. TLS, the config file and operators (see
+[Server operators](#server-operators)) are done too.
 
 ## Open questions
 

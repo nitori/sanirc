@@ -39,6 +39,7 @@ const TEXT_VERBS: &[(&str, usize)] = &[
     ("QUIT", 0),
     ("SETNAME", 0),
     ("TOPIC", 1),
+    ("WALLOPS", 0),
 ];
 
 /// Numerics whose last parameter is a value, not text: no forced `:`.
@@ -226,6 +227,25 @@ impl Core {
         let mut event = self.user_event(&prefix, verb, params);
         event.account = account;
         event
+    }
+
+    /// A server notice (`*** Notice -- …`) to every user with `+s`, and the
+    /// log.
+    pub(crate) fn server_notice(&mut self, text: &str) {
+        self.log(format!("server notice: {text}"));
+        let mut to: Vec<(UserId, String, Vec<SessionId>)> = self
+            .users
+            .values()
+            .filter(|u| u.snotices)
+            .map(|u| (u.id, u.nick().to_string(), u.sessions.clone()))
+            .collect();
+        to.sort_unstable_by_key(|(id, ..)| *id);
+        let line = format!("*** Notice -- {text}");
+        for (_, nick, sessions) in to {
+            for session in sessions {
+                self.reply(session, None, "NOTICE", [nick.as_str(), line.as_str()]);
+            }
+        }
     }
 
     /// `:prefix JOIN #chan`, with account and real name for `extended-join`.
@@ -476,6 +496,14 @@ impl Core {
                 "There are {visible} users and {invisible} invisible on 1 servers"
             )],
         );
+        let opers = self.users.values().filter(|u| u.oper.is_some()).count();
+        if opers > 0 {
+            self.numeric(
+                id,
+                RPL_LUSEROP,
+                [opers.to_string(), "operator(s) online".into()],
+            );
+        }
         self.numeric(
             id,
             RPL_LUSERCHANNELS,

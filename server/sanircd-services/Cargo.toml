@@ -4,10 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-argon2 = "0.5.3"
 base64 = "0.22.1"
-# Salts from the OS RNG.
-password-hash = { version = "0.5.0", features = ["getrandom"] }
 sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
 sanircd-store = { version = "0.1.0", path = "../sanircd-store" }
 

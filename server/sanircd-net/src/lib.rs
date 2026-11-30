@@ -253,6 +253,9 @@ async fn core_loop(
 ) {
     let mut conns: HashMap<SessionId, Conn> = HashMap::new();
     let mut shutdown = std::pin::pin!(shutdown);
+    // SIGHUP reloads the configuration, like REHASH.
+    #[cfg(unix)]
+    let mut hangups = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     loop {
         let deadline = server.next_deadline();
         let timer = async {
@@ -261,11 +264,18 @@ async fn core_loop(
                 None => std::future::pending().await,
             }
         };
+        let hangup = async {
+            #[cfg(unix)]
+            if let Some(h) = &mut hangups {
+                h.recv().await;
+                return;
+            }
+            std::future::pending::<()>().await
+        };
         tokio::select! {
             () = &mut shutdown => {
                 log::info!("shutting down");
-                server.shutdown("Server shutting down");
-                flush(&mut server, &mut conns, &jobs);
+                stop(&mut server, &mut conns, &jobs);
                 return;
             }
             input = rx.recv() => match input {
@@ -273,9 +283,23 @@ async fn core_loop(
                 None => return,
             },
             () = timer => server.timeout(now()),
+            () = hangup => {
+                log::info!("SIGHUP: reloading the configuration");
+                server.rehash(now());
+            }
         }
-        flush(&mut server, &mut conns, &jobs);
+        // An operator's DIE.
+        if let Some(reason) = flush(&mut server, &mut conns, &jobs) {
+            log::info!("shutting down: DIE ({reason})");
+            stop(&mut server, &mut conns, &jobs);
+            return;
+        }
     }
+}
+
+fn stop(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc::Sender<Input>) {
+    server.shutdown("Server shutting down");
+    flush(server, conns, jobs);
 }
 
 fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Input) {
@@ -309,8 +333,14 @@ fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Inpu
 
 /// Carry out the server's outputs. A client whose queue is full is cut off
 /// at once ("SendQ exceeded"). Jobs run on the blocking thread pool; their
-/// results come back as inputs.
-fn flush(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc::Sender<Input>) {
+/// results come back as inputs. Returns the reason if an operator asked the
+/// server to shut down.
+fn flush(
+    server: &mut Server,
+    conns: &mut HashMap<SessionId, Conn>,
+    jobs: &mpsc::Sender<Input>,
+) -> Option<String> {
+    let mut die = None;
     while let Some(out) = server.poll_output() {
         match out {
             Output::Send { to, line } => {
@@ -333,6 +363,7 @@ fn flush(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc:
                 }
             }
             Output::Log(text) => log::info!("{text}"),
+            Output::Shutdown { reason } => die = Some(reason),
             Output::Job { id, job } => {
                 let jobs = jobs.clone();
                 tokio::spawn(async move {
@@ -346,6 +377,7 @@ fn flush(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc:
             }
         }
     }
+    die
 }
 
 /// Fakelag: a token bucket. Lines beyond the burst wait instead of being
