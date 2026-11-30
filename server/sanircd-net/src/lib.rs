@@ -17,14 +17,15 @@ use std::time::{Duration, Instant, SystemTime};
 use sanircd_core::proto::{LineBuffer, Message, ParseError};
 use sanircd_core::{ClientId, Output, Server, Time};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
-use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
 
 /// Lines queued for one client before it counts as not keeping up.
 const SENDQ_LINES: usize = 1024;
-/// The framer's hard cap: tags (8191) plus a message (512). Longer lines are
-/// dropped by the framer.
+/// The hard cap on one line: tags (8191) plus a message (512). A client going
+/// past it without a line end is disconnected; only lines between
+/// [`MAX_BODY`] and this get a `417` and are survivable.
 const FRAME_MAX: usize = 8191 + 512;
 /// The message without tags, CRLF excluded.
 const MAX_BODY: usize = 510;
@@ -36,6 +37,9 @@ const FAKELAG_BURST: f64 = 10.0;
 const FAKELAG_RATE: f64 = 2.0;
 /// Stop reading while this many lines wait for fakelag.
 const PENDING_MAX: usize = 32;
+/// How long a connection closed with `ERROR` keeps reading (and discarding)
+/// before it closes for good.
+const LINGER: Duration = Duration::from_secs(2);
 /// How long shutdown waits for connections to write their last lines.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
@@ -336,6 +340,21 @@ async fn write_line(w: &mut BufWriter<OwnedWriteHalf>, line: &[u8]) -> io::Resul
     w.write_all(line).await
 }
 
+/// After sending `ERROR` and shutting down the write side, read and discard
+/// until the client closes (at most [`LINGER`]). Closing a socket with unread
+/// data makes the OS send a reset, and the client might lose the `ERROR`
+/// before reading it.
+async fn linger(rd: &mut OwnedReadHalf, buf: &mut [u8]) {
+    let drain = async {
+        while let Ok(n) = rd.read(buf).await {
+            if n == 0 {
+                break;
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, drain).await;
+}
+
 async fn connection(
     stream: TcpStream,
     id: ClientId,
@@ -347,7 +366,6 @@ async fn connection(
     let (mut rd, wr) = stream.into_split();
     let mut wr = BufWriter::new(wr);
     let mut frames = LineBuffer::with_max_len(FRAME_MAX);
-    let mut overflows = 0;
     let mut pending: VecDeque<Line> = VecDeque::new();
     let mut lag = Fakelag::new(Instant::now());
     let mut buf = vec![0u8; 4096];
@@ -369,31 +387,36 @@ async fn connection(
                     Err(e) => break format!("Read error: {e}"),
                 };
                 frames.push(&buf[..n]);
-                let mut bad_utf8 = None;
+                // (ERROR text, disconnect reason)
+                let mut fatal: Option<(String, &str)> = None;
                 while let Some(line) = frames.next_line() {
                     match classify(&line) {
                         Ok(Some(l)) => pending.push_back(l),
                         Ok(None) => {}
                         Err(at) => {
-                            bad_utf8 = Some(at);
+                            fatal = Some((format!("Invalid UTF-8 at byte {at}"), "Invalid UTF-8"));
                             break;
                         }
                     }
                 }
-                while overflows < frames.overflows() {
-                    overflows += 1;
-                    pending.push_back(Line::TooLong);
+                // The framer dropped a line past the hard cap: no honest
+                // client sends that, and reading on would only mean
+                // discarding whatever it keeps sending.
+                if fatal.is_none() && frames.overflows() > 0 {
+                    let text = format!("Line too long (over {FRAME_MAX} bytes)");
+                    fatal = Some((text, "Line too long"));
                 }
-                if let Some(at) = bad_utf8 {
-                    // What came before the bad line still counts.
+                if let Some((text, reason)) = fatal {
+                    // The complete lines before the bad one still count.
                     for line in pending.drain(..) {
                         let _ = tx.send(Input::Line { id, line }).await;
                     }
-                    let error = format!("ERROR :Invalid UTF-8 at byte {at}\r\n");
+                    let error = format!("ERROR :{text}\r\n");
                     let _ = write_line(&mut wr, error.as_bytes()).await;
                     let _ = wr.flush().await;
                     let _ = wr.shutdown().await;
-                    break "Invalid UTF-8".into();
+                    linger(&mut rd, &mut buf).await;
+                    break reason.into();
                 }
                 deliver(&mut pending, &mut lag, &tx, id).await;
             }
@@ -427,6 +450,7 @@ async fn connection(
                 // A closed queue means the core task is gone.
                 if close || (out.is_closed() && out.is_empty()) {
                     let _ = wr.shutdown().await;
+                    linger(&mut rd, &mut buf).await;
                     break "Closed by server".into();
                 }
             }

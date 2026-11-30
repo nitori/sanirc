@@ -209,6 +209,15 @@ before the connection closes. Nothing after the bad line is processed. This is d
 softer `FAIL … INVALID_UTF8` rejection the UTF8ONLY spec allows: a client that sends broken text is buggy, and
 quietly dropping its input hides the bug.
 
+**A line past the hard cap ends the connection too.** A line may be at most 8703 bytes (8191 of tags plus a
+512-byte message). A client that goes past that without a line end gets `ERROR :Line too long (over 8703
+bytes)` the moment it does, and the connection closes. No honest client sends that, and staying connected
+would only mean reading and discarding whatever it keeps sending.
+
+Before closing for good after an `ERROR`, the server keeps reading and discarding for up to 2 seconds. A
+socket closed with unread data makes the OS send a reset, and a client still sending (some systems, Windows
+among them, then discard what was not read yet) could lose the `ERROR` that says why.
+
 **Everything else is tolerated**, as the shared layer already does:
 
 | Input | Handling |
@@ -217,7 +226,7 @@ quietly dropping its input hides the bug.
 | NUL bytes | Stripped. |
 | Tag escapes | Unescaped as the message-tags spec says: an unknown escape drops the backslash, a lone trailing backslash is dropped. |
 | A source prefix from a client | Ignored, as Modern IRC says. The server always uses the client's real source. |
-| Oversized lines | The framer drops a line beyond its hard cap, so a client that never ends a line can't make the buffer grow without bound. Within the cap, a message body over 512 bytes or client tags over the message-tags limit are answered with `417 ERR_INPUTTOOLONG` and not processed. The client stays connected. |
+| Oversized lines | Within the hard cap, a message body over 512 bytes or client tags over the message-tags limit are answered with `417 ERR_INPUTTOOLONG` and not processed. The client stays connected. (Past the hard cap, see above.) |
 | No command | A line with only tags or a source is dropped. |
 
 Protocol errors are not input errors either: an unknown command, too few parameters, a nonexistent target or

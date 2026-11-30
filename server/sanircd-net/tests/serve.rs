@@ -142,21 +142,44 @@ async fn invalid_utf8_ends_the_connection() {
 async fn oversized_lines_get_417() {
     let srv = start().await;
     let mut a = Client::register(srv.addr, "alice").await;
-    // Over 512 bytes, within the framer's cap.
+    // Over 512 bytes, within the hard cap: refused, but survivable.
     a.send(&format!("PRIVMSG alice :{}", "x".repeat(600))).await;
     assert_eq!(
         a.next().await.unwrap(),
         ":irc.test 417 alice :Input line was too long"
     );
-    // Beyond the framer's cap: dropped by the framer, still a 417.
-    a.send(&"y".repeat(20_000)).await;
-    assert_eq!(
-        a.next().await.unwrap(),
-        ":irc.test 417 alice :Input line was too long"
-    );
-    // Still connected.
     a.send("PING :still").await;
     assert_eq!(a.next().await.unwrap(), ":irc.test PONG irc.test :still");
+    srv.stop.send(()).unwrap();
+    srv.task.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn endless_lines_end_the_connection() {
+    let srv = start().await;
+    let mut a = Client::register(srv.addr, "alice").await;
+    let mut b = Client::register(srv.addr, "bob").await;
+    a.send("JOIN #x").await;
+    a.until(" 366 ").await;
+    b.send("JOIN #x").await;
+    b.until(" 366 ").await;
+    // A complete line first, then far more than the hard cap without a line
+    // end, so the client is still sending when the server gives up. (The
+    // server lingers after the ERROR so such a client isn't reset before
+    // reading it. Linux keeps received data readable after a reset, so this
+    // passes there either way; Windows clients would lose it.)
+    b.send("PRIVMSG #x :before").await;
+    b.send_raw(&vec![b'z'; 100_000]).await;
+    assert_eq!(
+        b.next().await.unwrap(),
+        "ERROR :Line too long (over 8703 bytes)"
+    );
+    assert_eq!(b.next().await, None);
+    a.until("PRIVMSG #x :before").await;
+    assert_eq!(
+        a.next().await.unwrap(),
+        ":bob!~bob@127.0.0.1 QUIT :Line too long"
+    );
     srv.stop.send(()).unwrap();
     srv.task.await.unwrap();
 }
