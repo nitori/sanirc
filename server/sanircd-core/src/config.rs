@@ -9,7 +9,7 @@ pub struct ServerConfig {
     pub name: String,
     /// `NETWORK` in ISUPPORT and the welcome message.
     pub network: String,
-    /// Shown in `002`, `004` and WHOIS.
+    /// Shown in `002`, `004`, WHOIS, VERSION and INFO: `sanircd-<major>`.
     pub version: String,
     /// Message of the day, one entry per line. Empty: `422 ERR_NOMOTD`.
     pub motd: Vec<String>,
@@ -19,6 +19,22 @@ pub struct ServerConfig {
     /// Who may become an operator (`OPER`).
     pub opers: Vec<OperConfig>,
     pub connections: ConnectionLimits,
+    /// What ADMIN shows.
+    pub admin: AdminInfo,
+}
+
+/// What ADMIN shows; all optional.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AdminInfo {
+    pub location: Option<String>,
+    pub organisation: Option<String>,
+    pub email: Option<String>,
+}
+
+impl AdminInfo {
+    pub fn is_empty(&self) -> bool {
+        self.location.is_none() && self.organisation.is_none() && self.email.is_none()
+    }
 }
 
 /// Connections per address. IPv6 addresses count per network prefix.
@@ -96,6 +112,7 @@ pub struct Reload {
     pub limits: Limits,
     pub opers: Vec<OperConfig>,
     pub connections: ConnectionLimits,
+    pub admin: AdminInfo,
     /// Settings that changed but only apply after a restart (listeners,
     /// server name, …), for the operators' notice.
     pub restart_needed: Vec<String>,
@@ -110,12 +127,15 @@ impl ServerConfig {
         Self {
             name: name.into(),
             network: network.into(),
-            version: concat!("sanircd-", env!("CARGO_PKG_VERSION")).into(),
+            // The major version only: a minor or patch release with a known
+            // weakness isn't advertised to clients.
+            version: concat!("sanircd-", env!("CARGO_PKG_VERSION_MAJOR")).into(),
             motd: Vec::new(),
             created_unix,
             limits: Limits::default(),
             opers: Vec::new(),
             connections: ConnectionLimits::default(),
+            admin: AdminInfo::default(),
         }
     }
 }
@@ -139,6 +159,10 @@ pub struct Limits {
     pub modes_per_command: usize,
     /// Targets of one PRIVMSG or NOTICE.
     pub max_targets: usize,
+    /// Nicks one user may MONITOR.
+    pub monitor: usize,
+    /// Entries kept for WHOWAS.
+    pub whowas: usize,
     /// Time to complete registration.
     pub registration_timeout: Duration,
     /// Silence after which the server sends a PING.
@@ -161,6 +185,8 @@ impl Default for Limits {
             max_list: 100,
             modes_per_command: 4,
             max_targets: 4,
+            monitor: 100,
+            whowas: 1000,
             registration_timeout: Duration::from_secs(60),
             ping_interval: Duration::from_secs(120),
             ping_timeout: Duration::from_secs(120),

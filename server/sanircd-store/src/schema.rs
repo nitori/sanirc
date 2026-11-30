@@ -58,6 +58,8 @@ const MIGRATIONS: &[&str] = &[
         set_at  INTEGER NOT NULL,
         expires INTEGER
     );",
+    // v4: ban exceptions and invite exceptions next to bans
+    "ALTER TABLE channel_bans ADD COLUMN kind TEXT NOT NULL DEFAULT 'b';",
 ];
 
 /// Opens (creating it if missing), configures and migrates the database.
@@ -142,7 +144,7 @@ fn load_channels(conn: &Connection) -> Result<Vec<ChannelRecord>, StoreError> {
          ORDER BY c.key",
     )?;
     let mut bans = conn.prepare(
-        "SELECT mask, setter, set_at FROM channel_bans WHERE channel = ?1 ORDER BY rowid",
+        "SELECT mask, setter, set_at, kind FROM channel_bans WHERE channel = ?1 ORDER BY rowid",
     )?;
     let mut access = conn.prepare(
         "SELECT a.name, ca.role, ca.added_by, ca.added_at
@@ -170,6 +172,8 @@ fn load_channels(conn: &Connection) -> Result<Vec<ChannelRecord>, StoreError> {
                     key: r.get(8)?,
                     limit: r.get(9)?,
                     bans: Vec::new(),
+                    excepts: Vec::new(),
+                    invex: Vec::new(),
                 },
                 access: Vec::new(),
             };
@@ -178,15 +182,24 @@ fn load_channels(conn: &Connection) -> Result<Vec<ChannelRecord>, StoreError> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut result = Vec::with_capacity(rows.len());
     for (key, mut record) in rows {
-        record.state.bans = bans
+        let entries = bans
             .query_map([&key], |r| {
-                Ok(BanRecord {
+                let kind: String = r.get(3)?;
+                let record = BanRecord {
                     mask: r.get(0)?,
                     setter: r.get(1)?,
                     set_at: r.get(2)?,
-                })
+                };
+                Ok((kind, record))
             })?
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        for (kind, entry) in entries {
+            match kind.as_str() {
+                "e" => record.state.excepts.push(entry),
+                "I" => record.state.invex.push(entry),
+                _ => record.state.bans.push(entry),
+            }
+        }
         record.access = access
             .query_map([&key], |r| {
                 Ok(AccessRecord {

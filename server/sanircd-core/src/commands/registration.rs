@@ -55,8 +55,10 @@ pub fn change_nick(s: &mut Core, uid: UserId, new: &str) -> Result<bool, NickErr
         return Ok(false);
     }
     let old = u.nick.clone();
-    if u.registered {
+    let registered = u.registered;
+    if registered {
         let prefix = u.prefix();
+        s.remember_whowas(uid);
         let event = s.event_from(uid, "NICK", [new]);
         let mut to = s.sessions_of([uid]);
         to.extend(s.sessions_of(s.neighbours(uid)));
@@ -68,11 +70,21 @@ pub fn change_nick(s: &mut Core, uid: UserId, new: &str) -> Result<bool, NickErr
             new: new.to_string(),
         });
     }
-    if let Some(old) = old {
-        s.nicks.remove(&key(&old));
+    if let Some(old) = &old {
+        s.nicks.remove(&key(old));
     }
     s.nicks.insert(key(new), uid);
     s.user_mut(uid).nick = Some(new.to_string());
+    // MONITOR: the old nick is gone, the new one here (a change of case
+    // only is neither).
+    if registered
+        && let Some(old) = old
+        && key(&old) != key(new)
+    {
+        s.monitor_notify(&old, None);
+        let prefix = s.user(uid).prefix();
+        s.monitor_notify(new, Some(&prefix));
+    }
     Ok(true)
 }
 
@@ -146,5 +158,7 @@ pub fn try_register(srv: &mut Server, id: SessionId) {
     let text = format!("{} registered", s.user(uid).prefix());
     s.log(text);
     s.welcome(id);
+    let (nick, prefix) = (s.user(uid).nick().to_string(), s.user(uid).prefix());
+    s.monitor_notify(&nick, Some(&prefix));
     s.hooks.push_back(HookCall::Registered { user: uid });
 }

@@ -1,0 +1,51 @@
+# VERSION (the major version only, then 005 again), TIME, ADMIN, INFO,
+# HELP.
+config oper=admin:pw:*@* admin=Earth|ExampleOrg|admin@example.org
+connect a 192.0.2.1
+register a alice
+a*
+a: VERSION
+a< :irc.test 351 alice sanircd-test irc.test :
+a~ :irc.test 005 alice NAMELEN=150 NETWORK=Test NICKLEN=30 PREFIX=(qaohv)~&@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 TOPICLEN=390 USERLEN=10 UTF8ONLY :are supported by this server
+a!
+a: TIME
+a< :irc.test 391 alice irc.test :2027-01-15 08:00:00 UTC
+a: ADMIN
+a< :irc.test 256 alice irc.test :Administrative info
+a< :irc.test 257 alice :Earth
+a< :irc.test 258 alice :ExampleOrg
+a< :irc.test 259 alice :admin@example.org
+a: INFO
+a< :irc.test 371 alice :sanircd, an IRC server written in Rust
+a< :irc.test 371 alice :Version: sanircd-test
+a< :irc.test 371 alice :Running since 2027-01-15 08:00:00 UTC
+a< :irc.test 374 alice :End of INFO list
+
+a: HELP whois
+a< :irc.test 704 alice WHOIS :WHOIS <nick>
+a< :irc.test 705 alice WHOIS :About a user.
+a< :irc.test 706 alice WHOIS :End of /HELP
+# Operator commands only for operators.
+a: HELP kline
+a< :irc.test 524 alice KLINE :No help available on this topic
+a: HELP nonsense
+a< :irc.test 524 alice NONSENSE :No help available on this topic
+a: HELP
+a< :irc.test 704 alice * :Commands you can use:
+a< :irc.test 705 alice * :ADMIN AWAY CAP HELP INFO INVITE ISON JOIN KICK KNOCK LIST LUSERS MODE MONITOR MOTD NAMES NICK NOTICE OPER PART PASS PING PRIVMSG QUIT SETNAME TAGMSG TIME TOPIC USER USERHOST VERSION WHO WHOIS WHOWAS
+a< :irc.test 705 alice * :HELP <command> tells more.
+a< :irc.test 706 alice * :End of /HELP
+a: OPER admin pw
+J: run
+a*
+a: HELPOP kline
+a< :irc.test 704 alice KLINE :KLINE [duration] <user@host> [:reason]
+a< :irc.test 705 alice KLINE :Ban a user@host mask from the server (durations: 30m, 2h, 1d, 1w).
+a< :irc.test 706 alice KLINE :End of /HELP
+
+# Without [admin]: nothing to show.
+config
+connect a 192.0.2.1
+register a alice
+a: ADMIN
+a< :irc.test 423 alice irc.test :No administrative info available

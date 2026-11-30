@@ -188,15 +188,25 @@ pub fn state_from_store(s: sanircd_store::ChannelState) -> ChannelState {
         flags: s.modes,
         key: s.key,
         limit: s.limit.map(|l| l as usize),
-        bans: s
-            .bans
-            .into_iter()
-            .map(|b| BanInfo {
-                mask: b.mask,
-                setter: b.setter,
-                set_at: b.set_at,
-            })
-            .collect(),
+        bans: s.bans.into_iter().map(ban_info).collect(),
+        excepts: s.excepts.into_iter().map(ban_info).collect(),
+        invex: s.invex.into_iter().map(ban_info).collect(),
+    }
+}
+
+fn ban_info(b: BanRecord) -> BanInfo {
+    BanInfo {
+        mask: b.mask,
+        setter: b.setter,
+        set_at: b.set_at,
+    }
+}
+
+fn ban_record(b: &BanInfo) -> BanRecord {
+    BanRecord {
+        mask: b.mask.clone(),
+        setter: b.setter.clone(),
+        set_at: b.set_at,
     }
 }
 
@@ -210,15 +220,9 @@ pub fn state_to_store(s: &ChannelState) -> sanircd_store::ChannelState {
         modes: s.flags.clone(),
         key: s.key.clone(),
         limit: s.limit.and_then(|l| u32::try_from(l).ok()),
-        bans: s
-            .bans
-            .iter()
-            .map(|b| BanRecord {
-                mask: b.mask.clone(),
-                setter: b.setter.clone(),
-                set_at: b.set_at,
-            })
-            .collect(),
+        bans: s.bans.iter().map(ban_record).collect(),
+        excepts: s.excepts.iter().map(ban_record).collect(),
+        invex: s.invex.iter().map(ban_record).collect(),
     }
 }
 

@@ -65,7 +65,7 @@ d< :irc.test 442 dave #k :You're not on that channel
 d: KICK #none alice
 d< :irc.test 403 dave #none :No such channel
 d: KICK #k
-d< :irc.test 461 dave KICK :Not enough parameters
+d< :irc.test 461 dave KICK :Not enough parameters; usage: KICK <#channel> <nick>[,…] [:reason]
 # Kicking yourself out of an otherwise empty channel removes it.
 a: KICK #k alice
 a< :alice!~alice@192.0.2.1 KICK #k alice :alice

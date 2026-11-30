@@ -28,6 +28,10 @@ pub struct User {
     pub snotices: bool,
     /// User mode `+w`: gets WALLOPS.
     pub wallops: bool,
+    /// Nicks this user MONITORs, as given.
+    pub monitoring: Vec<String>,
+    /// When this user last KNOCKed on each channel (pruned after a minute).
+    pub knocks: Vec<(IrcKey, Instant)>,
     /// Channels joined, in join order.
     pub channels: Vec<IrcKey>,
     /// The connections behind this user; empty for pseudo-users.
@@ -55,6 +59,8 @@ impl User {
             oper: None,
             snotices: false,
             wallops: false,
+            monitoring: Vec::new(),
+            knocks: Vec::new(),
             channels: Vec::new(),
             sessions: Vec::new(),
             signon: 0,

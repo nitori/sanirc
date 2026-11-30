@@ -13,9 +13,9 @@ a: CAP END
 a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
 a< :irc.test 002 alice :Your host is irc.test, running version sanircd-test
 a< :irc.test 003 alice :This server was created 2027-01-15 08:00:00 UTC
-a< :irc.test 004 alice irc.test sanircd-test iosw abhiklmnoqstv abhkloqv
-a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=b,k,l,imnst CHANNELLEN=50 CHANTYPES=# KICKLEN=255 MAXLIST=b:100 MODES=4 NAMELEN=150 NETWORK=Test NICKLEN=30 PREFIX=(qaohv)~&@%+ :are supported by this server
-a< :irc.test 005 alice TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 TOPICLEN=390 USERLEN=10 UTF8ONLY :are supported by this server
+a< :irc.test 004 alice irc.test sanircd-test iosw Iabehiklmnoqstv Iabehkloqv
+a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=beI,k,l,imnst CHANNELLEN=50 CHANTYPES=# EXCEPTS=e INVEX=I KICKLEN=255 KNOCK MAXLIST=beI:100 MODES=4 MONITOR=100 :are supported by this server
+a< :irc.test 005 alice NAMELEN=150 NETWORK=Test NICKLEN=30 PREFIX=(qaohv)~&@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 TOPICLEN=390 USERLEN=10 UTF8ONLY :are supported by this server
 a< :irc.test 251 alice :There are 1 users and 0 invisible on 1 servers
 a< :irc.test 254 alice 0 :channels formed
 a< :irc.test 255 alice :I have 1 clients and 0 servers
@@ -43,7 +43,7 @@ a: NICK Alice
 a< :irc.test 001 Alice :Welcome to the Test IRC Network Alice!~bduser@192.0.2.1
 a< :irc.test 002 Alice :Your host is irc.test, running version sanircd-test
 a< :irc.test 003 Alice :This server was created 2027-01-15 08:00:00 UTC
-a< :irc.test 004 Alice irc.test sanircd-test iosw abhiklmnoqstv abhkloqv
+a< :irc.test 004 Alice irc.test sanircd-test iosw Iabehiklmnoqstv Iabehkloqv
 a*
 a: MOTD
 a< :irc.test 375 Alice :- irc.test Message of the day -
@@ -62,7 +62,7 @@ a< :irc.test 451 * :You have not registered
 a: FOO bar
 a< :irc.test 421 * FOO :Unknown command
 a: USER alice
-a< :irc.test 461 * USER :Not enough parameters
+a< :irc.test 461 * USER :Not enough parameters; usage: USER <user> 0 * :<real name>
 a: NICK
 a< :irc.test 431 * :No nickname given
 a: NICK 1alice

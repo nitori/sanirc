@@ -1,12 +1,20 @@
 //! Masks over `nick!user@host`: wildcards (`*`, `?`) for nicks, user names
 //! and host names, and IP ranges in CIDR notation for addresses.
 //!
-//! Address masks are normalized as they are read, so equal masks are equal
-//! text: `198.51.100.123/24` becomes `198.51.100.0/24`, and the IPv4
-//! wildcards `198.51.100.*` and `198.51.*` (or `198.51.*.*`) become `/24` and
-//! `/16`. Wildcards that don't cover whole trailing parts (`198.*.100.*`,
-//! `198.51.100.1*`) and wildcards in IPv6 addresses are errors: CIDR says it
-//! better. Host names (`*.example.org`) keep plain wildcards.
+//! Two ways to read the host part:
+//!
+//! - **Strict** ([`HostMask::parse`], [`Mask::parse_userhost`]), for what
+//!   operators write about real addresses: K-lines, `exempt`, `[[oper]]`
+//!   hosts. Address masks are normalized, so equal masks are equal text:
+//!   `198.51.100.123/24` becomes `198.51.100.0/24`, and the IPv4 wildcards
+//!   `198.51.100.*` and `198.51.*` (or `198.51.*.*`) become `/24` and `/16`.
+//!   Wildcards that don't cover whole trailing parts (`198.*.100.*`,
+//!   `198.51.100.1*`) and wildcards in IPv6 addresses are errors: CIDR says it
+//!   better. Host names (`*.example.org`) keep plain wildcards.
+//! - **Lenient** ([`HostMask::parse_lenient`], [`Mask::parse_channel`]), for
+//!   channel lists (`+b`, `+e`, `+I`): hosts may be cloaked for regular users,
+//!   so wildcards anywhere are kept as written. CIDR (`198.51.100.0/24`) is
+//!   accepted and normalized too.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -111,6 +119,21 @@ impl HostMask {
         Ok(HostMask::Glob(text.into()))
     }
 
+    /// Read a host part for a channel list: CIDR (normalized) or a single
+    /// address if it is one, otherwise a wildcard pattern as written.
+    pub fn parse_lenient(text: &str) -> Result<HostMask, MaskError> {
+        if text.is_empty() || text.contains([' ', ',', '!', '@']) {
+            return Err(MaskError(format!("{text:?}: not a host")));
+        }
+        if text.contains('/') {
+            return Self::parse(text);
+        }
+        match text.parse::<IpAddr>() {
+            Ok(ip) => Ok(HostMask::Cidr(ip, full_len(ip) as u8)),
+            Err(_) => Ok(HostMask::Glob(text.into())),
+        }
+    }
+
     /// Whether `host` (an address or a host name) is in this mask.
     pub fn matches(&self, host: &str) -> bool {
         match self {
@@ -194,6 +217,22 @@ impl Mask {
         let (nick, rest) = full.split_once('!').expect("normalized");
         let (user, host) = rest.split_once('@').expect("normalized");
         Self::new(nick, user, host)
+    }
+
+    /// A channel list mask (`+b`, `+e`, `+I`), completed like
+    /// [`parse_ban`](Self::parse_ban), with a lenient host part.
+    pub fn parse_channel(text: &str) -> Result<Mask, MaskError> {
+        let full = normalize(text);
+        let (nick, rest) = full.split_once('!').expect("normalized");
+        let (user, host) = rest.split_once('@').expect("normalized");
+        if nick.is_empty() || user.is_empty() || user.contains(['@', '!', ' ']) {
+            return Err(MaskError(format!("{full}: not a valid mask")));
+        }
+        Ok(Mask {
+            nick: nick.into(),
+            user: user.into(),
+            host: HostMask::parse_lenient(host)?,
+        })
     }
 
     /// A `user@host` mask; a bare host is `*@host`.
@@ -401,6 +440,20 @@ mod tests {
         assert!(covers("*", "*.example.org"));
         assert!(!covers("*.example.org", "irc.example.org"));
         assert!(HostMask::parse("::/0").unwrap().is_everything());
+    }
+
+    #[test]
+    fn channel_masks_are_lenient() {
+        let chan = |t: &str| Mask::parse_channel(t).map(|m| m.to_string());
+        assert_eq!(chan("*!*@198.*.100.*").unwrap(), "*!*@198.*.100.*");
+        assert_eq!(chan("*@198.51.100.*").unwrap(), "*!*@198.51.100.*");
+        assert_eq!(chan("*!*@2001:db8::*").unwrap(), "*!*@2001:db8::*");
+        assert_eq!(chan("*!*@198.51.100.7/24").unwrap(), "*!*@198.51.100.0/24");
+        assert_eq!(chan("*!*@198.51.100.7").unwrap(), "*!*@198.51.100.7");
+        assert!(chan("*!*@1.2.3.0/40").is_err());
+        let m = Mask::parse_channel("*!*@*.51.100.*").unwrap();
+        assert!(m.matches_prefix("bob!~b@198.51.100.7"));
+        assert!(m.matches_prefix("bob!~b@cloak.51.100.x"));
     }
 
     #[test]

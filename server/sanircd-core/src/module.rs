@@ -35,6 +35,9 @@ pub struct CommandSpec {
     /// Only accepted from sessions that enabled this capability; others get
     /// `421` as if it didn't exist.
     pub requires_cap: Option<String>,
+    /// The syntax, e.g. `REGISTER <account> <email> <password>`: shown by
+    /// HELP and with `461` when parameters are missing.
+    pub usage: Option<String>,
 }
 
 impl CommandSpec {
@@ -44,7 +47,13 @@ impl CommandSpec {
             min_params,
             before_registration: false,
             requires_cap: None,
+            usage: None,
         }
+    }
+
+    pub fn usage(mut self, usage: impl Into<String>) -> Self {
+        self.usage = Some(usage.into());
+        self
     }
 
     pub fn before_registration(mut self) -> Self {
@@ -143,6 +152,10 @@ pub struct ChannelState {
     pub key: Option<String>,
     pub limit: Option<usize>,
     pub bans: Vec<BanInfo>,
+    /// Ban exceptions (`+e`).
+    pub excepts: Vec<BanInfo>,
+    /// Invite exceptions (`+I`).
+    pub invex: Vec<BanInfo>,
 }
 
 /// What a module may see of a channel.

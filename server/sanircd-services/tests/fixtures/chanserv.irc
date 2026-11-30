@@ -68,8 +68,9 @@ a< :ChanServ!ChanServ@services.irc.test NOTICE alice :End of the list.
 c: PRIVMSG ChanServ :ACCESS #x LIST
 c< :ChanServ!ChanServ@services.irc.test NOTICE carol :You must be logged in to use the access list.
 
-# State changes of a registered channel are kept: a ban and a limit.
-b: MODE #x +bl *!*@192.0.2.99 50
+# State changes of a registered channel are kept: a ban, a limit and the
+# exception lists.
+b: MODE #x +bleI *!*@192.0.2.99 50 friend!*@* *!*@trusted.example
 a*
 b*
 
@@ -100,6 +101,11 @@ a< :irc.test 366 alice #x :End of /NAMES list
 a< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
 c< :alice!~alice@192.0.2.1 JOIN #x
 c< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
+a: MODE #x eI
+a< :irc.test 348 alice #x friend!*@* bob!~bob@192.0.2.2 1800000000
+a< :irc.test 349 alice #x :End of channel exception list
+a< :irc.test 346 alice #x *!*@trusted.example bob!~bob@192.0.2.2 1800000000
+a< :irc.test 347 alice #x :End of channel invite list
 
 # Logging in while in the channel gives the rank too.
 b: PRIVMSG NickServ :LOGOUT

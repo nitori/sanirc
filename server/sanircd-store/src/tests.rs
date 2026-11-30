@@ -209,6 +209,8 @@ fn channel_round_trips() {
             key: Some("secret".into()),
             limit: Some(25),
             bans: vec![ban("z!*@*", 1400), ban("a!*@*", 1401)],
+            excepts: vec![ban("friend!*@*", 1402)],
+            invex: vec![ban("*!*@trusted.example", 1403)],
         },
         access: vec![access("CAROL", "op"), access("Bob", "voice")],
     };
@@ -295,6 +297,8 @@ fn access_founder_and_state_changes() {
         key: None,
         limit: Some(5),
         bans: vec![ban("new!*@*", 60)],
+        excepts: Vec::new(),
+        invex: vec![ban("*!*@other.example", 61)],
     };
     store.save_channel_state("#chat", state.clone());
     store.save_channel_state("#nope", state.clone());
@@ -389,7 +393,7 @@ fn v1_database_is_migrated() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
 }
 
 #[test]

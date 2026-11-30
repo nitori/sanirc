@@ -156,7 +156,7 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
     let mut out = ModeLine::default();
     let mut need_privs = false;
     let mut unknown: Vec<u8> = Vec::new();
-    let mut listed_bans = false;
+    let mut listed: Vec<u8> = Vec::new();
     let mut with_param = 0;
     for change in changes {
         let arg = change
@@ -165,10 +165,11 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .filter(|a| !a.is_empty());
         let letter = change.mode;
-        if letter == modes::BAN && arg.is_none() {
-            if !listed_bans {
-                ban_list(s, id, &k);
-                listed_bans = true;
+        let is_list = modes::by_letter(letter).is_some_and(|m| m.kind == modes::Kind::List);
+        if is_list && arg.is_none() {
+            if !listed.contains(&letter) {
+                show_list(s, id, &k, letter);
+                listed.push(letter);
             }
             continue;
         }
@@ -244,11 +245,11 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
         }
 
         match letter {
-            modes::BAN => {
-                // Normalized (CIDR); a bad one is skipped, except that any
-                // text removes the entry it names.
+            modes::BAN | modes::EXCEPT | modes::INVEX => {
+                // Lenient (wildcards anywhere, CIDR normalized); a bad one is
+                // skipped, except that any text removes the entry it names.
                 let raw = arg.unwrap_or_default();
-                let parsed = match Mask::parse_ban(&raw) {
+                let parsed = match Mask::parse_channel(&raw) {
                     Ok(m) => m,
                     Err(_) if !change.set => Mask::glob_ban(&raw),
                     Err(_) => continue,
@@ -259,25 +260,27 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
                 }
                 let ch = &s.channels[&k];
                 let pos = ch
-                    .bans
+                    .list(letter)
                     .iter()
                     .position(|b| CASEMAPPING.eq(b.mask.as_bytes(), ban.as_bytes()));
                 if change.set {
                     if pos.is_some() {
                         continue;
                     }
-                    if ch.bans.len() >= limits.max_list {
+                    // One limit for all lists together (MAXLIST=beI:n).
+                    if ch.list_entries() >= limits.max_list {
+                        let mode = (letter as char).to_string();
                         s.numeric(
                             id,
                             ERR_BANLISTFULL,
-                            [name.as_str(), "b", "Channel list is full"],
+                            [name.as_str(), mode.as_str(), "Channel list is full"],
                         );
                         continue;
                     }
                     s.channels
                         .get_mut(&k)
                         .expect("exists")
-                        .bans
+                        .list_mut(letter)
                         .push(ListEntry {
                             mask: ban.clone(),
                             parsed,
@@ -286,7 +289,12 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
                         });
                     out.push(true, letter, Some(ban));
                 } else if let Some(i) = pos {
-                    let entry = s.channels.get_mut(&k).expect("exists").bans.remove(i);
+                    let entry = s
+                        .channels
+                        .get_mut(&k)
+                        .expect("exists")
+                        .list_mut(letter)
+                        .remove(i);
                     out.push(false, letter, Some(entry.mask));
                 }
             }
@@ -369,13 +377,39 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
     }
 }
 
-/// `367` per entry, then `368`.
-fn ban_list(s: &mut Core, id: SessionId, k: &IrcKey) {
+/// A list mode's entries: `367`/`368` for bans (anyone who may see the
+/// channel), `348`/`349` for ban exceptions and `346`/`347` for invite
+/// exceptions (`%` and up, or operators: they tell who gets in).
+fn show_list(s: &mut Core, id: SessionId, k: &IrcKey, letter: u8) {
     let uid = s.session(id).user;
     let ch = &s.channels[k];
     let name = ch.name.clone();
+    let (entry, end, text) = match letter {
+        modes::EXCEPT => (
+            RPL_EXCEPTLIST,
+            RPL_ENDOFEXCEPTLIST,
+            "End of channel exception list",
+        ),
+        modes::INVEX => (
+            RPL_INVITELIST,
+            RPL_ENDOFINVITELIST,
+            "End of channel invite list",
+        ),
+        _ => (RPL_BANLIST, RPL_ENDOFBANLIST, "End of channel ban list"),
+    };
+    if letter != modes::BAN
+        && !ch.ranks(uid).is_some_and(|r| r.at_least(rank::MODERATOR))
+        && s.user(uid).oper.is_none()
+    {
+        s.numeric(
+            id,
+            ERR_CHANOPRIVSNEEDED,
+            [name.as_str(), "You're not channel operator"],
+        );
+        return;
+    }
     let rows: Vec<[String; 4]> = if ch.is_member(uid) || !ch.has(modes::SECRET) {
-        ch.bans
+        ch.list(letter)
             .iter()
             .map(|b| {
                 [
@@ -390,11 +424,7 @@ fn ban_list(s: &mut Core, id: SessionId, k: &IrcKey) {
         Vec::new()
     };
     for row in rows {
-        s.numeric(id, RPL_BANLIST, row);
+        s.numeric(id, entry, row);
     }
-    s.numeric(
-        id,
-        RPL_ENDOFBANLIST,
-        [name.as_str(), "End of channel ban list"],
-    );
+    s.numeric(id, end, [name.as_str(), text]);
 }

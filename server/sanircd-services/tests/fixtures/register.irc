@@ -6,6 +6,9 @@ a: REGISTER * * hunter22
 a< :irc.test 421 * REGISTER :Unknown command
 a: CAP REQ draft/account-registration
 a< :irc.test CAP * ACK :draft/account-registration
+# The module gives the syntax for missing parameters.
+a: REGISTER *
+a< :irc.test 461 * REGISTER :Not enough parameters; usage: REGISTER <account|*> <email|*> <password>
 a: REGISTER * * hunter22
 a< :irc.test FAIL REGISTER NEED_NICK * :Choose a nick before registering
 a: NICK alice

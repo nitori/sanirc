@@ -1,0 +1,56 @@
+# Ban exceptions (+e) get past bans; invite exceptions (+I) get past +i.
+# Both lists are for % and up to see; b, e and I share MAXLIST.
+config maxlist=3
+connect a 192.0.2.1
+register a alice
+connect b 198.51.100.7
+register b bob
+connect d 192.0.2.4
+register d dave
+connect e 192.0.2.5
+register e erin
+a: JOIN #x
+a*
+
+# Bob's range is banned, bob himself excepted.
+a: MODE #x +be *!*@198.51.100.* bob!*@*
+a< :alice!~alice@192.0.2.1 MODE #x +be *!*@198.51.100.* bob!*@*
+b: JOIN #x
+b< :bob!~bob@198.51.100.7 JOIN #x
+a< :bob!~bob@198.51.100.7 JOIN #x
+b*
+b: PRIVMSG #x :I may speak
+a< :bob!~bob@198.51.100.7 PRIVMSG #x :I may speak
+a: MODE #x e
+a< :irc.test 348 alice #x bob!*@* alice!~alice@192.0.2.1 1800000000
+a< :irc.test 349 alice #x :End of channel exception list
+# Not for everyone to see.
+b: MODE #x e
+b< :irc.test 482 bob #x :You're not channel operator
+# Without the exception, the ban holds.
+a: MODE #x -e bob!*@*
+a< :alice!~alice@192.0.2.1 MODE #x -e bob!*@*
+b< :alice!~alice@192.0.2.1 MODE #x -e bob!*@*
+b: PRIVMSG #x :and now?
+b< :irc.test 404 bob #x :Cannot send to channel
+
+# Invite-only, with an invite exception for dave's address.
+a: MODE #x +iI *!*@192.0.2.4
+a< :alice!~alice@192.0.2.1 MODE #x +iI *!*@192.0.2.4
+b*
+d: JOIN #x
+d< :dave!~dave@192.0.2.4 JOIN #x
+d*
+a*
+b*
+e: JOIN #x
+e< :irc.test 473 erin #x :Cannot join channel (+i)
+a: MODE #x I
+a< :irc.test 346 alice #x *!*@192.0.2.4 alice!~alice@192.0.2.1 1800000000
+a< :irc.test 347 alice #x :End of channel invite list
+
+# One limit for all three lists: a ban and an invite exception, plus one.
+a: MODE #x +e x!*@*
+a< :alice!~alice@192.0.2.1 MODE #x +e x!*@*
+a: MODE #x +b y!*@*
+a< :irc.test 478 alice #x b :Channel list is full

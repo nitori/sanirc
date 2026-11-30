@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 
 use rusqlite::{Connection, Transaction, params};
 
-use crate::{AccountRecord, BanRecord, ChannelRecord, ChannelState, KlineRecord, StoreError};
+use crate::{AccountRecord, ChannelRecord, ChannelState, KlineRecord, StoreError};
 
 /// Accounts and channels are given by key, except inside records.
 pub(crate) enum Op {
@@ -195,7 +195,7 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
             // An unknown channel is not an error: it may have been dropped
             // while the change was queued.
             if write_state(conn, channel, state)? {
-                write_bans(conn, channel, &state.bans)?;
+                write_lists(conn, channel, state)?;
             }
         }
         Op::AddKline(k) => {
@@ -234,7 +234,7 @@ fn create_channel(conn: &Connection, record: &ChannelRecord) -> Result<(), Store
         return Err(StoreError::Exists);
     }
     write_state(conn, &key, &record.state)?;
-    write_bans(conn, &key, &record.state.bans)?;
+    write_lists(conn, &key, &record.state)?;
     let mut insert = conn.prepare(
         "INSERT INTO channel_access (channel, account, role, added_by, added_at)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -281,14 +281,21 @@ fn write_state(conn: &Connection, key: &str, state: &ChannelState) -> Result<boo
     Ok(n > 0)
 }
 
-/// Replaces the channel's ban list.
-fn write_bans(conn: &Connection, key: &str, bans: &[BanRecord]) -> Result<(), StoreError> {
+/// Replaces the channel's lists: bans, ban exceptions, invite exceptions.
+fn write_lists(conn: &Connection, key: &str, state: &ChannelState) -> Result<(), StoreError> {
     conn.execute("DELETE FROM channel_bans WHERE channel = ?1", params![key])?;
     let mut insert = conn.prepare(
-        "INSERT INTO channel_bans (channel, mask, setter, set_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO channel_bans (channel, mask, setter, set_at, kind)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for ban in bans {
-        insert.execute(params![key, ban.mask, ban.setter, ban.set_at])?;
+    for (kind, list) in [
+        ("b", &state.bans),
+        ("e", &state.excepts),
+        ("I", &state.invex),
+    ] {
+        for entry in list {
+            insert.execute(params![key, entry.mask, entry.setter, entry.set_at, kind])?;
+        }
     }
     Ok(())
 }

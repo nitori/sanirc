@@ -176,6 +176,8 @@ impl Module for TestModule {
                 setter: "TestServ".into(),
                 set_at: START_UNIX - 100,
             }],
+            excepts: Vec::new(),
+            invex: Vec::new(),
         })
     }
 
@@ -402,6 +404,7 @@ fn rehash_applies_or_reports() {
             },
         ],
         connections: Default::default(),
+        admin: Default::default(),
         restart_needed: vec!["listen".into(), "tls".into()],
     });
     h.send("a", "REHASH").unwrap();

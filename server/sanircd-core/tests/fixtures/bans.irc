@@ -1,5 +1,6 @@
-# Channel bans with address ranges: CIDR and IPv4 wildcards over whole
-# trailing parts are the same ban, shown in CIDR with host bits dropped.
+# Channel bans: hosts may be cloaked for regular users, so wildcards work
+# anywhere in the host and are kept as written. CIDR is accepted too, with
+# host bits dropped.
 config
 connect a 192.0.2.1
 register a alice
@@ -13,29 +14,36 @@ b*
 a: MODE #c +b *!*@198.51.100.99/24
 a< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.51.100.0/24
 b< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.51.100.0/24
-# The same ban written differently: already there.
-a: MODE #c +b *@198.51.100.*
-a!
 b: PRIVMSG #c :hello?
 b< :irc.test 404 bob #c :Cannot send to channel
-a: MODE #c b
-a< :irc.test 367 alice #c *!*@198.51.100.0/24 alice!~alice@192.0.2.1 1800000000
-a< :irc.test 368 alice #c :End of channel ban list
-
-# A wildcard that isn't a whole trailing part, or one in IPv6: not added.
-a: MODE #c +b *!*@198.*.100.*
-a!
-a: MODE #c +b *!*@2001:db8::*
-a!
-
-# Removed in the other notation.
-a: MODE #c -b *!*@198.51.100.*
+a: MODE #c -b *!*@198.51.100.0/24
 a< :alice!~alice@192.0.2.1 MODE #c -b *!*@198.51.100.0/24
 b< :alice!~alice@192.0.2.1 MODE #c -b *!*@198.51.100.0/24
+
+# Wildcards anywhere, kept as written (a different ban from the CIDR one).
+a: MODE #c +b *!*@198.*.100.*
+a< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.*.100.*
+b< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.*.100.*
+b: PRIVMSG #c :still?
+b< :irc.test 404 bob #c :Cannot send to channel
+a: MODE #c +b *@198.51.100.*
+a< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.51.100.*
+b< :alice!~alice@192.0.2.1 MODE #c +b *!*@198.51.100.*
+a: MODE #c b
+a< :irc.test 367 alice #c *!*@198.*.100.* alice!~alice@192.0.2.1 1800000000
+a< :irc.test 367 alice #c *!*@198.51.100.* alice!~alice@192.0.2.1 1800000000
+a< :irc.test 368 alice #c :End of channel ban list
+a: MODE #c -bb *!*@198.*.100.* *!*@198.51.100.*
+a< :alice!~alice@192.0.2.1 MODE #c -bb *!*@198.*.100.* *!*@198.51.100.*
+b*
 b: PRIVMSG #c :free again
 a< :bob!~bob@198.51.100.7 PRIVMSG #c :free again
 
-# IPv6 ranges.
+# A CIDR mask that can't be one isn't added.
+a: MODE #c +b *!*@198.51.100.0/40
+a!
+
+# IPv6: CIDR, or wildcards on the text.
 connect c 2001:db8:1:2::5
 register c carol
 c: JOIN #c
@@ -45,4 +53,8 @@ c*
 a: MODE #c +b *!*@2001:db8:1::/48
 c: PRIVMSG #c :anyone?
 c< :alice!~alice@192.0.2.1 MODE #c +b *!*@2001:db8:1::/48
+c< :irc.test 404 carol #c :Cannot send to channel
+a: MODE #c -b+b *!*@2001:db8:1::/48 *!*@2001:db8:1:*
+c: PRIVMSG #c :and now?
+c< :alice!~alice@192.0.2.1 MODE #c -b+b *!*@2001:db8:1::/48 *!*@2001:db8:1:*
 c< :irc.test 404 carol #c :Cannot send to channel

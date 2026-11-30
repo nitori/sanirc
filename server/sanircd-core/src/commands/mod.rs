@@ -5,12 +5,15 @@
 //! their own commands to the same table.
 
 mod channel;
+mod info;
 mod kline;
 mod message;
 mod mode;
+mod monitor;
 mod oper;
 mod query;
 mod registration;
+mod whowas;
 
 use sanirc_proto::numeric::*;
 
@@ -18,6 +21,7 @@ use crate::caps::{self, CapId, MESSAGE_TAGS, SETNAME};
 use crate::core::Core;
 use crate::server::{Server, SessionId};
 
+pub use info::help_entry;
 pub use kline::banned;
 pub use oper::{job_done as core_job_done, start_rehash};
 pub use registration::{change_nick, try_register};
@@ -43,6 +47,7 @@ pub const CORE_COMMANDS: &[(&str, usize, bool, Option<CapId>, Handler)] = &[
     ("LIST", 0, false, None, channel::list),
     ("INVITE", 2, false, None, channel::invite),
     ("KICK", 2, false, None, channel::kick),
+    ("KNOCK", 1, false, None, channel::knock),
     ("MODE", 1, false, None, mode::mode),
     // Messages.
     ("PRIVMSG", 0, false, None, message::privmsg),
@@ -57,6 +62,14 @@ pub const CORE_COMMANDS: &[(&str, usize, bool, Option<CapId>, Handler)] = &[
     ("USERHOST", 1, false, None, query::userhost),
     ("MOTD", 0, false, None, query::motd),
     ("LUSERS", 0, false, None, query::lusers),
+    ("WHOWAS", 1, false, None, whowas::whowas),
+    ("MONITOR", 1, false, None, monitor::monitor),
+    ("VERSION", 0, false, None, info::version),
+    ("TIME", 0, false, None, info::time),
+    ("ADMIN", 0, false, None, info::admin),
+    ("INFO", 0, false, None, info::info),
+    ("HELP", 0, false, None, info::help),
+    ("HELPOP", 0, false, None, info::help),
     // Operators.
     ("OPER", 2, false, None, oper::oper),
     ("KILL", 1, false, None, oper::kill),

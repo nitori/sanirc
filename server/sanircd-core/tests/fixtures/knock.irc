@@ -1,0 +1,45 @@
+# KNOCK: ask an invite-only channel for an invite. Members who could invite
+# (% and up) are told; once a minute per channel.
+config
+connect a 192.0.2.1
+register a alice
+connect h 192.0.2.2
+register h hank
+connect m 192.0.2.3
+register m mia
+connect k 192.0.2.4
+register k kim
+a: JOIN #k
+h: JOIN #k
+m: JOIN #k
+a: MODE #k +h hank
+a*
+h*
+m*
+
+k: KNOCK #k
+k< :irc.test 713 kim #k :Channel is open
+a: MODE #k +i
+a*
+h*
+m*
+k: KNOCK #k :please?
+a< :irc.test 710 alice #k kim!~kim@192.0.2.4 :has asked for an invite (please?)
+h< :irc.test 710 hank #k kim!~kim@192.0.2.4 :has asked for an invite (please?)
+m!
+k< :irc.test 711 kim #k :Your KNOCK has been delivered
+k: KNOCK #k
+k< :irc.test 712 kim #k :Too many KNOCKs (channel)
+T: +60s
+k: KNOCK #k
+a< :irc.test 710 alice #k kim!~kim@192.0.2.4 :has asked for an invite
+h< :irc.test 710 hank #k kim!~kim@192.0.2.4 :has asked for an invite
+k< :irc.test 711 kim #k :Your KNOCK has been delivered
+
+m: KNOCK #k
+m< :irc.test 714 mia #k :You're already on that channel
+a: MODE #k +b kim!*@*
+k: KNOCK #k
+k< :irc.test 474 kim #k :Cannot knock: you are banned
+k: KNOCK #nope
+k< :irc.test 403 kim #nope :No such channel

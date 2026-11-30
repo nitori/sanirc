@@ -33,6 +33,10 @@ pub struct Channel {
     pub key: Option<String>,
     pub limit: Option<usize>,
     pub bans: Vec<ListEntry>,
+    /// Ban exceptions (`+e`).
+    pub excepts: Vec<ListEntry>,
+    /// Invite exceptions (`+I`).
+    pub invex: Vec<ListEntry>,
     /// Members in connection order, with their ranks.
     pub members: BTreeMap<UserId, Ranks>,
     /// Clients invited and not yet joined: they get past `+i`.
@@ -52,6 +56,8 @@ impl Channel {
             key: None,
             limit: None,
             bans: Vec::new(),
+            excepts: Vec::new(),
+            invex: Vec::new(),
             members: BTreeMap::new(),
             invites: HashSet::new(),
             registered: false,
@@ -73,20 +79,9 @@ impl Channel {
             .collect();
         self.key = state.key.filter(|k| !k.is_empty());
         self.limit = state.limit.filter(|&l| l > 0);
-        self.bans = state
-            .bans
-            .into_iter()
-            .map(|b| {
-                // Saved before masks were checked: kept as plain wildcards.
-                let parsed = Mask::parse_ban(&b.mask).unwrap_or_else(|_| Mask::glob_ban(&b.mask));
-                ListEntry {
-                    mask: parsed.to_string(),
-                    parsed,
-                    setter: b.setter,
-                    set_at: b.set_at,
-                }
-            })
-            .collect();
+        self.bans = entries(state.bans);
+        self.excepts = entries(state.excepts);
+        self.invex = entries(state.invex);
     }
 
     /// The state worth saving: topic, flags, key, limit, bans.
@@ -100,16 +95,37 @@ impl Channel {
             flags: self.flags.iter().map(|&f| f as char).collect(),
             key: self.key.clone(),
             limit: self.limit,
-            bans: self
-                .bans
-                .iter()
-                .map(|b| BanInfo {
-                    mask: b.mask.clone(),
-                    setter: b.setter.clone(),
-                    set_at: b.set_at,
-                })
-                .collect(),
+            bans: infos(&self.bans),
+            excepts: infos(&self.excepts),
+            invex: infos(&self.invex),
         }
+    }
+
+    /// A list mode's entries (`b`, `e`, `I`).
+    pub fn list(&self, letter: u8) -> &Vec<ListEntry> {
+        match letter {
+            modes::EXCEPT => &self.excepts,
+            modes::INVEX => &self.invex,
+            _ => &self.bans,
+        }
+    }
+
+    pub fn list_mut(&mut self, letter: u8) -> &mut Vec<ListEntry> {
+        match letter {
+            modes::EXCEPT => &mut self.excepts,
+            modes::INVEX => &mut self.invex,
+            _ => &mut self.bans,
+        }
+    }
+
+    /// Entries in all lists, against the shared `MAXLIST` limit.
+    pub fn list_entries(&self) -> usize {
+        self.bans.len() + self.excepts.len() + self.invex.len()
+    }
+
+    /// Matches a `+I` entry: gets past `+i` without an invite.
+    pub fn invite_exempt(&self, prefix: &str) -> bool {
+        self.invex.iter().any(|e| e.parsed.matches_prefix(prefix))
     }
 
     pub fn has(&self, flag: u8) -> bool {
@@ -126,6 +142,7 @@ impl Channel {
 
     pub fn is_banned(&self, prefix: &str) -> bool {
         self.bans.iter().any(|b| b.parsed.matches_prefix(prefix))
+            && !self.excepts.iter().any(|e| e.parsed.matches_prefix(prefix))
     }
 
     /// `+imnst` plus `k`/`l` and their parameters, as for `324`. The key is
@@ -146,4 +163,31 @@ impl Channel {
         out.extend(params);
         out
     }
+}
+
+/// Saved list entries; ones saved before masks were checked stay plain
+/// wildcards.
+fn entries(saved: Vec<BanInfo>) -> Vec<ListEntry> {
+    saved
+        .into_iter()
+        .map(|b| {
+            let parsed = Mask::parse_channel(&b.mask).unwrap_or_else(|_| Mask::glob_ban(&b.mask));
+            ListEntry {
+                mask: parsed.to_string(),
+                parsed,
+                setter: b.setter,
+                set_at: b.set_at,
+            }
+        })
+        .collect()
+}
+
+fn infos(list: &[ListEntry]) -> Vec<BanInfo> {
+    list.iter()
+        .map(|b| BanInfo {
+            mask: b.mask.clone(),
+            setter: b.setter.clone(),
+            set_at: b.set_at,
+        })
+        .collect()
 }

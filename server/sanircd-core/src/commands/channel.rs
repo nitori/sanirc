@@ -71,7 +71,7 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
 
     let s = &mut srv.core;
     let ch = &s.channels[&k];
-    let invited = ch.invites.contains(&uid);
+    let invited = ch.invites.contains(&uid) || ch.invite_exempt(&prefix);
     let refusal = if ch.is_banned(&prefix) {
         Some((ERR_BANNEDFROMCHAN, "Cannot join channel (+b)"))
     } else if ch.has(modes::INVITE_ONLY) && !invited {
@@ -437,4 +437,69 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
         s.deliver(&event, to);
         s.leave_channel(target, &k);
     }
+}
+
+/// `KNOCK <#channel> [:message]`: ask an invite-only channel for an invite.
+/// Members who could invite (`%` and up) are told; once a minute per
+/// channel.
+pub fn knock(srv: &mut Server, id: SessionId, p: &[String]) {
+    let s = &mut srv.core;
+    let uid = s.session(id).user;
+    let k = key(&p[0]);
+    let Some(ch) = s.channels.get(&k) else {
+        s.numeric(id, ERR_NOSUCHCHANNEL, [p[0].as_str(), "No such channel"]);
+        return;
+    };
+    let name = ch.name.clone();
+    let prefix = s.user(uid).prefix();
+    let refusal = if ch.is_member(uid) {
+        Some((ERR_KNOCKONCHAN, "You're already on that channel"))
+    } else if !ch.has(modes::INVITE_ONLY) {
+        Some((ERR_CHANOPEN, "Channel is open"))
+    } else if ch.is_banned(&prefix) {
+        Some((ERR_BANNEDFROMCHAN, "Cannot knock: you are banned"))
+    } else {
+        None
+    };
+    if let Some((numeric, text)) = refusal {
+        s.numeric(id, numeric, [name.as_str(), text]);
+        return;
+    }
+    let now = s.now.instant;
+    let minute = std::time::Duration::from_secs(60);
+    let u = s.user_mut(uid);
+    u.knocks.retain(|(_, at)| now.duration_since(*at) < minute);
+    if u.knocks.iter().any(|(c, _)| *c == k) {
+        s.numeric(
+            id,
+            ERR_TOOMANYKNOCK,
+            [name.as_str(), "Too many KNOCKs (channel)"],
+        );
+        return;
+    }
+    u.knocks.push((k.clone(), now));
+    let message = match p.get(1).filter(|m| !m.is_empty()) {
+        Some(m) => format!("has asked for an invite ({m})"),
+        None => "has asked for an invite".into(),
+    };
+    let ch = &s.channels[&k];
+    let mut helpers: Vec<UserId> = ch
+        .members
+        .iter()
+        .filter(|(_, r)| r.at_least(MODERATOR))
+        .map(|(&m, _)| m)
+        .collect();
+    helpers.sort_unstable();
+    for session in s.sessions_of(helpers) {
+        s.numeric(
+            session,
+            RPL_KNOCK,
+            [name.as_str(), prefix.as_str(), message.as_str()],
+        );
+    }
+    s.numeric(
+        id,
+        RPL_KNOCKDLVR,
+        [name.as_str(), "Your KNOCK has been delivered"],
+    );
 }

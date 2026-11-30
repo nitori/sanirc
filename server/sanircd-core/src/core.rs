@@ -7,6 +7,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
+use sanirc_proto::numeric::{RPL_MONOFFLINE, RPL_MONONLINE};
 use sanirc_proto::{Casemapping, ChanModes, IrcKey, Prefix, Tags};
 
 use crate::caps::{CapId, CapRegistry, CapSet, ECHO_MESSAGE, RENDER_CAPS};
@@ -76,6 +77,16 @@ pub enum CoreJob {
     SaveBan { what: String },
 }
 
+/// A nick someone used, for WHOWAS.
+pub struct WhowasEntry {
+    pub nick: String,
+    pub user: String,
+    pub host: String,
+    pub realname: String,
+    /// Unix seconds.
+    pub left_at: i64,
+}
+
 /// One address's connections, for the per-IP limits.
 #[derive(Default)]
 pub struct AddressUse {
@@ -120,6 +131,10 @@ pub struct Core {
     pub jobs: HashMap<JobId, JobOwner>,
     /// Reads the configuration again for `REHASH`, with the file's name.
     pub reloader: Option<(String, crate::config::Reloader)>,
+    /// MONITOR: who watches which nick.
+    pub monitors: HashMap<IrcKey, IdSet<UserId>>,
+    /// WHOWAS history, newest first.
+    pub whowas: VecDeque<WhowasEntry>,
     /// Server bans, in the order they were set.
     pub klines: Vec<crate::config::Kline>,
     /// Where K-line changes are saved.
@@ -161,6 +176,8 @@ impl Core {
             hooks: VecDeque::new(),
             jobs: HashMap::new(),
             reloader: None,
+            monitors: HashMap::new(),
+            whowas: VecDeque::new(),
             klines: Vec::new(),
             ban_store: None,
             timers: BinaryHeap::new(),
@@ -333,6 +350,42 @@ impl Core {
         id
     }
 
+    /// Tell those who MONITOR `nick` that it is online now (with its
+    /// `nick!user@host`) or offline.
+    pub fn monitor_notify(&mut self, nick: &str, online: Option<&str>) {
+        let Some(watchers) = self.monitors.get(&key(nick)) else {
+            return;
+        };
+        let mut watchers: Vec<UserId> = watchers.iter().copied().collect();
+        watchers.sort_unstable();
+        for session in self.sessions_of(watchers) {
+            match online {
+                Some(prefix) => self.numeric(session, RPL_MONONLINE, [prefix]),
+                None => self.numeric(session, RPL_MONOFFLINE, [nick]),
+            }
+        }
+    }
+
+    /// Keep a user's current nick for WHOWAS (it quits or changes nick).
+    pub fn remember_whowas(&mut self, id: UserId) {
+        let Some(u) = self
+            .users
+            .get(&id)
+            .filter(|u| u.registered && u.pseudo.is_none())
+        else {
+            return;
+        };
+        let entry = WhowasEntry {
+            nick: u.nick().to_string(),
+            user: u.user.clone().unwrap_or_default(),
+            host: u.host.clone(),
+            realname: u.realname.clone(),
+            left_at: self.now.unix(),
+        };
+        self.whowas.push_front(entry);
+        self.whowas.truncate(self.config.limits.whowas);
+    }
+
     // ---- users and sessions ----
 
     pub fn new_user(&mut self, host: String) -> UserId {
@@ -429,8 +482,21 @@ impl Core {
             let to = self.sessions_of(self.neighbours(id));
             self.deliver(&event, to);
             self.log(format!("{prefix} quit: {reason}"));
+            self.remember_whowas(id);
         }
         let user = self.users.remove(&id).expect("checked above");
+        for target in &user.monitoring {
+            let k = key(target);
+            if let Some(watchers) = self.monitors.get_mut(&k) {
+                watchers.remove(&id);
+                if watchers.is_empty() {
+                    self.monitors.remove(&k);
+                }
+            }
+        }
+        if user.registered {
+            self.monitor_notify(user.nick(), None);
+        }
         if user.registered && user.pseudo.is_none() {
             self.counts.registered -= 1;
             if user.invisible {

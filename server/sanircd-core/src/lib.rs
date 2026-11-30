@@ -31,7 +31,7 @@ pub mod testing;
 
 pub use caps::CapSpec;
 pub use config::{
-    BanChange, BanStore, ConnectionLimits, Kline, Limits, OperConfig, Reload, Reloader,
+    AdminInfo, BanChange, BanStore, ConnectionLimits, Kline, Limits, OperConfig, Reload, Reloader,
     ServerConfig,
 };
 pub use core::casefold;

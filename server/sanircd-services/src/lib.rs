@@ -332,10 +332,12 @@ impl Module for Services {
         vec![
             CommandSpec::new("AUTHENTICATE", 1)
                 .before_registration()
-                .requires_cap("sasl"),
+                .requires_cap("sasl")
+                .usage("AUTHENTICATE <mechanism> | <base64 data> | *"),
             CommandSpec::new("REGISTER", 3)
                 .before_registration()
-                .requires_cap("draft/account-registration"),
+                .requires_cap("draft/account-registration")
+                .usage("REGISTER <account|*> <email|*> <password>"),
         ]
     }
 

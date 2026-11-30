@@ -50,6 +50,8 @@ const VALUE_NUMERICS: &[u16] = &[
     RPL_TOPICWHOTIME,
     RPL_INVITING,
     RPL_BANLIST,
+    RPL_EXCEPTLIST,
+    RPL_INVITELIST,
 ];
 
 /// Verbs whose last parameter is always a description, however many come
@@ -420,9 +422,13 @@ impl Core {
             format!("CHANMODES={}", modes::chanmodes_token()),
             format!("CHANNELLEN={}", l.channel_len),
             "CHANTYPES=#".into(),
+            "EXCEPTS=e".into(),
+            "INVEX=I".into(),
             format!("KICKLEN={}", l.kick_len),
-            format!("MAXLIST=b:{}", l.max_list),
+            "KNOCK".into(),
+            format!("MAXLIST=beI:{}", l.max_list),
             format!("MODES={}", l.modes_per_command),
+            format!("MONITOR={}", l.monitor),
             format!("NAMELEN={}", l.realname_len),
             format!("NETWORK={}", self.config.network),
             format!("NICKLEN={}", l.nick_len),
@@ -474,14 +480,19 @@ impl Core {
                 modes::param_letters(),
             ],
         );
+        self.isupport(id);
+        self.lusers(id);
+        self.motd(id);
+    }
+
+    /// The `005` lines.
+    pub(crate) fn isupport(&mut self, id: SessionId) {
         let tokens = self.isupport_tokens();
         for chunk in tokens.chunks(ISUPPORT_PER_LINE) {
             let mut params = chunk.to_vec();
             params.push("are supported by this server".into());
             self.numeric(id, RPL_ISUPPORT, params);
         }
-        self.lusers(id);
-        self.motd(id);
     }
 
     pub(crate) fn lusers(&mut self, id: SessionId) {

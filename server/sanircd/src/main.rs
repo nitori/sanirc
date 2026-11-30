@@ -10,8 +10,8 @@ use clap::Parser;
 use sanircd_config::{Config, MotdSection, TlsSection};
 use sanircd_core::password::{self, HashCost};
 use sanircd_core::{
-    BanChange, BanStore, ConnectionLimits, HostMask, Kline, Limits, Mask, OperConfig, Reload,
-    Reloader, Server, ServerConfig,
+    AdminInfo, BanChange, BanStore, ConnectionLimits, HostMask, Kline, Limits, Mask, OperConfig,
+    Reload, Reloader, Server, ServerConfig,
 };
 use sanircd_services::{Services, ServicesConfig};
 use sanircd_store::{KlineRecord, Store};
@@ -203,6 +203,16 @@ fn opers(config: &Config) -> Result<Vec<OperConfig>, String> {
         .collect()
 }
 
+/// `[admin]`, for the core (empty values count as unset).
+fn admin(config: &Config) -> AdminInfo {
+    let set = |v: &Option<String>| v.clone().filter(|s| !s.trim().is_empty());
+    AdminInfo {
+        location: set(&config.admin.location),
+        organisation: set(&config.admin.organisation),
+        email: set(&config.admin.email),
+    }
+}
+
 /// `[connections]`, for the core.
 fn connections(config: &Config) -> Result<ConnectionLimits, String> {
     let c = &config.connections;
@@ -294,6 +304,7 @@ fn reloader(args: Args, startup: Config) -> Reloader {
             limits: limits(&fresh),
             opers: opers(&fresh)?,
             connections: connections(&fresh)?,
+            admin: admin(&fresh),
             restart_needed,
         })
     })
@@ -337,6 +348,8 @@ fn limits(config: &Config) -> Limits {
         max_list: l.max_list.unwrap_or(d.max_list),
         modes_per_command: l.modes_per_command.unwrap_or(d.modes_per_command),
         max_targets: l.max_targets.unwrap_or(d.max_targets),
+        monitor: l.monitor.unwrap_or(d.monitor),
+        whowas: l.whowas.unwrap_or(d.whowas),
         registration_timeout: secs(l.registration_timeout, d.registration_timeout),
         ping_interval: secs(l.ping_interval, d.ping_interval),
         ping_timeout: secs(l.ping_timeout, d.ping_timeout),
@@ -411,6 +424,7 @@ async fn main() -> ExitCode {
     );
     server_config.motd = motd;
     server_config.limits = limits(&config);
+    server_config.admin = admin(&config);
     match (opers(&config), connections(&config)) {
         (Ok(opers), Ok(limits)) => {
             server_config.opers = opers;
@@ -478,10 +492,11 @@ async fn main() -> ExitCode {
         let how = if tls { "TLS" } else { "plaintext" };
         log::info!("listening on {addr} ({how})");
     }
+    // The full version only here; clients see the major one.
     log::info!(
-        "{} ({}) ready",
+        "{} (sanircd {}) ready",
         server.config().name,
-        server.config().version
+        env!("CARGO_PKG_VERSION")
     );
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;

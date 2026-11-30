@@ -187,6 +187,7 @@ fn rehashed(s: &mut Core, by: Option<SessionId>, result: Result<crate::config::R
             s.config.limits = reload.limits;
             s.config.opers = reload.opers;
             s.config.connections = reload.connections;
+            s.config.admin = reload.admin;
             let mut text = format!("Configuration reloaded by {by}");
             if !reload.restart_needed.is_empty() {
                 text.push_str(&format!(

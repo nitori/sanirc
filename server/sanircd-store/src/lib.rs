@@ -72,6 +72,10 @@ pub struct ChannelState {
     pub limit: Option<u32>,
     /// In the order they were set.
     pub bans: Vec<BanRecord>,
+    /// Ban exceptions (`+e`), in the order they were set.
+    pub excepts: Vec<BanRecord>,
+    /// Invite exceptions (`+I`), in the order they were set.
+    pub invex: Vec<BanRecord>,
 }
 
 /// A registered channel.

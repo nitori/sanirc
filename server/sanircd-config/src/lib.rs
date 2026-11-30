@@ -26,6 +26,7 @@ pub struct Config {
     pub motd: Option<MotdSection>,
     pub limits: LimitsSection,
     pub connections: ConnectionsSection,
+    pub admin: AdminSection,
     pub services: ServicesSection,
     pub log: LogSection,
     /// `[[oper]]` entries: who may become an operator.
@@ -114,12 +115,23 @@ pub struct LimitsSection {
     pub max_list: Option<usize>,
     pub modes_per_command: Option<usize>,
     pub max_targets: Option<usize>,
+    pub monitor: Option<usize>,
+    pub whowas: Option<usize>,
     /// Seconds to complete registration.
     pub registration_timeout: Option<u64>,
     /// Seconds of silence before the server sends a PING.
     pub ping_interval: Option<u64>,
     /// Seconds to answer that PING.
     pub ping_timeout: Option<u64>,
+}
+
+/// What ADMIN shows; all optional.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AdminSection {
+    pub location: Option<String>,
+    pub organisation: Option<String>,
+    pub email: Option<String>,
 }
 
 /// Connections per address (IPv6: per network prefix).
@@ -258,6 +270,8 @@ impl Config {
             ("limits.max_list", l.max_list),
             ("limits.modes_per_command", l.modes_per_command),
             ("limits.max_targets", l.max_targets),
+            ("limits.monitor", l.monitor),
+            ("limits.whowas", l.whowas),
         ];
         let seconds = [
             ("limits.registration_timeout", l.registration_timeout),
@@ -366,6 +380,7 @@ mod tests {
         assert_eq!(config.listen.tls, None);
         assert_eq!(config.services.guard_delay, 30);
         assert_eq!(config.connections.per_ip, 5);
+        assert!(config.admin.email.is_none());
         assert_eq!(config.connections.exempt, ["127.0.0.1", "::1"]);
         assert!(config.motd_lines().unwrap().is_empty());
     }

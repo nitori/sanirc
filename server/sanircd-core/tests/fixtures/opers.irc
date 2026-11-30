@@ -12,7 +12,10 @@ a*
 b*
 c*
 
-# Not an operator.
+# Not an operator: refused before the parameters are looked at, so no
+# syntax for those who can't use it.
+a: KLINE
+a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
 a: KILL bob
 a< :irc.test 481 alice :Permission Denied- You're not an IRC operator
 a: WALLOPS :hello
@@ -44,6 +47,9 @@ a< :alice!~alice@192.0.2.1 MODE alice +os
 a< :irc.test NOTICE alice :*** Notice -- alice (~alice@192.0.2.1) is now an operator (admin)
 a: MODE alice
 a< :irc.test 221 alice :+os
+# Operators get the syntax.
+a: KLINE
+a< :irc.test 461 alice KLINE :Not enough parameters; usage: KLINE [duration] <user@host> [:reason]
 # Again: already one.
 a: OPER admin secret
 a< :irc.test 381 alice :You are now an IRC operator

@@ -54,7 +54,22 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
 ### Users
 
 - Connection registration with CAP negotiation, NICK and USER. A server password (PASS) is optional per listener.
-- Nick changes, AWAY, QUIT, WHOIS, WHO, private messages and notices.
+- Nick changes, AWAY, QUIT, WHOIS, WHO, WHOWAS, private messages and notices.
+- **MONITOR** (IRCv3): a per-user list of nicks (`limits.monitor`, default 100, advertised as `MONITOR=`).
+  `730`/`731` are sent when one comes online (registration, a nick change to it) or goes offline (quit, a
+  nick change away; a change of case only is neither). `MONITOR +`, `-`, `C`, `L`, `S`; `734` past the
+  limit.
+- **WHOWAS:** the last `limits.whowas` nicks (default 1000), kept when a user quits or changes nick.
+- **Questions about the server:** VERSION (`351` and the `005` lines again), TIME, ADMIN (from `[admin]`;
+  `423` without), INFO, HELP/HELPOP (syntax per command; the index lists what the user may use, operator
+  commands only for operators).
+- **Missing parameters:** `461` carries the command's syntax (`Not enough parameters; usage: …`) when the line
+  has room. The syntax comes from the HELP table, or from `CommandSpec::usage` for modules' commands.
+  Operator commands answer non-operators with `481` before their parameters are looked at, so the syntax only
+  reaches those who may use it.
+- **Version policy:** clients only ever see the major version (`sanircd-0`, in `002`, `004`, WHOIS, VERSION
+  and INFO), so a minor or patch release with a known weakness isn't advertised. The full version is only in
+  the server's own log.
 - Registration timeout, ping timeout, and a per-client send-queue limit: a client that cannot keep up is
   disconnected instead of making the server buffer without bound.
 - Per-IP connection limits and incoming flood limits.
@@ -83,10 +98,18 @@ moderators only touch members ranked below them. Anyone may give up their own ra
 The rank table is data, not code: a rank is a row, which also changes the advertised `PREFIX`, not the
 permission checks. Checks compare ranks ("at least moderator"), never specific modes.
 
-**Channel modes for the first release:** no external messages (`n`), topic lock (`t`), moderated (`m`),
-invite-only (`i`), key (`k`), user limit (`l`), secret (`s`), ban list (`b`). New channels get `+nt`.
-Ban exceptions (`e`) and invite exceptions (`I`) follow shortly after. Mode letters and their kinds are
-defined in one table that also produces `CHANMODES` for ISUPPORT.
+**Channel modes:** no external messages (`n`), topic lock (`t`), moderated (`m`), invite-only (`i`), key
+(`k`), user limit (`l`), secret (`s`), and the lists: bans (`b`), ban exceptions (`e`, matching users get
+past bans for joining and speaking) and invite exceptions (`I`, matching users join a `+i` channel without
+an invite). New channels get `+nt`. Mode letters and their kinds are defined in one table that also produces
+`CHANMODES` for ISUPPORT (`CHANMODES=beI,k,l,imnst`, `EXCEPTS`, `INVEX`).
+- The three lists share one limit (`MAXLIST=beI:<max_list>`). `+e` and `+I` are only shown to `%` and up (and
+  operators), since they say who gets in.
+- ChanServ keeps all three for registered channels.
+- **KNOCK `<#channel> [:message]`** asks a `+i` channel for an invite. Members who could invite (`%` and up)
+  get `710`, the knocker `711`; once a minute per channel (`712`).
+- **List masks are lenient:** hosts will be cloaked for regular users, so wildcards work anywhere in the host
+  and are kept as written (`*!*@*.51.100.*`). CIDR is accepted too and normalized (`198.51.100.0/24`).
 
 ### Server operators
 
@@ -140,7 +163,8 @@ Done (M4):
   - `UNKLINE <mask>` removes one, in any notation of the same mask. `STATS k` lists them (`216`/`219`).
   - Saved in `sanircd-store` (through a ban store the binary gives the core; writes run as jobs). Expired
     K-lines are dropped as they are found.
-- **Masks** everywhere (K-lines, `exempt`, `[[oper]]` hosts, channel bans) take CIDR for addresses:
+- **Masks** that operators write about real addresses (K-lines, `exempt`, `[[oper]]` hosts) take CIDR and
+  are strict (channel lists are lenient, see [Channels](#channels)):
   - host bits are zeroed (`198.51.100.123/24` is `198.51.100.0/24`);
   - IPv4 wildcards over whole trailing parts are converted (`198.51.100.*` is `/24`, `198.51.*` is `/16`);
   - other address wildcards (`198.*.100.*`, `198.51.100.1*`, anything in IPv6) are errors;
@@ -519,15 +543,15 @@ swappable.
 | Services | Native services | Accounts (NickServ, SASL, the IRCv3 `REGISTER` command, nick protection), registered channels (ChanServ, access lists, saved state), owner and admin ranks, persistence. |
 | M2 | IRCv3 base | `message-tags`, `server-time`, `msgid` on every message, `echo-message`, `multi-prefix`, `userhost-in-names`, `extended-join`, `away-notify`, `chghost`, `setname`, `invite-notify`, `cap-notify`, `batch`, `labeled-response`, `standard-replies`. |
 | M4 | Operators | OPER, KILL, server notices, config reload (including `CAP NEW`/`DEL`), connection and flood limits tuned. |
-| Later | | `chathistory`, `draft/multiline`, `draft/read-marker`, `MONITOR`, WHOX, ban and invite exceptions. |
+| Later | | `chathistory`, `draft/multiline`, `draft/read-marker`, WHOX. |
 | M3 | First custom capability | One small custom capability specified, implemented in sanircd and sanirc, to prove the extension path end to end. |
 
 **Order:** the table is in working order. Before the server's own custom capabilities (M3, and the
 features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
 the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
-**Status:** M0, M1 and M2 are done, and so are operators and the M4 protections (see
-[Protection](#protection)). The incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
+**Status:** M0, M1 and M2 are done, and so are operators, the M4 protections (see
+[Protection](#protection)), MONITOR, WHOWAS, the server queries, KNOCK and ban/invite exceptions. Next: M3. The incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
 second; operators 50, then 10 per second).
 
 **TLS:** rustls (ring backend). Listeners on 127.0.0.1:6667 (plaintext) and 127.0.0.1:6697 (TLS) by

@@ -9,6 +9,7 @@
 //!                    limits: nicklen, chanlimit, maxlist, modes, targets;
 //!                    oper=name:password:mask[,mask…] adds an operator;
 //!                    per_ip, per_minute, ipv6_prefix, exempt=ip,cidr,…;
+//!                    whowas, monitor; admin=location|organisation|email;
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
 //!                    of the line
@@ -128,6 +129,17 @@ impl Harness {
                 "modes" => config.limits.modes_per_command = num()?,
                 "targets" => config.limits.max_targets = num()?,
                 "per_ip" => config.connections.per_ip = num()?,
+                "whowas" => config.limits.whowas = num()?,
+                "monitor" => config.limits.monitor = num()?,
+                // admin=location|organisation|email (empty parts: not set)
+                "admin" => {
+                    let mut parts = v.split('|').map(|p| (!p.is_empty()).then(|| p.to_string()));
+                    config.admin = crate::config::AdminInfo {
+                        location: parts.next().flatten(),
+                        organisation: parts.next().flatten(),
+                        email: parts.next().flatten(),
+                    };
+                }
                 "per_minute" => config.connections.per_ip_per_minute = num()?,
                 "ipv6_prefix" => {
                     config.connections.ipv6_prefix = v.parse().map_err(|e| format!("{k}: {e}"))?

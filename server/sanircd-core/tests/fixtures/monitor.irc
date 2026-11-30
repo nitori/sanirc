@@ -1,0 +1,55 @@
+# MONITOR: be told when nicks come online (730) or go offline (731).
+config monitor=3
+connect a 192.0.2.1
+register a alice
+a*
+a: MONITOR
+a< :irc.test 461 alice MONITOR :Not enough parameters; usage: MONITOR +|- <nick>[,…] | C | L | S
+a: MONITOR + bob,Carol
+a< :irc.test 731 alice :bob,Carol
+connect b 192.0.2.2
+register b bob
+a< :irc.test 730 alice :bob!~bob@192.0.2.2
+a: MONITOR L
+a< :irc.test 732 alice :bob,Carol
+a< :irc.test 733 alice :End of MONITOR list
+a: MONITOR S
+a< :irc.test 730 alice :bob!~bob@192.0.2.2
+a< :irc.test 731 alice :Carol
+
+# Nick changes: away and back; a change of case only is nothing.
+b: NICK bobby
+a< :irc.test 731 alice :bob
+b: NICK Bob
+a< :irc.test 730 alice :Bob!~bob@192.0.2.2
+b: NICK BOB
+a!
+
+# The limit: what doesn't fit is refused.
+a: MONITOR + dave,erin,fred
+a< :irc.test 734 alice 3 erin,fred :Monitor list is full.
+a< :irc.test 731 alice :dave
+a: MONITOR - Carol
+a: MONITOR L
+a< :irc.test 732 alice :bob,dave
+a< :irc.test 733 alice :End of MONITOR list
+
+# Quitting.
+b: QUIT :bye
+a< :irc.test 731 alice :BOB
+
+# Another watcher; one that left doesn't get anything.
+connect c 192.0.2.3
+register c carol
+c: MONITOR + dave
+c< :irc.test 731 carol :dave
+c: QUIT
+A: closed c
+connect d 192.0.2.4
+register d dave
+a< :irc.test 730 alice :dave!~dave@192.0.2.4
+a!
+
+a: MONITOR C
+a: MONITOR L
+a< :irc.test 733 alice :End of MONITOR list

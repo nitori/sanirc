@@ -1,0 +1,37 @@
+# WHOWAS: nicks kept when users quit or change nick, newest first.
+config whowas=3
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+b: NICK robert
+T: +5s
+b: QUIT :bye
+a*
+a: WHOWAS robert
+a< :irc.test 314 alice robert ~bob 192.0.2.2 * :bob
+a< :irc.test 312 alice robert irc.test :2027-01-15 08:00:05 UTC
+a< :irc.test 369 alice robert :End of WHOWAS
+a: WHOWAS bob,nobody
+a< :irc.test 314 alice bob ~bob 192.0.2.2 * :bob
+a< :irc.test 312 alice bob irc.test :2027-01-15 08:00:00 UTC
+a< :irc.test 406 alice nobody :There was no such nickname
+a< :irc.test 369 alice bob,nobody :End of WHOWAS
+
+# Someone else used the nick since: the newest first, count limits them.
+connect c 192.0.2.3
+register c bob
+c: QUIT
+a: WHOWAS bob 1
+a< :irc.test 314 alice bob ~bob 192.0.2.3 * :bob
+a< :irc.test 312 alice bob irc.test :2027-01-15 08:00:05 UTC
+a< :irc.test 369 alice bob :End of WHOWAS
+
+# Only the last 3 entries are kept: the oldest bob is gone.
+connect d 192.0.2.4
+register d dave
+d: QUIT
+a: WHOWAS bob
+a< :irc.test 314 alice bob ~bob 192.0.2.3 * :bob
+a< :irc.test 312 alice bob irc.test :2027-01-15 08:00:05 UTC
+a< :irc.test 369 alice bob :End of WHOWAS

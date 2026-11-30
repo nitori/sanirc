@@ -60,6 +60,10 @@ Be nice. Have fun.
 #modes_per_command = 4
 ## Targets of one PRIVMSG or NOTICE.
 #max_targets = 4
+## Nicks one user may MONITOR (be told when they come online or leave).
+#monitor = 100
+## Nicks kept for WHOWAS (who used a nick recently).
+#whowas = 1000
 ## Seconds to complete registration.
 #registration_timeout = 60
 ## Seconds of silence before the server sends a PING, and to answer it.
@@ -78,6 +82,13 @@ Be nice. Have fun.
 ## (192.168.1.0/24, 2001:db8::/32) or IPv4 wildcards over whole trailing parts
 ## (192.168.1.*). Put the places you and your bouncer connect from here.
 #exempt = ["127.0.0.1", "::1"]
+
+## What /ADMIN shows: who runs this server. All optional; without any,
+## ADMIN says there's no information.
+[admin]
+#location = "Somewhere, Earth"
+#organisation = "ExampleNet"
+#email = "admin@example.org"
 
 [services]
 ## The services database: accounts, registered channels, K-lines.

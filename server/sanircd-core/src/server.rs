@@ -96,6 +96,10 @@ struct CommandEntry {
     min_params: usize,
     before_registration: bool,
     requires_cap: Option<CapId>,
+    /// Operators only (`481` for others, before anything else is checked).
+    oper: bool,
+    /// The syntax, for HELP and `461`.
+    usage: Option<String>,
     handler: Handler,
 }
 
@@ -128,6 +132,8 @@ impl Server {
                     min_params,
                     before_registration,
                     requires_cap,
+                    oper: commands::help_entry(name).is_some_and(|(_, oper)| oper),
+                    usage: commands::help_entry(name).map(|(usage, _)| usage.to_string()),
                     handler: Handler::Core(handler),
                 },
             );
@@ -164,6 +170,8 @@ impl Server {
                         min_params: spec.min_params,
                         before_registration: spec.before_registration,
                         requires_cap,
+                        oper: false,
+                        usage: spec.usage.clone(),
                         handler: Handler::Module(i),
                     },
                 );
@@ -205,6 +213,21 @@ impl Server {
     /// `file`: the configuration file's name, as `382` shows it.
     pub fn set_reloader(&mut self, file: impl Into<String>, reloader: crate::config::Reloader) {
         self.core.reloader = Some((file.into(), reloader));
+    }
+
+    /// The commands modules added that `session` may use (for HELP), with
+    /// their syntax, sorted.
+    pub(crate) fn module_commands(&self, session: SessionId) -> Vec<(String, Option<String>)> {
+        let caps = self.core.session(session).caps;
+        let mut names: Vec<(String, Option<String>)> = self
+            .commands
+            .iter()
+            .filter(|(_, e)| matches!(e.handler, Handler::Module(_)))
+            .filter(|(_, e)| e.requires_cap.is_none_or(|c| caps.has(c)))
+            .map(|(name, e)| (name.clone(), e.usage.clone()))
+            .collect();
+        names.sort();
+        names
     }
 
     /// The K-lines saved so far, and where changes go.
@@ -443,6 +466,15 @@ impl Server {
                 .numeric(id, ERR_NOTREGISTERED, ["You have not registered"]);
             return;
         }
+        // Before the parameters: the syntax is only for those who may use it.
+        if entry.oper && self.core.user_of(id).oper.is_none() {
+            self.core.numeric(
+                id,
+                ERR_NOPRIVILEGES,
+                ["Permission Denied- You're not an IRC operator"],
+            );
+            return;
+        }
         // The driver only passes valid UTF-8 on.
         let params: Vec<String> = msg
             .params
@@ -450,8 +482,18 @@ impl Server {
             .map(|p| String::from_utf8_lossy(p).into_owned())
             .collect();
         if params.len() < entry.min_params {
+            // With the syntax, when the line has room for it.
+            let mut text = "Not enough parameters".to_string();
+            if let Some(usage) = &entry.usage {
+                let full = format!("{text}; usage: {usage}");
+                let overhead =
+                    self.core.config.name.len() + self.core.user_of(id).nick().len() + 16;
+                if overhead + verb.len() + full.len() <= crate::reply::MAX_LINE {
+                    text = full;
+                }
+            }
             self.core
-                .numeric(id, ERR_NEEDMOREPARAMS, [verb, "Not enough parameters"]);
+                .numeric(id, ERR_NEEDMOREPARAMS, [verb, text.as_str()]);
             return;
         }
         // Client-only tags, for the commands that relay them. Keys the

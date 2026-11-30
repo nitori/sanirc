@@ -25,6 +25,10 @@ pub struct ModeDef {
 }
 
 pub const BAN: u8 = b'b';
+/// Ban exception: matching users get past bans.
+pub const EXCEPT: u8 = b'e';
+/// Invite exception: matching users get past `+i`.
+pub const INVEX: u8 = b'I';
 pub const KEY: u8 = b'k';
 pub const LIMIT: u8 = b'l';
 pub const INVITE_ONLY: u8 = b'i';
@@ -37,6 +41,16 @@ pub const TOPIC_LOCK: u8 = b't';
 pub const CHANNEL_MODES: &[ModeDef] = &[
     ModeDef {
         letter: BAN,
+        kind: Kind::List,
+        required: MODERATOR,
+    },
+    ModeDef {
+        letter: EXCEPT,
+        kind: Kind::List,
+        required: MODERATOR,
+    },
+    ModeDef {
+        letter: INVEX,
         kind: Kind::List,
         required: MODERATOR,
     },
@@ -138,9 +152,9 @@ mod tests {
 
     #[test]
     fn tokens() {
-        assert_eq!(chanmodes_token(), "b,k,l,imnst");
-        assert_eq!(all_letters(), "abhiklmnoqstv");
-        assert_eq!(param_letters(), "abhkloqv");
+        assert_eq!(chanmodes_token(), "beI,k,l,imnst");
+        assert_eq!(all_letters(), "Iabehiklmnoqstv");
+        assert_eq!(param_letters(), "Iabehkloqv");
         let (chanmodes, prefix) = parser_tables();
         assert_eq!(chanmodes.kind(b'l'), Some(sanirc_proto::ModeKind::SetArg));
         assert!(prefix.is_prefix_mode(b'h'));
