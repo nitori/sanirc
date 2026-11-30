@@ -6,6 +6,7 @@
 //! ```text
 //! config [k=v …]     start a new server: name=irc.test network=Test
 //!                    limits: nicklen, chanlimit, maxlist, modes, targets;
+//!                    module=test adds the test module (see `TestModule`);
 //!                    motd=line|line last, taking the rest of the line
 //! connect <c> <ip>   client c connects from ip
 //! register <c> <nick>  NICK + USER (user = nick, realname = nick); the
@@ -17,6 +18,8 @@
 //! closed <c> [why]   c's connection is gone
 //! shutdown <why>     the server shuts down
 //! T: +<n>s           advance the clock and run the timers
+//! J: run             run the pending jobs, in order, and report their results
+//! J!                 no jobs are pending
 //! A: closed <c>      c's connection was closed by the server
 //! A: open <c>        it was not
 //! ```
@@ -29,9 +32,129 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use sanircd_core::proto::Message;
-use sanircd_core::{ClientId, Output, Server, ServerConfig, Time};
+use sanircd_core::{
+    CapSpec, CommandSpec, Ctx, Job, JobId, JobResult, Module, Output, PseudoUser, Refusal, Server,
+    ServerConfig, SessionId, Time, UserId,
+};
 
 const START_UNIX: i64 = 1_800_000_000;
+
+/// A module that exercises the module API:
+///
+/// - pseudo-user `TestServ`; a PRIVMSG to it is answered with a NOTICE
+///   ("You said: …"), `account <name>` logs in, `rename <nick>` forces a nick;
+/// - capability `test/feature=v1`, which requires `message-tags`;
+/// - commands `SHOUT <text>` (answered through a job, upper-cased),
+///   `SECRET` (needs `test/feature`) and `EARLY` (allowed before
+///   registration);
+/// - ISUPPORT token `TESTTOKEN=1`;
+/// - refuses joins to `#forbidden` with `477`; voices everyone joining
+///   `#auto`; greets every user after registration.
+#[derive(Default)]
+struct TestModule {
+    shouts: HashMap<JobId, UserId>,
+}
+
+impl Module for TestModule {
+    fn name(&self) -> &str {
+        "test"
+    }
+
+    fn caps(&self) -> Vec<CapSpec> {
+        vec![
+            CapSpec::new("test/feature")
+                .value("v1")
+                .requires("message-tags"),
+        ]
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![
+            CommandSpec::new("SHOUT", 1),
+            CommandSpec::new("SECRET", 0).requires_cap("test/feature"),
+            CommandSpec::new("EARLY", 0).before_registration(),
+        ]
+    }
+
+    fn isupport(&self) -> Vec<String> {
+        vec!["TESTTOKEN=1".into()]
+    }
+
+    fn pseudo_users(&self) -> Vec<PseudoUser> {
+        vec![PseudoUser::new("TestServ", "Test service")]
+    }
+
+    fn on_command(&mut self, ctx: &mut Ctx, session: SessionId, command: &str, params: &[String]) {
+        let user = ctx.session_user(session).expect("session has a user");
+        match command {
+            "SHOUT" => {
+                let text = params[0].clone();
+                let job: Job = Box::new(move || Box::new(text.to_uppercase()) as JobResult);
+                let id = ctx.spawn(job);
+                self.shouts.insert(id, user);
+            }
+            "SECRET" => ctx.notice("TestServ", user, "The secret is safe."),
+            "EARLY" => ctx.send(session, None, "NOTICE", ["*", "early bird"]),
+            _ => unreachable!(),
+        }
+    }
+
+    fn can_join(&mut self, _ctx: &mut Ctx, _user: UserId, channel: &str) -> Result<(), Refusal> {
+        if channel.eq_ignore_ascii_case("#forbidden") {
+            return Err(Refusal {
+                numeric: 477,
+                text: "Cannot join channel (test module says no)".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn on_join(&mut self, ctx: &mut Ctx, user: UserId, channel: &str, _created: bool) {
+        if channel == "#auto" {
+            ctx.set_rank(Some("TestServ"), channel, user, b'v', true);
+        }
+    }
+
+    fn on_registered(&mut self, ctx: &mut Ctx, user: UserId) {
+        ctx.notice("TestServ", user, "Welcome!");
+    }
+
+    fn on_pseudo_message(
+        &mut self,
+        ctx: &mut Ctx,
+        from: UserId,
+        _session: SessionId,
+        _to: UserId,
+        text: &str,
+        notice: bool,
+    ) {
+        if notice {
+            return;
+        }
+        match text.split_once(' ') {
+            Some(("account", name)) => {
+                ctx.set_account(from, Some(name));
+                ctx.notice(
+                    "TestServ",
+                    from,
+                    &format!("You are now logged in as {name}."),
+                );
+            }
+            Some(("rename", nick)) => {
+                if !ctx.force_nick(from, nick) {
+                    ctx.notice("TestServ", from, &format!("Can't rename you to {nick}."));
+                }
+            }
+            _ => ctx.notice("TestServ", from, &format!("You said: {text}")),
+        }
+    }
+
+    fn on_job_done(&mut self, ctx: &mut Ctx, job: JobId, result: JobResult) {
+        let user = self.shouts.remove(&job).expect("our job");
+        let text = result.downcast::<String>().expect("a String");
+        ctx.notice("TestServ", user, &format!("SHOUT: {text}"));
+    }
+}
 
 #[test]
 fn fixtures() {
@@ -55,15 +178,128 @@ fn fixtures() {
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n"));
 }
 
+/// A module that declares whatever it is given.
+struct Declares {
+    caps: Vec<CapSpec>,
+    commands: Vec<CommandSpec>,
+    pseudo: Vec<PseudoUser>,
+}
+
+impl Module for Declares {
+    fn name(&self) -> &str {
+        "declares"
+    }
+
+    fn caps(&self) -> Vec<CapSpec> {
+        self.caps.clone()
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        self.commands.clone()
+    }
+
+    fn pseudo_users(&self) -> Vec<PseudoUser> {
+        self.pseudo.clone()
+    }
+}
+
+fn declares(
+    caps: Vec<CapSpec>,
+    commands: Vec<CommandSpec>,
+    pseudo: Vec<PseudoUser>,
+) -> Box<dyn Module> {
+    Box::new(Declares {
+        caps,
+        commands,
+        pseudo,
+    })
+}
+
+#[test]
+fn conflicting_modules_fail_at_startup() {
+    let config = || ServerConfig::new("irc.test", "Test", START_UNIX);
+    let err = |modules| {
+        Server::with_modules(config(), modules)
+            .err()
+            .unwrap_or_default()
+    };
+    assert!(
+        err(vec![declares(
+            vec![],
+            vec![CommandSpec::new("join", 0)],
+            vec![]
+        )])
+        .contains("JOIN exists")
+    );
+    assert!(
+        err(vec![declares(
+            vec![CapSpec::new("server-time")],
+            vec![],
+            vec![]
+        )])
+        .contains("twice")
+    );
+    assert!(
+        err(vec![declares(
+            vec![],
+            vec![CommandSpec::new("X", 0).requires_cap("nope")],
+            vec![]
+        )])
+        .contains("unknown capability")
+    );
+    let pseudo = || vec![PseudoUser::new("Serv", "x")];
+    assert!(
+        err(vec![
+            declares(vec![], vec![], pseudo()),
+            declares(vec![], vec![], pseudo())
+        ])
+        .contains("exists")
+    );
+    assert!(Server::with_modules(config(), vec![declares(vec![], vec![], pseudo())]).is_ok());
+}
+
+#[test]
+fn long_cap_ls_is_split_for_302_clients() {
+    let caps = (0..40)
+        .map(|i| CapSpec::new(format!("example.org/capability-{i:02}")))
+        .collect();
+    let mut h = Harness::new("").unwrap();
+    h.server = Server::with_modules(
+        ServerConfig::new("irc.test", "Test", START_UNIX),
+        vec![declares(caps, vec![], vec![])],
+    )
+    .unwrap();
+    step(&mut h, "connect a 192.0.2.1").unwrap();
+    h.send("a", "CAP LS 302").unwrap();
+    let lines: Vec<String> = h.queue("a").unwrap().drain(..).collect();
+    assert!(lines.len() >= 3, "{lines:?}");
+    let last = lines.len() - 1;
+    for (i, line) in lines.iter().enumerate() {
+        assert!(line.len() + 2 <= 512, "{line}");
+        let continued = line.starts_with(":irc.test CAP * LS * :");
+        assert_eq!(continued, i < last, "{line}");
+    }
+    let all: Vec<&str> = lines
+        .iter()
+        .flat_map(|l| l.rsplit_once(" :").unwrap().1.split(' '))
+        .collect();
+    assert_eq!(all.len(), 45);
+    // A client that never sent 302: one line, however long.
+    step(&mut h, "connect b 192.0.2.2").unwrap();
+    h.send("b", "CAP LS").unwrap();
+    assert_eq!(h.queue("b").unwrap().len(), 1);
+}
+
 type Failure = (usize, String);
 
 struct Harness {
     server: Server,
     base: Instant,
     elapsed: Duration,
-    ids: HashMap<String, ClientId>,
-    received: HashMap<ClientId, VecDeque<String>>,
-    closed: HashSet<ClientId>,
+    ids: HashMap<String, SessionId>,
+    received: HashMap<SessionId, VecDeque<String>>,
+    closed: HashSet<SessionId>,
+    jobs: VecDeque<(JobId, Job)>,
 }
 
 impl Harness {
@@ -78,10 +314,12 @@ impl Harness {
             }
             None => args,
         };
+        let mut modules: Vec<Box<dyn Module>> = Vec::new();
         for kv in args.split_whitespace() {
             let (k, v) = kv.split_once('=').ok_or(format!("bad config {kv:?}"))?;
             let num = || v.parse::<usize>().map_err(|e| format!("{k}: {e}"));
             match k {
+                "module" if v == "test" => modules.push(Box::new(TestModule::default())),
                 "name" => config.name = v.into(),
                 "network" => config.network = v.into(),
                 "nicklen" => config.limits.nick_len = num()?,
@@ -93,23 +331,24 @@ impl Harness {
             }
         }
         Ok(Self {
-            server: Server::new(config),
+            server: Server::with_modules(config, modules)?,
             base: Instant::now(),
             elapsed: Duration::ZERO,
             ids: HashMap::new(),
             received: HashMap::new(),
             closed: HashSet::new(),
+            jobs: VecDeque::new(),
         })
     }
 
     fn now(&self) -> Time {
         Time {
             instant: self.base + self.elapsed,
-            unix: START_UNIX + self.elapsed.as_secs() as i64,
+            unix_ms: START_UNIX * 1000 + self.elapsed.as_millis() as i64,
         }
     }
 
-    fn id(&self, name: &str) -> Result<ClientId, String> {
+    fn id(&self, name: &str) -> Result<SessionId, String> {
         self.ids
             .get(name)
             .copied()
@@ -124,9 +363,10 @@ impl Harness {
                     let text = text.strip_suffix("\r\n").expect("CRLF").to_string();
                     self.received.entry(to).or_default().push_back(text);
                 }
-                Output::Close { client } => {
-                    self.closed.insert(client);
+                Output::Close { session } => {
+                    self.closed.insert(session);
                 }
+                Output::Job { id, job } => self.jobs.push_back((id, job)),
                 Output::Log(_) => {}
             }
         }
@@ -172,7 +412,7 @@ fn step(h: &mut Harness, line: &str) -> Result<(), String> {
         "connect" => {
             let name = words.next().ok_or("connect: name")?;
             let ip = words.next().ok_or("connect: ip")?;
-            let id = ClientId(h.ids.len() as u64 + 1);
+            let id = SessionId(h.ids.len() as u64 + 1);
             h.ids.insert(name.to_string(), id);
             let ip = ip.parse().map_err(|e| format!("{ip}: {e}"))?;
             let now = h.now();
@@ -222,6 +462,26 @@ fn step(h: &mut Harness, line: &str) -> Result<(), String> {
                 h.drain();
             }
             return Ok(());
+        }
+        "J:" => {
+            let what = words.next().ok_or("J: what")?;
+            if what != "run" {
+                return Err(format!("unknown job directive {what:?}"));
+            }
+            while let Some((id, job)) = h.jobs.pop_front() {
+                let result = job();
+                let now = h.now();
+                h.server.job_done(id, result, now);
+                h.drain();
+            }
+            return Ok(());
+        }
+        "J!" => {
+            return if h.jobs.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("{} jobs pending", h.jobs.len()))
+            };
         }
         "A:" => {
             let what = words.next().ok_or("A: what")?;

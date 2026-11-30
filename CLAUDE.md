@@ -85,7 +85,7 @@ Main modules in the GUI app (`client/sanirc/src/`):
 
 | Crate | Role |
 |---|---|
-| `sanircd-core` | Sans-IO server (`Server`): clients, nicks, channels, the command, rank and mode tables, replies, timers. Tested with scripts in `tests/fixtures/*.irc`. |
+| `sanircd-core` | Sans-IO server (`Server`): users and sessions (separate), nicks, channels, the command, rank and mode tables, events rendered per session (`Core::deliver`), the capability registry and CAP negotiation, the module API (`Module` hooks, `Ctx`, pseudo-users, jobs), replies, timers. Tested with scripts in `tests/fixtures/*.irc`; load benchmark in `examples/load.rs`. |
 | `sanircd-net` | Tokio driver: listeners, one task per connection (framing, UTF-8 check, length limits, fakelag, send queue), the core task, shutdown. |
 | `sanircd` | The server binary: command-line flags, logging to stderr (`$SANIRCD_LOG`), Ctrl-C shuts down. `sanircd-config` is still to come (see `docs/server/design.md`). |
 

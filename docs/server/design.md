@@ -100,87 +100,133 @@ without a restart. Detailed operator tooling (K-lines, etc.) comes later.
                   │  parse, recv flood │                           │  (sans-IO,   │   │
  client ──TCP/TLS──► limit, send queue ◄───────────────────────────┤  one owner   │   │
                   │                    │   encoded lines, closes,  │  of all      │   │
-                  │        ...        ─┘   deadlines               │  state)      │   │
-                  │                                                └──────▲───────┘   │
-                  │  listeners · timers · signals · config reload ────────┘           │
+                  │        ...        ─┘   deadlines, jobs         │  state,      │   │
+                  │                                                │  modules)    │   │
+                  │                                                └──────▲─────▲─┘   │
+                  │  listeners · timers · signals · config reload ────────┘     │     │
+                  │  blocking pool: runs jobs, returns results ─────────────────┘     │
                   └────────────────────────────────────────────────────────────────────┘
 ```
 
-Two kinds of components:
+Three kinds of components:
 
-- **Connection tasks**, one per client, running in parallel. Each owns its socket and does everything that
+- **Connection tasks**, one per connection, running in parallel. Each owns its socket and does everything that
   needs no shared state: TLS, splitting the byte stream into lines, the [UTF-8 check](#input-handling),
   parsing, the incoming flood limit, and draining the outgoing queue. Only parsed, valid UTF-8 messages reach
   the core.
-- **The core**, a single state machine that owns all shared state: clients, nicks, channels, memberships,
-  capabilities. It runs on one task and processes one input at a time, so there are no locks and no ordering
-  races (a JOIN and a KICK can never interleave halfway). This is the model classic ircds use, and a single
-  thread handles many thousands of clients because the expensive parts (TLS, parsing, encoding) happen elsewhere.
+- **The core**, a single state machine that owns all shared state: users, sessions, nicks, channels,
+  memberships, capabilities. [Modules](#modules) run inside it. It runs on one task and processes one input at
+  a time, so there are no locks and no ordering races (a JOIN and a KICK can never interleave halfway). This
+  is the model classic ircds use, and a single thread handles many thousands of clients because the expensive
+  parts (TLS, parsing, encoding) happen elsewhere.
+- **The blocking pool** runs [jobs](#jobs): slow work a module hands out (password hashing, durable writes).
+
+### Concurrency
+
+The decision: one core task that holds all state, plus one task per connection for IO.
+
+- **Core task.** Inputs are handled one at a time, in order. That gives one global order of events (everyone
+  sees a JOIN before the PRIVMSG that follows it) and makes tests deterministic.
+- **Connection tasks.** TLS (later), framing, the UTF-8 check, parsing, fakelag and writing run in parallel,
+  outside the core.
+- **Slow work goes out as jobs.** Nothing that blocks or takes long runs on the core task.
+
+Delivery (rendering and fan-out, see [below](#events-and-per-recipient-rendering)) happens in one place, so it
+can move off the core thread later if measurements call for it. A load benchmark drives the core without
+sockets: `cargo run --release -p sanircd-core --example load`.
 
 ### The core is sans-IO
 
 The core never touches sockets, clocks or the runtime.
 
-- **Inputs:** a client connected (with its address and TLS info), a validated message from a client, a client
-  disconnected, the current time, admin events (config reload, shutdown).
-- **Outputs:** lines to send to a client, "close this client with this reason", and the next instant it wants
-  to be woken (ping and registration timeouts).
+- **Inputs:** a connection opened (session id from the driver, IP address), a validated message, a line that
+  was too long (`417`) or had no parseable command (`421`), a connection closed, a job finished, the current
+  time (timeouts), shutdown. Config reload comes later.
+- **Outputs:** an encoded line for a session, "close this session once its lines are written", a log line, a
+  job to run. The core also reports the next instant it wants to be woken (ping and registration timeouts).
 
 A thin driver feeds the core from a channel and carries out its outputs. Tests drive the core directly:
 "client A sends `JOIN #x`, expect these lines for A and these for B", with a fake clock. The same scripts can be
 replayed against the real server over sockets.
 
 The core must never block on a slow client. Outgoing lines are handed to the connection task's bounded queue;
-if the queue is full (the client's send-queue limit is exceeded), the core closes that client.
+if the queue is full (the client's send-queue limit is exceeded), the driver closes that connection and tells
+the core.
+
+### Users and sessions
+
+The core keeps the person and the connection apart:
+
+| | Id | Holds |
+|---|---|---|
+| **Session** | `SessionId`, numbered by the driver | What belongs to the socket: enabled capabilities (a bitset), CAP version and whether negotiation is in progress, ping timers, IP address. |
+| **User** | `UserId`, numbered by the core | What others see: nick, user name, real name, host, account, registered, away, `+i`, channels, its sessions, and the owning module for a pseudo-user. |
+
+Channels map `UserId` to ranks. Messages go to all sessions of the target users.
+
+Today one user has exactly one session, and closing it removes the user. The split is groundwork for
+multi-client (several connections as one user), ghost takeover and recovering users after a restart.
 
 ### Events and per-recipient rendering
 
 This is the central idea that makes capabilities cheap to add.
 
-Command handlers do not write lines. They produce **events**: "alice sent this PRIVMSG to #rust", "bob joined
-#rust", "carol was kicked". An event carries everything any client might want to know about it: source with
-full hostmask, account, real name, message id, server time, label, batch, client tags.
+Command handlers do not write lines. They build an **event** (source, command, parameters, server time, and a
+message id for events users cause, such as messages, joins and nick changes) and hand it to `Core::deliver`
+with the sessions that should get it. Replies and numerics are events too, without a message id.
 
-Delivering an event to a recipient **renders** it for that recipient's enabled capabilities:
+`deliver` **renders** the event for each session's enabled capabilities. Today that means tags: `time` with
+`server-time`, `msgid` with `message-tags`. Sessions with the same render-relevant capabilities (`RENDER_CAPS`)
+share the encoded bytes, so an event is encoded once per distinct variant, not once per member. A session
+without capabilities gets exactly the bytes it got before capabilities existed.
 
-- tags are kept only if the recipient enabled the capability that governs them (the `time` tag needs
-  `server-time`, `account` needs `account-tag`, client `+tags` need `message-tags`, and so on);
-- some capabilities change the shape of the line (`extended-join` adds parameters to JOIN, `multi-prefix`
-  lists every prefix in NAMES, `echo-message` decides whether the sender gets its own message back);
-- some capabilities decide whether a recipient gets a line at all (`away-notify`, `invite-notify`, `chghost`
-  versus the fallback QUIT/JOIN pair).
+Other capabilities act before delivery, by choosing recipients or content: `echo-message` decides whether the
+sending session gets its own message back, `multi-prefix` lists every prefix in NAMES and WHO. Later ones fit
+the same two places:
 
-Recipients with the same relevant capability set get the same bytes, so an event is encoded once per distinct
-variant and the encoded line is shared, not once per member. A channel of 5,000 clients typically costs a
-handful of encodings.
+- tags governed by a capability are added in rendering (`account` with `account-tag`, client `+tags` with
+  `message-tags`);
+- some change the shape of a line (`extended-join` adds parameters to JOIN);
+- some decide whether a session gets a line at all (`away-notify`, `invite-notify`, `chghost` versus the
+  fallback QUIT/JOIN pair).
 
-The same event stream feeds **observers** inside the core: logging, operator notices, and later built-in
-services and chat history. Features react to events instead of being called from inside every command handler.
+`deliver` is the one place where rendering and fan-out happen, so it can later move off the core thread
+without touching the handlers.
 
 ### Capabilities
 
-A capability is declared once, in a registry, with:
+A capability is declared once, in a registry (`caps.rs`), with:
 
 | Field | Purpose |
 |---|---|
-| Name | e.g. `server-time`, `draft/multiline`, or a custom vendor name. |
-| Value | Optional value advertised in `CAP LS 302` (e.g. limits), computed from the config. |
-| Dependencies | Capabilities that must also be enabled (e.g. `draft/multiline` needs `batch`). |
-| Availability | Whether it is currently offered. It can depend on config, so a reload can add or remove it at runtime (`CAP NEW` / `CAP DEL`). |
-| Tags it governs | Which tags the renderer keeps for clients that enabled it. |
-| Commands it adds | Commands only accepted from clients that enabled it (e.g. `TAGMSG` with `message-tags`). |
-| ISUPPORT tokens | Tokens it contributes, if any. |
+| Name | e.g. `server-time`, `sasl`, or a custom vendor name. |
+| Value | Optional value advertised in `CAP LS 302` (e.g. `PLAIN,EXTERNAL`). |
+| Requires | Capabilities that must be enabled with it. |
 
-Each client holds its enabled set as a small bitset, so "does this client have X" is a single bit test.
-Negotiation (`LS`, `REQ`, `ACK`/`NAK`, `LIST`, `END`, version 302 values, cap-notify) is implemented once,
-generically, on top of the registry. A new capability never touches negotiation code.
+The built-in ones are `cap-notify`, `echo-message`, `message-tags`, `multi-prefix` and `server-time`. Modules
+register more at startup (`CapSpec`). At most 64 can be registered; each session holds its enabled set as a
+bitset, so "does this session have X" is a single bit test.
 
-Commands use a registry too. Each command declares whether it is allowed before registration, its minimum
-parameter count, the capability it requires (if any) and its handler. Unknown commands and missing parameters
-are answered with the standard numerics from one place.
+Negotiation is implemented once, generically, on top of the registry. A new capability never touches it.
 
-**Adding a capability**, standard or custom, is therefore: declare it in the registry, list the tags or commands
-it governs, and add its rendering rule or observer. Custom capabilities for sanirc are not special-cased.
+- `CAP LS`: with 302, values and multi-line replies (`*` continuation); `LS 302` also enables `cap-notify`.
+- `CAP LIST`: the enabled set.
+- `CAP REQ`: all or nothing, `ACK` or `NAK`. Dependencies are checked, and a 302 client can't disable
+  `cap-notify`.
+- `CAP END`: modules are told (`on_cap_end`), then registration continues. `LS` and `REQ` hold registration
+  until `END`.
+
+Not there yet: offering a capability only under some config, and `CAP NEW` / `CAP DEL` when that changes.
+
+Commands use a table too. The core's are in `commands::CORE_COMMANDS`; modules add theirs with a
+`CommandSpec`: name, minimum parameter count, whether it is allowed before registration, and the capability it
+requires (a session without it gets `421`, as if the command didn't exist). Unknown commands (`421`), missing
+registration (`451`) and missing parameters (`461`) are answered in one place. Two definitions of the same
+command, capability or pseudo-user nick are a startup error (`Server::with_modules` returns `Err`).
+
+**Adding a capability**: a module declares a `CapSpec` and checks `session_has_cap` where it matters. A
+built-in one is added to the registry, and to `RENDER_CAPS` with a rendering rule if it changes how lines
+look. Custom capabilities for sanirc are not special-cased.
 
 ### Custom capabilities
 
@@ -241,35 +287,116 @@ strings. There is no byte-versus-text handling in the core at all.
 are restricted to ASCII at first. Channel names may contain any UTF-8 apart from the characters the protocol
 reserves. Unicode-aware nick folding (PRECIS) is a possible later step and would be a deliberate, separate change.
 
+### Modules
+
+Code outside the core (built-in services first) plugs in as a module: `trait Module: Send` in `module.rs`,
+passed to `Server::with_modules` at startup. A module declares, once:
+
+| Declaration | What it adds |
+|---|---|
+| `name` | For error messages and logs. |
+| `caps` | Capabilities (`CapSpec`), negotiated like the built-in ones. |
+| `commands` | Commands (`CommandSpec`), dispatched to `on_command`. |
+| `isupport` | ISUPPORT tokens. |
+| `pseudo_users` | Users it speaks as (NickServ, ChanServ). |
+
+Hooks all have defaults that do nothing:
+
+| Hook | When | Called |
+|---|---|---|
+| `on_command` | One of its commands, with at least the minimum parameters | Directly |
+| `can_join` | Before a user joins a channel (which may not exist yet). The first `Refusal { numeric, text }` of any module wins. | Directly |
+| `on_cap_end` | `CAP END` arrived; registration continues once it returns | Directly |
+| `on_join` | After a join, with whether it created the channel | Queued |
+| `on_nick` | After a nick change | Queued |
+| `on_registered` | After a user completed registration (after the welcome burst) | Queued |
+| `on_session_closed` | After a session ended (the user may be gone with it) | Queued |
+| `on_pseudo_message` | A PRIVMSG or NOTICE to one of its pseudo-users | Queued |
+| `on_job_done` | A job it spawned finished | On the job's input |
+
+Hooks that report something that happened are queued while an input is handled and run after it
+(`Server::run_hooks`), including those the hooks themselves cause, until none are left. So a module is never
+re-entered while it runs. Only `on_command`, `can_join` and `on_cap_end` are called synchronously, because
+their answer matters before the core goes on.
+
+**`Ctx`.** A module acts only through `Ctx`, a facade that keeps the core's invariants (nick table,
+memberships, delivery):
+
+| Area | What it offers |
+|---|---|
+| Lookups | A user's details, a nick's user, a session's user, its IP address, whether it has a capability; the time and server name |
+| Sending | A numeric or any line to one session; a NOTICE or PRIVMSG as one of its pseudo-users to all sessions of a user |
+| Changes | Log a user in or out (`set_account`), grant or take a rank (announced as MODE), force a nick change, disconnect a session |
+| Other | Spawn a [job](#jobs), write a log line |
+
+**Pseudo-users.** A module's pseudo-users are created at startup as registered users without sessions, with
+the host `services.<server name>`. Their nicks are reserved, they show up in WHOIS and WHO, and messages to
+them go to the owning module (`on_pseudo_message`). No pseudo-server, no link protocol.
+
+### Jobs
+
+Slow work (hashing a password, a durable write) never runs on the core task. A module calls
+`Ctx::spawn` with a boxed closure (`FnOnce() -> Box<dyn Any + Send> + Send`); the core emits `Output::Job`
+with a `JobId` and remembers which module spawned it. The driver runs the closure with `spawn_blocking` and
+feeds the result back with `Server::job_done(id, result, now)`, which hands it to that module's `on_job_done`.
+
+The core never runs a job itself. Tests run them on demand.
+
+### Persistence
+
+Planned, not implemented. The rules:
+
+- **All state is loaded before the server listens.** Reads (a SASL login, an access list on join) come from
+  memory, never from the store.
+- **A write that confirms something to a user is confirmed only once it is durable**: an account registered,
+  a channel registered, an access change. The store is SQLite (`synchronous=FULL`, with group commit) on a
+  background thread.
+- **The flow:** the module reserves the name in memory as pending, spawns a job (hash the password, then
+  insert), and confirms to the user when the job result arrives, or drops the reservation if it failed.
+- **Writes that confirm nothing** (last-seen times) are fire-and-forget.
+
 ### Room for built-in services
 
-Not implemented in the first milestones, but the design keeps these doors open:
+The module API is the room; services themselves are the next step, in a `sanircd-services` crate:
 
-- **Accounts in the data model.** Every client has an optional account from day one (always empty for now).
-  `extended-join`, `account-tag` and WHOIS already render it, so enabling accounts later changes no rendering
-  code.
-- **Storage behind an interface.** The core gets a storage interface that is empty at first. Persistence
-  (likely SQLite) runs off the core task and talks to it through the same input/output pattern as connections,
-  so the core stays sans-IO.
-- **Services as core features.** Built-in services are feature modules: they register commands and
-  capabilities (`sasl`, `draft/account-registration`), observe events (a JOIN to a registered channel, a nick
-  change) and act on state directly. No pseudo-server, no link protocol.
-- **Channel ownership.** Registered channels will give their founder a rank; the "first joiner gets operator"
-  rule then applies only to unregistered channels.
+- **Accounts in the data model.** Every user has an optional account, set only by modules (`set_account`).
+  WHOIS and later `account-tag`, `account-notify` and `extended-join` render it.
+- **NickServ** first: account registration, login (see [below](#login-and-sasl)), nick protection with
+  `force_nick`.
+- **ChanServ** next: channel registration and access lists, turned into ranks on join through `can_join` and
+  `on_join`. Registered channels give their founder a rank; the "first joiner gets operator" rule then applies
+  only to unregistered channels.
+- **Storage** in a `sanircd-store` crate, following the [persistence rules](#persistence).
+
+Where an IRCv3 spec exists, it is preferred over a services command: `draft/account-registration`,
+`account-notify`, `account-tag`, `extended-join`.
+
+### Login and SASL
+
+The NickServ module provides the `sasl` capability and the `AUTHENTICATE` command itself. The core only holds
+registration until `CAP END` and tells modules (`on_cap_end`), so SASL needs nothing special in the core.
+
+- **SASL is the main way to log in.**
+- In a session that negotiated `sasl`, NickServ refuses `IDENTIFY` and points to SASL.
+- Without `sasl`, `IDENTIFY` is the fallback.
+- If SASL fails, that session stays logged out. To retry, the client reconnects.
 
 ## Code layout
 
 The server's crates live in `server/` of the shared workspace, next to `client/` and `shared/`, with the same
 conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). `sanircd-core`,
-`sanircd-net` and `sanircd` exist. `sanircd-config` doesn't yet: until it does, the binary takes
-command-line flags (`--listen`, `--name`, `--network`, `--motd`).
+`sanircd-net` and `sanircd` exist. `sanircd-services`, `sanircd-store` and `sanircd-config` are planned.
+Until `sanircd-config` exists, the binary takes command-line flags (`--listen`, `--name`, `--network`,
+`--motd`).
 
 | Crate | Folder | Role |
 |---|---|---|
 | `sanirc-proto` | `shared/` | The role-neutral message layer, shared with the client: parsing, encoding, tags, casemapping, ISUPPORT and mode types. Its ADR already anticipates reuse by a server. |
-| `sanircd-core` | `server/` | The sans-IO server: registries (capabilities, commands, modes, ranks), clients, channels, events, rendering. No IO, no runtime, no clock. |
-| `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals. |
-| `sanircd-config` | `server/` | The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
+| `sanircd-core` | `server/` | The sans-IO server: users and sessions, channels, registries (capabilities, commands, modes, ranks), events and per-session rendering, the module API (`Module`, `Ctx`, pseudo-users, jobs). No IO, no runtime, no clock. |
+| `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool. |
+| `sanircd-services` | `server/` | Planned. Built-in services as modules: NickServ (accounts, SASL, nick protection), then ChanServ. |
+| `sanircd-store` | `server/` | Planned. Persistence: SQLite on a background thread, loaded before listening, durable writes through jobs. |
+| `sanircd-config` | `server/` | Planned. The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
 
 **Reusing `sanirc-proto` input handling.** The server uses the same framer and parser as the client, with
@@ -306,6 +433,12 @@ swappable.
 **Status:** M1 is done. M0 is done except TLS and the config file (command-line flags for now). Per-IP
 connection limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines,
 then 2 per second).
+
+The core has been restructured for modules: users and sessions are separate, handlers build events that
+`deliver` renders per session, capabilities and commands live in registries, and modules plug in through
+`Module` and `Ctx`, with pseudo-users and jobs. M2 is partly done: `server-time`, `message-tags` with `msgid`
+(client tags aren't relayed yet), `echo-message`, `multi-prefix` and `cap-notify`. Services are next (see
+[Room for built-in services](#room-for-built-in-services)).
 
 ## Open questions
 

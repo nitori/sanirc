@@ -23,6 +23,17 @@ struct Args {
     /// A text file with the message of the day.
     #[arg(long)]
     motd: Option<PathBuf>,
+    /// How much to log: off, error, warn, info (default), debug or trace.
+    /// Per module too, e.g. `warn,sanircd_net=debug`. Overrides
+    /// `$SANIRCD_LOG`.
+    #[arg(long, value_parser = log_spec)]
+    log_level: Option<String>,
+}
+
+fn log_spec(s: &str) -> Result<String, String> {
+    flexi_logger::LogSpecification::parse(s)
+        .map(|_| s.to_string())
+        .map_err(|e| e.to_string())
 }
 
 /// Names go into protocol lines: letters, digits, `.`, `-` and `_` only.
@@ -37,10 +48,13 @@ fn token(s: &str) -> Result<String, String> {
     }
 }
 
-/// Log to stderr. Level from `$SANIRCD_LOG` (e.g. `debug`,
-/// `sanircd_net=debug`), else `info`.
-fn start_log() -> Option<flexi_logger::LoggerHandle> {
-    let spec = std::env::var("SANIRCD_LOG").unwrap_or_else(|_| "info".into());
+/// Log to stderr. Level from `--log-level`, else `$SANIRCD_LOG` (e.g.
+/// `debug`, `sanircd_net=debug`), else `info`.
+fn start_log(level: Option<&str>) -> Option<flexi_logger::LoggerHandle> {
+    let spec = match level {
+        Some(l) => l.to_string(),
+        None => std::env::var("SANIRCD_LOG").unwrap_or_else(|_| "info".into()),
+    };
     flexi_logger::Logger::try_with_str(&spec)
         .or_else(|_| flexi_logger::Logger::try_with_str("info"))
         .ok()?
@@ -53,7 +67,7 @@ fn start_log() -> Option<flexi_logger::LoggerHandle> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let _log = start_log();
+    let _log = start_log(args.log_level.as_deref());
 
     let motd = match &args.motd {
         Some(path) => match std::fs::read_to_string(path) {

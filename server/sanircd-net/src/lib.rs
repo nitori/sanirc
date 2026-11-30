@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use sanircd_core::proto::{LineBuffer, Message, ParseError};
-use sanircd_core::{ClientId, Output, Server, Time};
+use sanircd_core::{JobId, JobResult, Output, Server, SessionId, Time};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
@@ -44,12 +44,12 @@ const LINGER: Duration = Duration::from_secs(2);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 fn now() -> Time {
-    let unix = SystemTime::now()
+    let unix_ms = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+        .map_or(0, |d| d.as_millis() as i64);
     Time {
         instant: Instant::now(),
-        unix,
+        unix_ms,
     }
 }
 
@@ -89,9 +89,9 @@ impl Listeners {
                 ))
             })
             .collect();
-        drop(tx);
 
-        core_loop(server, rx, shutdown).await;
+        // The core loop keeps `tx` for job results.
+        core_loop(server, rx, tx, shutdown).await;
 
         for task in accepting {
             task.abort();
@@ -119,17 +119,22 @@ enum Out {
 /// From the connection tasks to the core task.
 enum Input {
     Connected {
-        id: ClientId,
+        id: SessionId,
         addr: SocketAddr,
         conn: Conn,
     },
     Line {
-        id: ClientId,
+        id: SessionId,
         line: Line,
     },
     Disconnected {
-        id: ClientId,
+        id: SessionId,
         reason: String,
+    },
+    /// A job the core started finished (on the blocking thread pool).
+    JobDone {
+        id: JobId,
+        result: JobResult,
     },
 }
 
@@ -157,7 +162,7 @@ async fn accept_loop(
             }
         };
         let _ = stream.set_nodelay(true);
-        let id = ClientId(next_id.fetch_add(1, Ordering::Relaxed));
+        let id = SessionId(next_id.fetch_add(1, Ordering::Relaxed));
         let (out_tx, out_rx) = mpsc::channel(SENDQ_LINES);
         let kill = Arc::new(Notify::new());
         let conn = Conn {
@@ -183,9 +188,10 @@ async fn accept_loop(
 async fn core_loop(
     mut server: Server,
     mut rx: mpsc::Receiver<Input>,
+    jobs: mpsc::Sender<Input>,
     shutdown: impl Future<Output = ()>,
 ) {
-    let mut conns: HashMap<ClientId, Conn> = HashMap::new();
+    let mut conns: HashMap<SessionId, Conn> = HashMap::new();
     let mut shutdown = std::pin::pin!(shutdown);
     loop {
         let deadline = server.next_deadline();
@@ -199,7 +205,7 @@ async fn core_loop(
             () = &mut shutdown => {
                 log::info!("shutting down");
                 server.shutdown("Server shutting down");
-                flush(&mut server, &mut conns);
+                flush(&mut server, &mut conns, &jobs);
                 return;
             }
             input = rx.recv() => match input {
@@ -208,11 +214,11 @@ async fn core_loop(
             },
             () = timer => server.timeout(now()),
         }
-        flush(&mut server, &mut conns);
+        flush(&mut server, &mut conns, &jobs);
     }
 }
 
-fn handle(server: &mut Server, conns: &mut HashMap<ClientId, Conn>, input: Input) {
+fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Input) {
     match input {
         Input::Connected { id, addr, conn } => {
             log::info!("#{}: connection from {addr}", id.0);
@@ -231,12 +237,14 @@ fn handle(server: &mut Server, conns: &mut HashMap<ClientId, Conn>, input: Input
                 server.disconnected(id, &reason, now());
             }
         }
+        Input::JobDone { id, result } => server.job_done(id, result, now()),
     }
 }
 
 /// Carry out the server's outputs. A client whose queue is full is cut off
-/// at once ("SendQ exceeded").
-fn flush(server: &mut Server, conns: &mut HashMap<ClientId, Conn>) {
+/// at once ("SendQ exceeded"). Jobs run on the blocking thread pool; their
+/// results come back as inputs.
+fn flush(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc::Sender<Input>) {
     while let Some(out) = server.poll_output() {
         match out {
             Output::Send { to, line } => {
@@ -251,14 +259,25 @@ fn flush(server: &mut Server, conns: &mut HashMap<ClientId, Conn>) {
                     server.disconnected(to, "SendQ exceeded", now());
                 }
             }
-            Output::Close { client } => {
-                if let Some(conn) = conns.remove(&client)
+            Output::Close { session } => {
+                if let Some(conn) = conns.remove(&session)
                     && conn.out.try_send(Out::Close).is_err()
                 {
                     conn.kill.notify_one();
                 }
             }
             Output::Log(text) => log::info!("{text}"),
+            Output::Job { id, job } => {
+                let jobs = jobs.clone();
+                tokio::spawn(async move {
+                    match tokio::task::spawn_blocking(job).await {
+                        Ok(result) => {
+                            let _ = jobs.send(Input::JobDone { id, result }).await;
+                        }
+                        Err(e) => log::error!("job {} failed: {e}", id.0),
+                    }
+                });
+            }
         }
     }
 }
@@ -357,7 +376,7 @@ async fn linger(rd: &mut OwnedReadHalf, buf: &mut [u8]) {
 
 async fn connection(
     stream: TcpStream,
-    id: ClientId,
+    id: SessionId,
     tx: mpsc::Sender<Input>,
     mut out: mpsc::Receiver<Out>,
     kill: Arc<Notify>,
@@ -465,7 +484,7 @@ async fn deliver(
     pending: &mut VecDeque<Line>,
     lag: &mut Fakelag,
     tx: &mpsc::Sender<Input>,
-    id: ClientId,
+    id: SessionId,
 ) {
     let now = Instant::now();
     while !pending.is_empty() && lag.take(now) {

@@ -1,10 +1,13 @@
 //! The driver over real sockets: registration, a channel conversation, the
-//! UTF-8 check, oversized lines and shutdown.
+//! UTF-8 check, oversized lines, jobs and shutdown.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use sanircd_core::{Server, ServerConfig};
+use sanircd_core::{
+    CommandSpec, Ctx, Job, JobId, JobResult, Module, Server, ServerConfig, SessionId,
+};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -20,11 +23,14 @@ struct Running {
 }
 
 async fn start() -> Running {
+    start_with(Server::new(ServerConfig::new("irc.test", "Test", 0))).await
+}
+
+async fn start_with(server: Server) -> Running {
     let listeners = sanircd_net::bind(&["127.0.0.1:0".parse().unwrap()])
         .await
         .unwrap();
     let addr = listeners.local_addrs().unwrap()[0];
-    let server = Server::new(ServerConfig::new("irc.test", "Test", 0));
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(listeners.serve(server, async {
         let _ = stopped.await;
@@ -180,6 +186,57 @@ async fn endless_lines_end_the_connection() {
         a.next().await.unwrap(),
         ":bob!~bob@127.0.0.1 QUIT :Line too long"
     );
+    srv.stop.send(()).unwrap();
+    srv.task.await.unwrap();
+}
+
+/// `WORK <text>`: a job that takes a while (on the blocking pool) and
+/// answers with a NOTICE.
+#[derive(Default)]
+struct Worker {
+    waiting: HashMap<JobId, SessionId>,
+}
+
+impl Module for Worker {
+    fn name(&self) -> &str {
+        "worker"
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        vec![CommandSpec::new("WORK", 1)]
+    }
+
+    fn on_command(&mut self, ctx: &mut Ctx, session: SessionId, _command: &str, params: &[String]) {
+        let text = params[0].clone();
+        let job: Job = Box::new(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            Box::new(format!("done: {text}")) as JobResult
+        });
+        let id = ctx.spawn(job);
+        self.waiting.insert(id, session);
+    }
+
+    fn on_job_done(&mut self, ctx: &mut Ctx, job: JobId, result: JobResult) {
+        let session = self.waiting.remove(&job).unwrap();
+        let text = result.downcast::<String>().unwrap();
+        ctx.send(session, None, "NOTICE", ["*", text.as_str()]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jobs_run_off_the_core() {
+    let config = ServerConfig::new("irc.test", "Test", 0);
+    let server = Server::with_modules(config, vec![Box::new(Worker::default())]).unwrap();
+    let srv = start_with(server).await;
+    let mut a = Client::register(srv.addr, "alice").await;
+    a.send("WORK first").await;
+    // The core keeps answering while the job runs.
+    a.send("PING :meanwhile").await;
+    assert_eq!(
+        a.next().await.unwrap(),
+        ":irc.test PONG irc.test :meanwhile"
+    );
+    assert_eq!(a.next().await.unwrap(), ":irc.test NOTICE * :done: first");
     srv.stop.send(()).unwrap();
     srv.task.await.unwrap();
 }

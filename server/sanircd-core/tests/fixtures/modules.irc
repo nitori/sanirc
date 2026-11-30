@@ -1,0 +1,108 @@
+# The module API, through the test module in script.rs.
+config module=test
+connect a 192.0.2.1
+# A module command allowed before registration.
+a: EARLY
+a< :irc.test NOTICE * :early bird
+# Others need registration.
+a: SHOUT hi
+a< :irc.test 451 * :You have not registered
+a: NICK alice
+a: USER alice 0 * :Alice
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
+a< :irc.test 002 alice :Your host is irc.test, running version sanircd-test
+a< :irc.test 003 alice :This server was created 2027-01-15 08:00:00 UTC
+a< :irc.test 004 alice irc.test sanircd-test i bhiklmnostv bhklov
+a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=b,k,l,imnst CHANNELLEN=50 CHANTYPES=# KICKLEN=255 MAXLIST=b:100 MODES=4 NETWORK=Test NICKLEN=30 PREFIX=(ohv)@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 :are supported by this server
+a< :irc.test 005 alice TOPICLEN=390 USERLEN=10 UTF8ONLY TESTTOKEN=1 :are supported by this server
+# Pseudo-users don't count as users.
+a< :irc.test 251 alice :There are 1 users and 0 invisible on 1 servers
+a< :irc.test 254 alice 0 :channels formed
+a< :irc.test 255 alice :I have 1 clients and 0 servers
+a< :irc.test 422 alice :MOTD File is missing
+# on_registered runs after the burst.
+a< :TestServ!TestServ@services.irc.test NOTICE alice :Welcome!
+a!
+
+# The pseudo-user is a user like others: WHOIS, and its nick is taken.
+a: WHOIS testserv
+a< :irc.test 311 alice TestServ TestServ services.irc.test * :Test service
+a< :irc.test 312 alice TestServ irc.test :sanircd-test
+a< :irc.test 317 alice TestServ 0 1800000000 :seconds idle, signon time
+a< :irc.test 318 alice TestServ :End of /WHOIS list
+a: NICK TestServ
+a< :irc.test 433 alice TestServ :Nickname is already in use
+# Messages to it go to the module.
+a: PRIVMSG TestServ :hello there
+a< :TestServ!TestServ@services.irc.test NOTICE alice :You said: hello there
+a: NOTICE TestServ :notices get no answer
+a!
+a: PRIVMSG TestServ :account alice-account
+a< :TestServ!TestServ@services.irc.test NOTICE alice :You are now logged in as alice-account.
+a: WHOIS alice
+a< :irc.test 311 alice alice ~alice 192.0.2.1 * :Alice
+a< :irc.test 312 alice alice irc.test :sanircd-test
+a< :irc.test 330 alice alice alice-account :is logged in as
+a< :irc.test 317 alice alice 0 1800000000 :seconds idle, signon time
+a< :irc.test 318 alice alice :End of /WHOIS list
+
+# Jobs: the result comes back only when the job ran.
+a: SHOUT :quiet please
+a!
+J: run
+a< :TestServ!TestServ@services.irc.test NOTICE alice :SHOUT: QUIET PLEASE
+J!
+# Two pending jobs, finished in order.
+a: SHOUT one
+a: SHOUT two
+a!
+J: run
+a< :TestServ!TestServ@services.irc.test NOTICE alice :SHOUT: ONE
+a< :TestServ!TestServ@services.irc.test NOTICE alice :SHOUT: TWO
+# A job whose session is gone by the time it finishes: no harm done.
+connect b 192.0.2.2
+register b bob
+b: SHOUT bye
+closed b Connection reset
+J: run
+b!
+
+# A command that needs a capability is unknown without it.
+a: SECRET
+a< :irc.test 421 alice SECRET :Unknown command
+a: CAP REQ :message-tags test/feature
+a< :irc.test CAP alice ACK :message-tags test/feature
+a: SECRET
+# msgids count user events in hex: messages to TestServ and bob's QUIT count
+# too, so this is the 12th.
+a< @msgid=6b49d200-c :TestServ!TestServ@services.irc.test NOTICE alice :The secret is safe.
+a: CAP REQ :-test/feature -message-tags
+a< :irc.test CAP alice ACK :-test/feature -message-tags
+
+# can_join refuses; on_join acts after the join (here: voice from TestServ).
+a: JOIN #forbidden
+a< :irc.test 477 alice #forbidden :Cannot join channel (test module says no)
+a: JOIN #auto
+a< :alice!~alice@192.0.2.1 JOIN #auto
+a< :irc.test 353 alice = #auto :@alice
+a< :irc.test 366 alice #auto :End of /NAMES list
+a< :TestServ!TestServ@services.irc.test MODE #auto +v alice
+a!
+
+# A forced nick change looks like any NICK.
+connect c 192.0.2.3
+register c carol
+c: JOIN #auto
+c*
+a*
+c: PRIVMSG TestServ :rename caroline
+c< :carol!~carol@192.0.2.3 NICK caroline
+a< :carol!~carol@192.0.2.3 NICK caroline
+c: PRIVMSG TestServ :rename alice
+c< :TestServ!TestServ@services.irc.test NOTICE caroline :Can't rename you to alice.
+
+# Two modules can't claim the same command (checked at startup) — covered in
+# the unit tests; here the pseudo-user survives shutdown.
+shutdown bye
+a< ERROR :Closing Link: 192.0.2.1 (bye)
+c< ERROR :Closing Link: 192.0.2.3 (bye)

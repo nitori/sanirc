@@ -1,14 +1,17 @@
-//! Building lines: encoding with length fitting, numerics, and the replies
-//! several commands share (welcome burst, MOTD, LUSERS, NAMES).
+//! Building lines: events and their rendering per recipient, encoding with
+//! length fitting, numerics, and the replies several commands share (welcome
+//! burst, MOTD, LUSERS, NAMES).
 
 use std::sync::Arc;
 
 use sanirc_proto::numeric::*;
 use sanirc_proto::{Command, Message, Source, Tags};
 
+use crate::caps::{CapSet, MESSAGE_TAGS, MULTI_PREFIX, SERVER_TIME};
+use crate::core::Core;
 use crate::modes;
 use crate::rank;
-use crate::server::{ClientId, Server};
+use crate::server::SessionId;
 
 /// The longest line, CRLF included, without tags.
 pub const MAX_LINE: usize = 512;
@@ -51,14 +54,54 @@ fn text_last(command: &Command, params: usize) -> bool {
     }
 }
 
+/// Something to send: a line before rendering. One event goes to many
+/// recipients; each gets it rendered for its capabilities (tags now, other
+/// shapes later), and recipients with the same relevant capabilities share
+/// the encoded bytes.
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub source: Option<String>,
+    pub command: Command,
+    pub params: Vec<String>,
+    /// Server time in Unix milliseconds (`server-time`).
+    pub time_ms: i64,
+    /// Set on events users cause (messages, joins, …), not on replies.
+    pub msgid: Option<String>,
+}
+
+impl Event {
+    /// The line as a session with `caps` gets it.
+    pub fn render(&self, caps: CapSet) -> Arc<[u8]> {
+        let mut tags = Tags::new();
+        if caps.has(SERVER_TIME) {
+            tags.insert("time", Some(server_time(self.time_ms)));
+        }
+        if caps.has(MESSAGE_TAGS)
+            && let Some(id) = &self.msgid
+        {
+            tags.insert("msgid", Some(id.clone()));
+        }
+        encode(
+            self.source.as_deref(),
+            self.command.clone(),
+            self.params.clone(),
+            tags,
+        )
+    }
+}
+
 /// Encode a line. Middle parameters are made safe (cut at a space, no leading
 /// `:`, `*` when empty), so a value echoed from a client can't break the line.
-/// The last parameter is cut, on a character boundary, so the whole line fits
-/// in [`MAX_LINE`]. Text (see [`TEXT_VERBS`]) is always sent as a trailing
-/// parameter.
-pub fn encode(source: Option<&str>, command: Command, params: Vec<String>) -> Arc<[u8]> {
+/// The last parameter is cut, on a character boundary, so the line without
+/// its tags fits in [`MAX_LINE`]. Text (see [`TEXT_VERBS`]) is always sent as
+/// a trailing parameter.
+pub fn encode(
+    source: Option<&str>,
+    command: Command,
+    params: Vec<String>,
+    tags: Tags,
+) -> Arc<[u8]> {
     let force_trailing = text_last(&command, params.len());
-    let max = MAX_LINE - usize::from(force_trailing);
     let last = params.len().saturating_sub(1);
     let params = params
         .into_iter()
@@ -69,13 +112,21 @@ pub fn encode(source: Option<&str>, command: Command, params: Vec<String>) -> Ar
         })
         .collect();
     let mut msg = Message {
-        tags: Tags::new(),
+        tags,
         source: source.map(Source::new),
         command,
         params,
     };
-    // Everything that could fail to encode was made safe above.
+    // Everything that could fail to encode was made safe above (tag keys are
+    // the server's own).
     let mut bytes = msg.encode().expect("sanitised line encodes");
+    // `@tags ` doesn't count towards the 512 bytes.
+    let tags_len = if msg.tags.is_empty() {
+        0
+    } else {
+        bytes.iter().position(|&b| b == b' ').map_or(0, |p| p + 1)
+    };
+    let max = MAX_LINE + tags_len - usize::from(force_trailing);
     while bytes.len() > max {
         let excess = bytes.len() - max;
         let Some(last) = msg.params.last_mut().filter(|p| !p.is_empty()) else {
@@ -108,7 +159,7 @@ fn middle(p: String) -> String {
     if p.is_empty() { "*".into() } else { p.into() }
 }
 
-fn strings<I>(params: I) -> Vec<String>
+pub fn strings<I>(params: I) -> Vec<String>
 where
     I: IntoIterator,
     I::Item: AsRef<str>,
@@ -116,19 +167,26 @@ where
     params.into_iter().map(|p| p.as_ref().to_string()).collect()
 }
 
-impl Server {
-    /// A line with a verb, e.g. `:nick!user@host PRIVMSG #c :hi`.
-    pub(crate) fn line<I>(&self, source: Option<&str>, verb: &str, params: I) -> Arc<[u8]>
+impl Core {
+    /// An event caused by a user (or a pseudo-user): it gets a message ID.
+    pub(crate) fn user_event<I>(&mut self, source: &str, verb: &str, params: I) -> Event
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        encode(source, Command::verb(verb), strings(params))
+        let msgid = self.next_msgid();
+        Event {
+            source: Some(source.to_string()),
+            command: Command::verb(verb),
+            params: strings(params),
+            time_ms: self.now.unix_ms,
+            msgid: Some(msgid),
+        }
     }
 
-    /// Send a line with a verb to one client. Without a source, the server
+    /// Send a line with a verb to one session. Without a source, the server
     /// is the source (except for `ERROR`).
-    pub(crate) fn send_to<I>(&mut self, to: ClientId, source: Option<&str>, verb: &str, params: I)
+    pub(crate) fn reply<I>(&mut self, to: SessionId, source: Option<&str>, verb: &str, params: I)
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
@@ -138,26 +196,38 @@ impl Server {
             None if verb == "ERROR" => None,
             None => Some(self.config.name.clone()),
         };
-        let line = self.line(source.as_deref(), verb, params);
-        self.send_line(to, &line);
+        let event = Event {
+            source,
+            command: Command::verb(verb),
+            params: strings(params),
+            time_ms: self.now.unix_ms,
+            msgid: None,
+        };
+        self.deliver(&event, [to]);
     }
 
-    /// A numeric reply: the server as source, the client's nick (or `*`)
-    /// as the first parameter.
-    pub(crate) fn numeric<I>(&mut self, to: ClientId, numeric: u16, params: I)
+    /// A numeric reply: the server as source, the user's nick (or `*`) as
+    /// the first parameter.
+    pub(crate) fn numeric<I>(&mut self, to: SessionId, numeric: u16, params: I)
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
     {
-        let mut all = vec![self.client(to).nick().to_string()];
+        let mut all = vec![self.user_of(to).nick().to_string()];
         all.extend(strings(params));
-        let line = encode(Some(&self.config.name), Command::Numeric(numeric), all);
-        self.send_line(to, &line);
+        let event = Event {
+            source: Some(self.config.name.clone()),
+            command: Command::Numeric(numeric),
+            params: all,
+            time_ms: self.now.unix_ms,
+            msgid: None,
+        };
+        self.deliver(&event, [to]);
     }
 
     pub(crate) fn isupport_tokens(&self) -> Vec<String> {
         let l = &self.config.limits;
-        vec![
+        let mut tokens = vec![
             format!("AWAYLEN={}", l.away_len),
             "CASEMAPPING=ascii".into(),
             format!("CHANLIMIT=#:{}", l.channels_per_client),
@@ -177,17 +247,19 @@ impl Server {
             format!("TOPICLEN={}", l.topic_len),
             format!("USERLEN={}", l.user_len),
             "UTF8ONLY".into(),
-        ]
+        ];
+        tokens.extend(self.module_isupport.iter().cloned());
+        tokens
     }
 
     /// `001`–`005`, LUSERS and the MOTD.
-    pub(crate) fn welcome(&mut self, id: ClientId) {
+    pub(crate) fn welcome(&mut self, id: SessionId) {
         let (network, name, version) = (
             self.config.network.clone(),
             self.config.name.clone(),
             self.config.version.clone(),
         );
-        let prefix = self.client(id).prefix();
+        let prefix = self.user_of(id).prefix();
         let created = utc_date(self.config.created_unix);
         self.numeric(
             id,
@@ -225,11 +297,10 @@ impl Server {
         self.motd(id);
     }
 
-    pub(crate) fn lusers(&mut self, id: ClientId) {
-        let registered = self.clients.values().filter(|c| c.registered);
-        let invisible = registered.clone().filter(|c| c.invisible).count();
-        let visible = registered.count() - invisible;
-        let total = self.clients.len();
+    pub(crate) fn lusers(&mut self, id: SessionId) {
+        let invisible = self.counts.invisible;
+        let visible = self.counts.registered - invisible;
+        let total = self.sessions.len();
         let channels = self.channels.len();
         self.numeric(
             id,
@@ -250,7 +321,7 @@ impl Server {
         );
     }
 
-    pub(crate) fn motd(&mut self, id: ClientId) {
+    pub(crate) fn motd(&mut self, id: SessionId) {
         if self.config.motd.is_empty() {
             self.numeric(id, ERR_NOMOTD, ["MOTD File is missing"]);
             return;
@@ -269,32 +340,33 @@ impl Server {
 
     /// `353` lines (as many as needed) and `366` for one channel. Members of
     /// the channel see everyone; others see nobody of a secret channel, and
-    /// no invisible users.
-    pub(crate) fn names(&mut self, id: ClientId, name: &str) {
-        let k = crate::server::key(name);
+    /// no invisible users. With `multi-prefix`, every rank's symbol is shown.
+    pub(crate) fn names(&mut self, id: SessionId, name: &str) {
+        let k = crate::core::key(name);
+        let uid = self.session(id).user;
+        let all_prefixes = self.session(id).caps.has(MULTI_PREFIX);
         let mut shown = name.to_string();
         if let Some(ch) = self.channels.get(&k) {
             shown = ch.name.clone();
-            let member = ch.is_member(id);
+            let member = ch.is_member(uid);
             if member || !ch.has(modes::SECRET) {
                 let symbol = if ch.has(modes::SECRET) { "@" } else { "=" };
                 let entries: Vec<String> = ch
                     .members
                     .iter()
                     .filter_map(|(m, ranks)| {
-                        let c = self.clients.get(m)?;
-                        if !member && c.invisible {
+                        let u = self.users.get(m)?;
+                        if !member && u.invisible {
                             return None;
                         }
-                        let mut e = String::new();
-                        e.extend(ranks.symbol());
-                        e.push_str(c.nick());
+                        let mut e = ranks.prefix(all_prefixes);
+                        e.push_str(u.nick());
                         Some(e)
                     })
                     .collect();
                 // ":server 353 nick = #chan :" around the list.
                 let overhead =
-                    self.config.name.len() + self.client(id).nick().len() + shown.len() + 16;
+                    self.config.name.len() + self.user(uid).nick().len() + shown.len() + 16;
                 for chunk in pack(&entries, MAX_LINE - overhead) {
                     self.numeric(id, RPL_NAMREPLY, [symbol, shown.as_str(), chunk.as_str()]);
                 }
@@ -323,11 +395,8 @@ pub fn pack(words: &[String], budget: usize) -> Vec<String> {
     lines
 }
 
-/// `2026-11-30 12:00:00 UTC`.
-pub fn utc_date(unix: i64) -> String {
-    let days = unix.div_euclid(86_400);
-    let secs = unix.rem_euclid(86_400);
-    // Days to civil date (Howard Hinnant's algorithm).
+/// Days since 1970-01-01 to (year, month, day), after Howard Hinnant.
+fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -337,11 +406,32 @@ pub fn utc_date(unix: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// `2026-11-30 12:00:00 UTC`.
+pub fn utc_date(unix: i64) -> String {
+    let (year, month, day) = civil(unix.div_euclid(86_400));
+    let secs = unix.rem_euclid(86_400);
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
         secs / 3600,
         secs % 3600 / 60,
         secs % 60
+    )
+}
+
+/// The `server-time` format: `2026-11-30T12:00:00.000Z`.
+pub fn server_time(unix_ms: i64) -> String {
+    let secs = unix_ms.div_euclid(1000);
+    let ms = unix_ms.rem_euclid(1000);
+    let (year, month, day) = civil(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        s / 3600,
+        s % 3600 / 60,
+        s % 60
     )
 }
 
@@ -353,77 +443,93 @@ mod tests {
         std::str::from_utf8(line).unwrap()
     }
 
+    fn enc(source: &str, command: Command, params: &[&str]) -> Arc<[u8]> {
+        encode(Some(source), command, strings(params), Tags::new())
+    }
+
     #[test]
     fn middle_params_are_made_safe() {
-        let line = encode(
-            Some("srv"),
+        let line = enc(
+            "srv",
             Command::Numeric(401),
-            vec![
-                "me".into(),
-                "a b".into(),
-                "".into(),
-                ":x".into(),
-                "No such nick".into(),
-            ],
+            &["me", "a b", "", ":x", "No such nick"],
         );
         assert_eq!(text(&line), ":srv 401 me a * x :No such nick\r\n");
     }
 
     #[test]
     fn text_is_always_trailing() {
-        let line = encode(
-            Some("n!u@h"),
-            Command::verb("PRIVMSG"),
-            vec!["#c".into(), "hi".into()],
-        );
+        let line = enc("n!u@h", Command::verb("PRIVMSG"), &["#c", "hi"]);
         assert_eq!(text(&line), ":n!u@h PRIVMSG #c :hi\r\n");
-        let line = encode(
-            Some("srv"),
-            Command::Numeric(353),
-            vec!["me".into(), "=".into(), "#c".into(), "@me".into()],
-        );
+        let line = enc("srv", Command::Numeric(353), &["me", "=", "#c", "@me"]);
         assert_eq!(text(&line), ":srv 353 me = #c :@me\r\n");
-        let line = encode(
-            Some("srv"),
-            Command::Numeric(329),
-            vec!["me".into(), "#c".into(), "123".into()],
-        );
+        let line = enc("srv", Command::Numeric(329), &["me", "#c", "123"]);
         assert_eq!(text(&line), ":srv 329 me #c 123\r\n");
-        let line = encode(
-            Some("n!u@h"),
-            Command::verb("MODE"),
-            vec!["#c".into(), "+o".into(), "bob".into()],
-        );
+        let line = enc("n!u@h", Command::verb("MODE"), &["#c", "+o", "bob"]);
         assert_eq!(text(&line), ":n!u@h MODE #c +o bob\r\n");
-        let line = encode(Some("n!u@h"), Command::verb("PART"), vec!["#c".into()]);
+        let line = enc("n!u@h", Command::verb("PART"), &["#c"]);
         assert_eq!(text(&line), ":n!u@h PART #c\r\n");
-        let line = encode(
-            Some("n!u@h"),
-            Command::verb("PART"),
-            vec!["#c".into(), "bye".into()],
-        );
+        let line = enc("n!u@h", Command::verb("PART"), &["#c", "bye"]);
         assert_eq!(text(&line), ":n!u@h PART #c :bye\r\n");
         let body = "x".repeat(600);
-        let line = encode(
-            Some("n!u@h"),
-            Command::verb("PRIVMSG"),
-            vec!["#c".into(), body],
-        );
+        let line = enc("n!u@h", Command::verb("PRIVMSG"), &["#c", &body]);
         assert_eq!(line.len(), MAX_LINE);
     }
 
     #[test]
     fn long_lines_are_cut_on_a_char_boundary() {
         let body = "ä".repeat(400);
-        let line = encode(
-            Some("nick!user@host"),
+        let line = enc(
+            "nick!user@host",
             Command::verb("PRIVMSG"),
-            vec!["#chan".into(), body],
+            &["#chan", &body],
         );
         assert!(line.len() <= MAX_LINE, "{}", line.len());
         assert!(line.len() >= MAX_LINE - 1);
+        assert!(text(&line).ends_with("ä\r\n"));
+    }
+
+    #[test]
+    fn tags_do_not_count_towards_the_limit() {
+        let mut tags = Tags::new();
+        tags.insert("time", Some(server_time(0)));
+        let body = "x".repeat(600);
+        let line = encode(
+            Some("n!u@h"),
+            Command::verb("PRIVMSG"),
+            strings(["#c", body.as_str()]),
+            tags,
+        );
         let s = text(&line);
-        assert!(s.ends_with("ä\r\n"));
+        assert!(s.starts_with("@time=1970-01-01T00:00:00.000Z :n!u@h PRIVMSG #c :xxx"));
+        let tag_part = s.find(' ').unwrap() + 1;
+        assert_eq!(line.len() - tag_part, MAX_LINE);
+    }
+
+    #[test]
+    fn rendering_per_caps() {
+        let event = Event {
+            source: Some("n!u@h".into()),
+            command: Command::verb("PRIVMSG"),
+            params: strings(["#c", "hi"]),
+            time_ms: 1_800_000_000_123,
+            msgid: Some("abc".into()),
+        };
+        assert_eq!(
+            text(&event.render(CapSet::default())),
+            ":n!u@h PRIVMSG #c :hi\r\n"
+        );
+        let mut caps = CapSet::default();
+        caps.insert(SERVER_TIME);
+        assert_eq!(
+            text(&event.render(caps)),
+            "@time=2027-01-15T08:00:00.123Z :n!u@h PRIVMSG #c :hi\r\n"
+        );
+        caps.insert(MESSAGE_TAGS);
+        assert_eq!(
+            text(&event.render(caps)),
+            "@time=2027-01-15T08:00:00.123Z;msgid=abc :n!u@h PRIVMSG #c :hi\r\n"
+        );
     }
 
     #[test]
@@ -439,5 +545,6 @@ mod tests {
         assert_eq!(utc_date(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(utc_date(951_782_400), "2000-02-29 00:00:00 UTC");
         assert_eq!(utc_date(1_800_000_000), "2027-01-15 08:00:00 UTC");
+        assert_eq!(server_time(951_782_400_007), "2000-02-29T00:00:00.007Z");
     }
 }

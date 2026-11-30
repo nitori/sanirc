@@ -1,163 +1,292 @@
-//! The server state machine: inputs in, outputs out.
+//! The server: inputs in, outputs out, with modules plugged in.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::HashMap;
+use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use sanirc_proto::{Casemapping, ChanModes, IrcKey, Message, Prefix};
+use sanirc_proto::numeric::*;
+use sanirc_proto::{Command, Message};
 
-use crate::channel::Channel;
-use crate::client::Client;
+use crate::caps::CapId;
 use crate::commands;
 use crate::config::ServerConfig;
-use crate::modes;
+use crate::core::{Core, key};
+use crate::module::{Ctx, HookCall, Job, JobResult, Module, Refusal};
+use crate::session::Session;
+use crate::user::host_of;
 
-/// Nicks and channel names compare case-insensitively on ASCII letters only.
-pub const CASEMAPPING: Casemapping = Casemapping::Ascii;
-
-pub fn key(name: &str) -> IrcKey {
-    CASEMAPPING.key(name.as_bytes())
-}
-
-/// Chosen by the driver, unique for the server's lifetime.
+/// A connection, numbered by the driver; unique for the server's lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ClientId(pub u64);
+pub struct SessionId(pub u64);
+
+/// A user, numbered by the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserId(pub(crate) u64);
+
+/// A job, numbered by the core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JobId(pub u64);
 
 /// The current time, an input like everything else.
 #[derive(Clone, Copy, Debug)]
 pub struct Time {
     /// Monotonic, for timers.
     pub instant: Instant,
-    /// Wall clock (Unix seconds), for topic and creation times.
-    pub unix: i64,
+    /// Wall clock in Unix milliseconds, for `server-time`, topic and
+    /// creation times.
+    pub unix_ms: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Time {
+    /// Wall clock in Unix seconds.
+    pub fn unix(&self) -> i64 {
+        self.unix_ms.div_euclid(1000)
+    }
+}
+
 pub enum Output {
-    /// One encoded line, CRLF included. The same bytes are shared between
-    /// all recipients of a broadcast.
-    Send { to: ClientId, line: Arc<[u8]> },
+    /// One encoded line, CRLF included. Recipients with the same relevant
+    /// capabilities share the bytes.
+    Send { to: SessionId, line: Arc<[u8]> },
     /// Close the connection once the lines before this are written.
-    Close { client: ClientId },
+    Close { session: SessionId },
     /// Something worth a line in the server log.
     Log(String),
+    /// Run this outside the core and report the result with
+    /// [`Server::job_done`].
+    Job { id: JobId, job: Job },
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Output::Send { to, line } => f
+                .debug_struct("Send")
+                .field("to", to)
+                .field("line", &String::from_utf8_lossy(line))
+                .finish(),
+            Output::Close { session } => f.debug_struct("Close").field("session", session).finish(),
+            Output::Log(text) => f.debug_tuple("Log").field(text).finish(),
+            Output::Job { id, .. } => f.debug_struct("Job").field("id", id).finish(),
+        }
+    }
+}
+
+type CoreHandler = fn(&mut Server, SessionId, &[String]);
+
+#[derive(Clone, Copy)]
+enum Handler {
+    Core(CoreHandler),
+    Module(usize),
+}
+
+struct CommandEntry {
+    min_params: usize,
+    before_registration: bool,
+    requires_cap: Option<CapId>,
+    handler: Handler,
 }
 
 pub struct Server {
-    pub(crate) config: ServerConfig,
-    pub(crate) clients: BTreeMap<ClientId, Client>,
-    pub(crate) nicks: HashMap<IrcKey, ClientId>,
-    pub(crate) channels: BTreeMap<IrcKey, Channel>,
-    pub(crate) chanmodes: ChanModes,
-    pub(crate) prefix: Prefix,
-    out: VecDeque<Output>,
+    pub(crate) core: Core,
+    modules: Vec<Box<dyn Module>>,
+    commands: HashMap<String, CommandEntry>,
 }
 
 impl Server {
+    /// A server without modules.
     pub fn new(config: ServerConfig) -> Self {
-        let (chanmodes, prefix) = modes::parser_tables();
-        Self {
-            config,
-            clients: BTreeMap::new(),
-            nicks: HashMap::new(),
-            channels: BTreeMap::new(),
-            chanmodes,
-            prefix,
-            out: VecDeque::new(),
+        Self::with_modules(config, Vec::new()).expect("the core alone is consistent")
+    }
+
+    /// A server with modules. Fails if two declare the same command,
+    /// capability or pseudo-user nick.
+    pub fn with_modules(
+        config: ServerConfig,
+        modules: Vec<Box<dyn Module>>,
+    ) -> Result<Self, String> {
+        let mut core = Core::new(config);
+        let mut commands = HashMap::new();
+        for &(name, min_params, before_registration, handler) in commands::CORE_COMMANDS {
+            commands.insert(
+                name.to_string(),
+                CommandEntry {
+                    min_params,
+                    before_registration,
+                    requires_cap: None,
+                    handler: Handler::Core(handler),
+                },
+            );
         }
+        for m in &modules {
+            for cap in m.caps() {
+                core.caps
+                    .register(cap)
+                    .map_err(|e| format!("{}: {e}", m.name()))?;
+            }
+        }
+        for (i, m) in modules.iter().enumerate() {
+            for spec in m.commands() {
+                let requires_cap = match &spec.requires_cap {
+                    Some(name) => Some(core.caps.find(name).ok_or_else(|| {
+                        format!(
+                            "{}: {} requires unknown capability {name:?}",
+                            m.name(),
+                            spec.name
+                        )
+                    })?),
+                    None => None,
+                };
+                if commands.contains_key(&spec.name) {
+                    return Err(format!(
+                        "{}: command {} exists already",
+                        m.name(),
+                        spec.name
+                    ));
+                }
+                commands.insert(
+                    spec.name.clone(),
+                    CommandEntry {
+                        min_params: spec.min_params,
+                        before_registration: spec.before_registration,
+                        requires_cap,
+                        handler: Handler::Module(i),
+                    },
+                );
+            }
+            core.module_isupport.extend(m.isupport());
+            for p in m.pseudo_users() {
+                if core.find_nick(&p.nick).is_some() {
+                    return Err(format!(
+                        "{}: pseudo-user {} exists already",
+                        m.name(),
+                        p.nick
+                    ));
+                }
+                let host = format!("services.{}", core.config.name);
+                let id = core.new_user(host);
+                let u = core.user_mut(id);
+                u.nick = Some(p.nick.clone());
+                u.user = Some(p.user);
+                u.realname = p.realname;
+                u.pseudo = Some(i);
+                core.mark_registered(id);
+                core.user_mut(id).signon = core.config.created_unix;
+                core.nicks.insert(key(&p.nick), id);
+            }
+        }
+        Ok(Self {
+            core,
+            modules,
+            commands,
+        })
     }
 
     pub fn config(&self) -> &ServerConfig {
-        &self.config
+        &self.core.config
     }
 
     /// A new connection from `ip`.
-    pub fn connected(&mut self, id: ClientId, ip: IpAddr, now: Time) {
-        self.clients.insert(id, Client::new(id, ip, now.instant));
+    pub fn connected(&mut self, id: SessionId, ip: IpAddr, now: Time) {
+        self.core.now = now;
+        let user = self.core.new_user(host_of(ip));
+        self.core.user_mut(user).sessions.push(id);
+        self.core
+            .sessions
+            .insert(id, Session::new(id, user, ip, now.instant));
     }
 
-    /// A message from a client. The driver has checked it is valid UTF-8 and
-    /// within the length limits.
-    pub fn message(&mut self, id: ClientId, msg: Message, now: Time) {
-        let Some(client) = self.clients.get_mut(&id) else {
-            return;
-        };
-        client.last_recv = now.instant;
-        client.ping_sent = None;
-        commands::dispatch(self, id, &msg, now);
+    /// A message from a session. The driver has checked it is valid UTF-8
+    /// and within the length limits.
+    pub fn message(&mut self, id: SessionId, msg: Message, now: Time) {
+        if self.touch(id, now) {
+            self.dispatch(id, &msg);
+            self.run_hooks();
+        }
     }
 
     /// A line that was too long (`417`); it was not processed.
-    pub fn input_too_long(&mut self, id: ClientId, now: Time) {
-        if let Some(client) = self.clients.get_mut(&id) {
-            client.last_recv = now.instant;
-            client.ping_sent = None;
-            self.numeric(
-                id,
-                sanirc_proto::numeric::ERR_INPUTTOOLONG,
-                ["Input line was too long"],
-            );
+    pub fn input_too_long(&mut self, id: SessionId, now: Time) {
+        if self.touch(id, now) {
+            self.core
+                .numeric(id, ERR_INPUTTOOLONG, ["Input line was too long"]);
         }
     }
 
     /// A line whose command could not be parsed (`421`).
-    pub fn unknown_command(&mut self, id: ClientId, token: &str, now: Time) {
-        if let Some(client) = self.clients.get_mut(&id) {
-            client.last_recv = now.instant;
-            client.ping_sent = None;
-            commands::unknown(self, id, token);
+    pub fn unknown_command(&mut self, id: SessionId, token: &str, now: Time) {
+        if self.touch(id, now) {
+            commands::unknown(&mut self.core, id, token);
         }
     }
 
     /// The connection is gone (closed by the client, an error, or the driver).
-    pub fn disconnected(&mut self, id: ClientId, reason: &str, _now: Time) {
-        self.remove_client(id, reason, None);
+    pub fn disconnected(&mut self, id: SessionId, reason: &str, now: Time) {
+        self.core.now = now;
+        self.core.remove_session(id, reason, None);
+        self.run_hooks();
+    }
+
+    /// A job finished; its result goes to the module that started it.
+    pub fn job_done(&mut self, id: JobId, result: JobResult, now: Time) {
+        self.core.now = now;
+        if let Some(module) = self.core.jobs.remove(&id) {
+            let mut ctx = Ctx::new(&mut self.core, module);
+            self.modules[module].on_job_done(&mut ctx, id, result);
+            self.run_hooks();
+        }
     }
 
     /// Registration and ping timeouts; call at [`next_deadline`](Self::next_deadline).
     pub fn timeout(&mut self, now: Time) {
-        let limits = &self.config.limits;
+        self.core.now = now;
+        let limits = &self.core.config.limits;
         let mut expired = Vec::new();
         let mut ping = Vec::new();
-        for c in self.clients.values() {
-            if !c.registered {
-                if now.instant >= c.connected_at + limits.registration_timeout {
-                    expired.push((c.id, "Registration timed out".to_string()));
+        for s in self.core.sessions.values() {
+            let registered = self.core.users[&s.user].registered;
+            if !registered {
+                if now.instant >= s.connected_at + limits.registration_timeout {
+                    expired.push((s.id, "Registration timed out".to_string()));
                 }
-            } else if let Some(sent) = c.ping_sent {
+            } else if let Some(sent) = s.ping_sent {
                 if now.instant >= sent + limits.ping_timeout {
-                    let secs = (now.instant - c.last_recv).as_secs();
-                    expired.push((c.id, format!("Ping timeout: {secs} seconds")));
+                    let secs = (now.instant - s.last_recv).as_secs();
+                    expired.push((s.id, format!("Ping timeout: {secs} seconds")));
                 }
-            } else if now.instant >= c.last_recv + limits.ping_interval {
-                ping.push(c.id);
+            } else if now.instant >= s.last_recv + limits.ping_interval {
+                ping.push(s.id);
             }
         }
+        // Sessions are stored unordered: act in a stable order.
+        ping.sort_unstable();
+        expired.sort_unstable();
         for id in ping {
-            let name = self.config.name.clone();
-            self.send_to(id, None, "PING", [name.as_str()]);
-            if let Some(c) = self.clients.get_mut(&id) {
-                c.ping_sent = Some(now.instant);
-            }
+            let name = self.core.config.name.clone();
+            self.core.reply(id, None, "PING", [name.as_str()]);
+            self.core.session_mut(id).ping_sent = Some(now.instant);
         }
         for (id, reason) in expired {
-            self.remove_client(id, &reason, Some(&reason));
+            self.core.remove_session(id, &reason, Some(&reason));
         }
+        self.run_hooks();
     }
 
     /// When [`timeout`](Self::timeout) next has something to do.
     pub fn next_deadline(&self) -> Option<Instant> {
-        let limits = &self.config.limits;
-        self.clients
+        let limits = &self.core.config.limits;
+        self.core
+            .sessions
             .values()
-            .map(|c| {
-                if !c.registered {
-                    c.connected_at + limits.registration_timeout
-                } else if let Some(sent) = c.ping_sent {
+            .map(|s| {
+                if !self.core.users[&s.user].registered {
+                    s.connected_at + limits.registration_timeout
+                } else if let Some(sent) = s.ping_sent {
                     sent + limits.ping_timeout
                 } else {
-                    c.last_recv + limits.ping_interval
+                    s.last_recv + limits.ping_interval
                 }
             })
             .min()
@@ -165,124 +294,137 @@ impl Server {
 
     /// Close every connection with `ERROR :<reason>`.
     pub fn shutdown(&mut self, reason: &str) {
-        let ids: Vec<ClientId> = self.clients.keys().copied().collect();
+        let mut ids: Vec<SessionId> = self.core.sessions.keys().copied().collect();
+        ids.sort_unstable();
         for id in ids {
-            self.error(id, reason);
-            self.out.push_back(Output::Close { client: id });
+            self.core.error(id, reason);
+            self.core.out.push_back(Output::Close { session: id });
         }
-        self.clients.clear();
-        self.nicks.clear();
-        self.channels.clear();
+        self.core.sessions.clear();
+        let pseudo: Vec<_> = self
+            .core
+            .users
+            .iter()
+            .filter(|(_, u)| u.pseudo.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        self.core.users.retain(|_, u| u.pseudo.is_some());
+        self.core.nicks.retain(|_, id| pseudo.contains(id));
+        self.core.channels.clear();
+        self.core.hooks.clear();
     }
 
     pub fn poll_output(&mut self) -> Option<Output> {
-        self.out.pop_front()
+        self.core.out.pop_front()
     }
 
-    // ---- shared helpers for the command handlers ----
+    // ---- internals ----
 
-    pub(crate) fn push(&mut self, out: Output) {
-        self.out.push_back(out);
-    }
-
-    pub(crate) fn log(&mut self, text: String) {
-        self.out.push_back(Output::Log(text));
-    }
-
-    pub(crate) fn send_line(&mut self, to: ClientId, line: &Arc<[u8]>) {
-        self.out.push_back(Output::Send {
-            to,
-            line: Arc::clone(line),
-        });
-    }
-
-    /// `ERROR :Closing Link: <host> (<reason>)`.
-    pub(crate) fn error(&mut self, id: ClientId, reason: &str) {
-        let Some(c) = self.clients.get(&id) else {
-            return;
+    /// Note activity on a session; false when it is unknown.
+    fn touch(&mut self, id: SessionId, now: Time) -> bool {
+        self.core.now = now;
+        let Some(s) = self.core.sessions.get_mut(&id) else {
+            return false;
         };
-        let text = format!("Closing Link: {} ({reason})", c.host);
-        self.send_to(id, None, "ERROR", [text.as_str()]);
+        s.last_recv = now.instant;
+        s.ping_sent = None;
+        true
     }
 
-    pub(crate) fn client(&self, id: ClientId) -> &Client {
-        &self.clients[&id]
-    }
-
-    pub(crate) fn client_mut(&mut self, id: ClientId) -> &mut Client {
-        self.clients.get_mut(&id).expect("known client")
-    }
-
-    pub(crate) fn find_nick(&self, nick: &str) -> Option<ClientId> {
-        self.nicks.get(&key(nick)).copied()
-    }
-
-    /// Everyone sharing a channel with `id`, without `id` itself.
-    pub(crate) fn neighbours(&self, id: ClientId) -> BTreeSet<ClientId> {
-        let mut out = BTreeSet::new();
-        for k in &self.clients[&id].channels {
-            if let Some(ch) = self.channels.get(k) {
-                out.extend(ch.members.keys().copied());
+    fn dispatch(&mut self, id: SessionId, msg: &Message) {
+        let verb = match &msg.command {
+            Command::Verb(v) => v.as_str(),
+            Command::Numeric(n) => {
+                return commands::unknown(&mut self.core, id, &format!("{n:03}"));
             }
+        };
+        let Some(entry) = self.commands.get(verb) else {
+            return commands::unknown(&mut self.core, id, verb);
+        };
+        if entry
+            .requires_cap
+            .is_some_and(|cap| !self.core.session(id).caps.has(cap))
+        {
+            return commands::unknown(&mut self.core, id, verb);
         }
-        out.remove(&id);
-        out
-    }
-
-    pub(crate) fn shares_channel(&self, a: ClientId, b: ClientId) -> bool {
-        self.clients[&a]
-            .channels
+        if !entry.before_registration && !self.core.user_of(id).registered {
+            self.core
+                .numeric(id, ERR_NOTREGISTERED, ["You have not registered"]);
+            return;
+        }
+        // The driver only passes valid UTF-8 on.
+        let params: Vec<String> = msg
+            .params
             .iter()
-            .any(|k| self.channels.get(k).is_some_and(|ch| ch.is_member(b)))
-    }
-
-    /// Take `id` out of a channel, deleting the channel when it empties.
-    pub(crate) fn leave_channel(&mut self, id: ClientId, chan: &IrcKey) {
-        if let Some(ch) = self.channels.get_mut(chan) {
-            ch.members.remove(&id);
-            if ch.members.is_empty() {
-                self.channels.remove(chan);
-            }
-        }
-        if let Some(c) = self.clients.get_mut(&id) {
-            c.channels.retain(|k| k != chan);
-        }
-    }
-
-    /// Remove a client: QUIT to everyone sharing a channel, free its nick,
-    /// and with `error` send `ERROR` and close the connection.
-    pub(crate) fn remove_client(&mut self, id: ClientId, reason: &str, error: Option<&str>) {
-        let Some(client) = self.clients.get(&id) else {
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+        if params.len() < entry.min_params {
+            self.core
+                .numeric(id, ERR_NEEDMOREPARAMS, [verb, "Not enough parameters"]);
             return;
-        };
-        if client.registered {
-            let prefix = client.prefix();
-            let line = self.line(Some(&prefix), "QUIT", [reason]);
-            for to in self.neighbours(id) {
-                self.send_line(to, &line);
+        }
+        match entry.handler {
+            Handler::Core(handler) => handler(self, id, &params),
+            Handler::Module(m) => {
+                let mut ctx = Ctx::new(&mut self.core, m);
+                self.modules[m].on_command(&mut ctx, id, verb, &params);
             }
-            self.log(format!("{prefix} quit: {reason}"));
         }
-        if let Some(err) = error {
-            self.error(id, err);
-            self.push(Output::Close { client: id });
+    }
+
+    /// Ask every module whether `user` may join `channel`.
+    pub(crate) fn can_join(&mut self, user: UserId, channel: &str) -> Result<(), Refusal> {
+        for (i, m) in self.modules.iter_mut().enumerate() {
+            let mut ctx = Ctx::new(&mut self.core, i);
+            m.can_join(&mut ctx, user, channel)?;
         }
-        let client = self.clients.remove(&id).expect("checked above");
-        for chan in &client.channels {
-            if let Some(ch) = self.channels.get_mut(chan) {
-                ch.members.remove(&id);
-                if ch.members.is_empty() {
-                    self.channels.remove(chan);
+        Ok(())
+    }
+
+    /// Tell every module that `CAP END` arrived.
+    pub(crate) fn notify_cap_end(&mut self, session: SessionId) {
+        for (i, m) in self.modules.iter_mut().enumerate() {
+            let mut ctx = Ctx::new(&mut self.core, i);
+            m.on_cap_end(&mut ctx, session);
+        }
+    }
+
+    /// Deliver queued notifications to modules, including those the
+    /// modules cause themselves, until none are left.
+    fn run_hooks(&mut self) {
+        while let Some(call) = self.core.hooks.pop_front() {
+            if let HookCall::PseudoMessage {
+                module,
+                from,
+                session,
+                to,
+                text,
+                notice,
+            } = &call
+            {
+                let mut ctx = Ctx::new(&mut self.core, *module);
+                self.modules[*module]
+                    .on_pseudo_message(&mut ctx, *from, *session, *to, text, *notice);
+                continue;
+            }
+            for (i, m) in self.modules.iter_mut().enumerate() {
+                let mut ctx = Ctx::new(&mut self.core, i);
+                match &call {
+                    HookCall::Registered { user } => m.on_registered(&mut ctx, *user),
+                    HookCall::Join {
+                        user,
+                        channel,
+                        created,
+                    } => m.on_join(&mut ctx, *user, channel, *created),
+                    HookCall::Nick { user, old, new } => m.on_nick(&mut ctx, *user, old, new),
+                    HookCall::SessionClosed {
+                        session,
+                        user,
+                        reason,
+                    } => m.on_session_closed(&mut ctx, *session, *user, reason),
+                    HookCall::PseudoMessage { .. } => unreachable!("handled above"),
                 }
             }
-        }
-        for ch in self.channels.values_mut() {
-            ch.invites.remove(&id);
-        }
-        if let Some(nick) = &client.nick
-            && self.nicks.get(&key(nick)) == Some(&id)
-        {
-            self.nicks.remove(&key(nick));
         }
     }
 }

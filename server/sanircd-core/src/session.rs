@@ -1,0 +1,41 @@
+//! One connection: what belongs to the socket rather than the person.
+
+use std::net::IpAddr;
+use std::time::Instant;
+
+use crate::caps::CapSet;
+use crate::server::{SessionId, UserId};
+
+pub struct Session {
+    pub id: SessionId,
+    /// The user this connection belongs to. Today one user has one session;
+    /// with multi-client a user can have several.
+    pub user: UserId,
+    pub ip: IpAddr,
+    pub caps: CapSet,
+    /// 302 when the client sent `CAP LS 302` (cap values, multi-line LS).
+    pub cap_version: u16,
+    /// Between `CAP LS`/`REQ` and `CAP END`: registration waits.
+    pub cap_negotiating: bool,
+    pub connected_at: Instant,
+    /// When anything was last received, for the ping timer.
+    pub last_recv: Instant,
+    /// When the server's PING went out, while unanswered.
+    pub ping_sent: Option<Instant>,
+}
+
+impl Session {
+    pub fn new(id: SessionId, user: UserId, ip: IpAddr, now: Instant) -> Self {
+        Self {
+            id,
+            user,
+            ip,
+            caps: CapSet::default(),
+            cap_version: 0,
+            cap_negotiating: false,
+            connected_at: now,
+            last_recv: now,
+            ping_sent: None,
+        }
+    }
+}

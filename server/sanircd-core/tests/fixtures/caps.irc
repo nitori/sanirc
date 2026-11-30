@@ -1,0 +1,99 @@
+# CAP LS without 302: names only. With 302: values too. Modules' caps are
+# listed with the built-in ones.
+config module=test
+connect a 192.0.2.1
+a: CAP LS
+a< :irc.test CAP * LS :cap-notify echo-message message-tags multi-prefix server-time test/feature
+a: CAP LS 302
+a< :irc.test CAP * LS :cap-notify echo-message message-tags multi-prefix server-time test/feature=v1
+
+# REQ is all or nothing: an unknown cap, or one whose dependency would be
+# missing, refuses the whole line.
+a: CAP REQ :echo-message nope
+a< :irc.test CAP * NAK :echo-message nope
+a: CAP REQ test/feature
+a< :irc.test CAP * NAK :test/feature
+a: CAP REQ :test/feature message-tags
+a< :irc.test CAP * ACK :test/feature message-tags
+# Turning off a cap others depend on is refused too.
+a: CAP REQ -message-tags
+a< :irc.test CAP * NAK :-message-tags
+# 302 clients keep cap-notify.
+a: CAP REQ -cap-notify
+a< :irc.test CAP * NAK :-cap-notify
+a: CAP REQ :-test/feature echo-message multi-prefix
+a< :irc.test CAP * ACK :-test/feature echo-message multi-prefix
+a: CAP LIST
+a< :irc.test CAP * LIST :cap-notify echo-message message-tags multi-prefix
+# Registration waits for CAP END.
+a: NICK alice
+a: USER alice 0 * :Alice
+a!
+a: CAP END
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
+a*
+
+# server-time: every line gets the time; message-tags: user events get a
+# msgid. The ACK already has the new caps.
+connect b 192.0.2.2
+b: CAP REQ :server-time message-tags
+b< @time=2027-01-15T08:00:00.000Z :irc.test CAP * ACK :server-time message-tags
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+b< @time=2027-01-15T08:00:00.000Z :irc.test 001 bob :Welcome to the Test IRC Network bob!~bob@192.0.2.2
+b*
+
+# A plain client sees no tags at all.
+connect c 192.0.2.3
+register c carol
+
+T: +5s
+a: JOIN #t
+a< @msgid=6b49d200-4 :alice!~alice@192.0.2.1 JOIN #t
+a< :irc.test 353 alice = #t :@alice
+a< :irc.test 366 alice #t :End of /NAMES list
+b: JOIN #t
+a< @msgid=6b49d200-5 :bob!~bob@192.0.2.2 JOIN #t
+b< @time=2027-01-15T08:00:05.000Z;msgid=6b49d200-5 :bob!~bob@192.0.2.2 JOIN #t
+b< @time=2027-01-15T08:00:05.000Z :irc.test 353 bob = #t :@alice bob
+b< @time=2027-01-15T08:00:05.000Z :irc.test 366 bob #t :End of /NAMES list
+c: JOIN #t
+a< @msgid=6b49d200-6 :carol!~carol@192.0.2.3 JOIN #t
+b< @time=2027-01-15T08:00:05.000Z;msgid=6b49d200-6 :carol!~carol@192.0.2.3 JOIN #t
+c< :carol!~carol@192.0.2.3 JOIN #t
+c*
+
+# echo-message: alice gets her own message back, with the same msgid.
+a: PRIVMSG #t :hello
+a< @msgid=6b49d200-7 :alice!~alice@192.0.2.1 PRIVMSG #t :hello
+b< @time=2027-01-15T08:00:05.000Z;msgid=6b49d200-7 :alice!~alice@192.0.2.1 PRIVMSG #t :hello
+c< :alice!~alice@192.0.2.1 PRIVMSG #t :hello
+# Without echo-message, no copy back.
+b: PRIVMSG #t :hi
+b!
+a< @msgid=6b49d200-8 :bob!~bob@192.0.2.2 PRIVMSG #t :hi
+c< :bob!~bob@192.0.2.2 PRIVMSG #t :hi
+# Private messages too.
+a: PRIVMSG carol :psst
+a< @msgid=6b49d200-9 :alice!~alice@192.0.2.1 PRIVMSG carol :psst
+c< :alice!~alice@192.0.2.1 PRIVMSG carol :psst
+
+# multi-prefix: every rank's symbol in NAMES, WHO and WHOIS.
+a: MODE #t +v alice
+a*
+b*
+c*
+a: NAMES #t
+a< :irc.test 353 alice = #t :@+alice bob carol
+a< :irc.test 366 alice #t :End of /NAMES list
+c: NAMES #t
+c< :irc.test 353 carol = #t :@alice bob carol
+c< :irc.test 366 carol #t :End of /NAMES list
+a: WHO #t
+a< :irc.test 352 alice #t ~alice 192.0.2.1 irc.test alice H@+ :0 Alice
+a*
+a: WHOIS alice
+a< :irc.test 311 alice alice ~alice 192.0.2.1 * :Alice
+a< :irc.test 319 alice alice :@+#t
+a*

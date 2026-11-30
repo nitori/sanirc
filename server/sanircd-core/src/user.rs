@@ -1,57 +1,56 @@
-//! One connected client.
+//! A user: the identity others see (nick, hostmask, account, channels),
+//! as opposed to the connection(s) behind it.
 
 use std::net::IpAddr;
 use std::time::Instant;
 
 use sanirc_proto::IrcKey;
 
-use crate::server::ClientId;
+use crate::server::{SessionId, UserId};
 
-pub struct Client {
-    pub id: ClientId,
+pub struct User {
+    pub id: UserId,
     pub nick: Option<String>,
     /// The user name with `~` in front, set by `USER`.
     pub user: Option<String>,
     pub realname: String,
-    /// The address as text: there are no DNS lookups.
     pub host: String,
-    /// Between `CAP LS`/`REQ` and `CAP END`: registration waits.
-    pub cap_negotiating: bool,
+    /// The account logged into, set by a module (services).
+    pub account: Option<String>,
+    /// Registration is complete: the user is visible to others.
     pub registered: bool,
     pub away: Option<String>,
     /// User mode `+i`.
     pub invisible: bool,
     /// Channels joined, in join order.
     pub channels: Vec<IrcKey>,
-    pub connected_at: Instant,
-    /// When anything was last received, for the ping timer.
-    pub last_recv: Instant,
-    /// When the client last sent a message, for WHOIS idle time.
-    pub last_active: Instant,
-    /// When the server's PING went out, while unanswered.
-    pub ping_sent: Option<Instant>,
+    /// The connections behind this user; empty for pseudo-users.
+    pub sessions: Vec<SessionId>,
     /// Registration time (Unix seconds), for WHOIS.
     pub signon: i64,
+    /// When the user last sent a message, for WHOIS idle time.
+    pub last_active: Instant,
+    /// A pseudo-user (NickServ, …) owned by this module.
+    pub pseudo: Option<usize>,
 }
 
-impl Client {
-    pub fn new(id: ClientId, ip: IpAddr, now: Instant) -> Self {
+impl User {
+    pub fn new(id: UserId, host: String, now: Instant) -> Self {
         Self {
             id,
             nick: None,
             user: None,
             realname: String::new(),
-            host: host_of(ip),
-            cap_negotiating: false,
+            host,
+            account: None,
             registered: false,
             away: None,
             invisible: false,
             channels: Vec::new(),
-            connected_at: now,
-            last_recv: now,
-            last_active: now,
-            ping_sent: None,
+            sessions: Vec::new(),
             signon: 0,
+            last_active: now,
+            pseudo: None,
         }
     }
 
@@ -64,7 +63,7 @@ impl Client {
         self.user.as_deref().unwrap_or("~user")
     }
 
-    /// `nick!user@host`, the source of the client's lines.
+    /// `nick!user@host`, the source of the user's lines.
     pub fn prefix(&self) -> String {
         format!("{}!{}@{}", self.nick(), self.user(), self.host)
     }
@@ -73,7 +72,7 @@ impl Client {
 /// The host shown for an address: IPv4-mapped IPv6 as IPv4, and a `0` in
 /// front of IPv6 that would start with `:` (not allowed at the start of a
 /// parameter).
-fn host_of(ip: IpAddr) -> String {
+pub fn host_of(ip: IpAddr) -> String {
     let text = ip.to_canonical().to_string();
     if text.starts_with(':') {
         format!("0{text}")

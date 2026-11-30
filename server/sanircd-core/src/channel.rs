@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::mask;
 use crate::modes;
 use crate::rank::Ranks;
-use crate::server::ClientId;
+use crate::server::UserId;
 
 pub struct Topic {
     pub text: String,
@@ -31,9 +31,9 @@ pub struct Channel {
     pub limit: Option<usize>,
     pub bans: Vec<ListEntry>,
     /// Members in connection order, with their ranks.
-    pub members: BTreeMap<ClientId, Ranks>,
+    pub members: BTreeMap<UserId, Ranks>,
     /// Clients invited and not yet joined: they get past `+i`.
-    pub invites: HashSet<ClientId>,
+    pub invites: HashSet<UserId>,
 }
 
 impl Channel {
@@ -55,11 +55,11 @@ impl Channel {
         self.flags.contains(&flag)
     }
 
-    pub fn ranks(&self, id: ClientId) -> Option<Ranks> {
+    pub fn ranks(&self, id: UserId) -> Option<Ranks> {
         self.members.get(&id).copied()
     }
 
-    pub fn is_member(&self, id: ClientId) -> bool {
+    pub fn is_member(&self, id: UserId) -> bool {
         self.members.contains_key(&id)
     }
 

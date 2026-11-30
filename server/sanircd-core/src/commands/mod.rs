@@ -1,9 +1,8 @@
-//! The command table and dispatch.
-//!
-//! Each command declares its minimum parameter count and whether it is
-//! allowed before registration. Unknown commands (`421`), commands that need
-//! registration (`451`) and missing parameters (`461`) are answered here, in
-//! one place, so handlers only see well-formed calls.
+//! The core's commands. Each declares its minimum parameter count and
+//! whether it is allowed before registration; the server answers unknown
+//! commands (`421`), missing registration (`451`) and missing parameters
+//! (`461`) in one place, so handlers only see well-formed calls. Modules add
+//! their own commands to the same table.
 
 mod channel;
 mod message;
@@ -12,95 +11,49 @@ mod query;
 mod registration;
 
 use sanirc_proto::numeric::*;
-use sanirc_proto::{Command, Message};
 
-use crate::server::{ClientId, Server, Time};
+use crate::caps;
+use crate::core::Core;
+use crate::server::{Server, SessionId};
 
-type Handler = fn(&mut Server, ClientId, &[String], Time);
+pub use registration::{change_nick, try_register};
 
-struct CommandDef {
-    name: &'static str,
-    min_params: usize,
-    before_registration: bool,
-    handler: Handler,
-}
+type Handler = fn(&mut Server, SessionId, &[String]);
 
-const fn cmd(name: &'static str, min_params: usize, handler: Handler) -> CommandDef {
-    CommandDef {
-        name,
-        min_params,
-        before_registration: false,
-        handler,
-    }
-}
-
-const fn pre(name: &'static str, min_params: usize, handler: Handler) -> CommandDef {
-    CommandDef {
-        name,
-        min_params,
-        before_registration: true,
-        handler,
-    }
-}
-
-const COMMANDS: &[CommandDef] = &[
+/// (name, minimum parameters, allowed before registration, handler)
+pub const CORE_COMMANDS: &[(&str, usize, bool, Handler)] = &[
     // Registration and connection.
-    pre("CAP", 1, registration::cap),
-    pre("NICK", 0, registration::nick),
-    pre("USER", 4, registration::user),
-    pre("PASS", 1, registration::pass),
-    pre("PING", 1, registration::ping),
-    pre("PONG", 0, registration::pong),
-    pre("QUIT", 0, registration::quit),
+    ("CAP", 1, true, caps::cap),
+    ("NICK", 0, true, registration::nick),
+    ("USER", 4, true, registration::user),
+    ("PASS", 1, true, registration::pass),
+    ("PING", 1, true, registration::ping),
+    ("PONG", 0, true, registration::pong),
+    ("QUIT", 0, true, registration::quit),
     // Channels.
-    cmd("JOIN", 1, channel::join),
-    cmd("PART", 1, channel::part),
-    cmd("TOPIC", 1, channel::topic),
-    cmd("NAMES", 0, channel::names),
-    cmd("LIST", 0, channel::list),
-    cmd("INVITE", 2, channel::invite),
-    cmd("KICK", 2, channel::kick),
-    cmd("MODE", 1, mode::mode),
+    ("JOIN", 1, false, channel::join),
+    ("PART", 1, false, channel::part),
+    ("TOPIC", 1, false, channel::topic),
+    ("NAMES", 0, false, channel::names),
+    ("LIST", 0, false, channel::list),
+    ("INVITE", 2, false, channel::invite),
+    ("KICK", 2, false, channel::kick),
+    ("MODE", 1, false, mode::mode),
     // Messages.
-    cmd("PRIVMSG", 0, message::privmsg),
-    cmd("NOTICE", 0, message::notice),
+    ("PRIVMSG", 0, false, message::privmsg),
+    ("NOTICE", 0, false, message::notice),
     // Queries.
-    cmd("AWAY", 0, query::away),
-    cmd("WHO", 0, query::who),
-    cmd("WHOIS", 1, query::whois),
-    cmd("ISON", 1, query::ison),
-    cmd("USERHOST", 1, query::userhost),
-    cmd("MOTD", 0, query::motd),
-    cmd("LUSERS", 0, query::lusers),
+    ("AWAY", 0, false, query::away),
+    ("WHO", 0, false, query::who),
+    ("WHOIS", 1, false, query::whois),
+    ("ISON", 1, false, query::ison),
+    ("USERHOST", 1, false, query::userhost),
+    ("MOTD", 0, false, query::motd),
+    ("LUSERS", 0, false, query::lusers),
 ];
 
-pub fn dispatch(server: &mut Server, id: ClientId, msg: &Message, now: Time) {
-    let verb = match &msg.command {
-        Command::Verb(v) => v.as_str(),
-        Command::Numeric(n) => return unknown(server, id, &format!("{n:03}")),
-    };
-    let Some(def) = COMMANDS.iter().find(|d| d.name == verb) else {
-        return unknown(server, id, verb);
-    };
-    if !def.before_registration && !server.client(id).registered {
-        server.numeric(id, ERR_NOTREGISTERED, ["You have not registered"]);
-        return;
-    }
-    // The driver only passes valid UTF-8 on.
-    let params: Vec<String> = msg
-        .params
-        .iter()
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect();
-    if params.len() < def.min_params {
-        server.numeric(id, ERR_NEEDMOREPARAMS, [verb, "Not enough parameters"]);
-        return;
-    }
-    (def.handler)(server, id, &params, now);
-}
-
-pub fn unknown(server: &mut Server, id: ClientId, verb: &str) {
-    server.numeric(id, ERR_UNKNOWNCOMMAND, [verb, "Unknown command"]);
+pub fn unknown(core: &mut Core, id: SessionId, verb: &str) {
+    core.numeric(id, ERR_UNKNOWNCOMMAND, [verb, "Unknown command"]);
 }
 
 /// A comma-separated list parameter, empty entries skipped.

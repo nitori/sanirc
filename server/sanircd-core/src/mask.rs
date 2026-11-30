@@ -2,7 +2,7 @@
 
 use sanirc_proto::Casemapping;
 
-use crate::server::CASEMAPPING;
+use crate::core::CASEMAPPING;
 
 /// Whether `subject` matches the glob `mask`, case-insensitively under the
 /// server's casemapping. `*` matches any run of bytes, `?` exactly one.

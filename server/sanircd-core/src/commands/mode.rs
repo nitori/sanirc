@@ -5,20 +5,21 @@ use sanirc_proto::mode::{parse_channel_modes, parse_user_modes};
 use sanirc_proto::numeric::*;
 
 use crate::channel::ListEntry;
+use crate::core::{CASEMAPPING, Core, key};
 use crate::mask;
 use crate::modes;
 use crate::names::{is_channel, truncate};
 use crate::rank;
-use crate::server::{CASEMAPPING, ClientId, Server, Time, key};
+use crate::server::{Server, SessionId};
 
 /// The longest channel key kept; longer ones are cut.
 const KEY_LEN: usize = 32;
 
-pub fn mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
+pub fn mode(srv: &mut Server, id: SessionId, p: &[String]) {
     if is_channel(&p[0]) {
-        channel_mode(s, id, p, now);
+        channel_mode(&mut srv.core, id, p);
     } else {
-        user_mode(s, id, p);
+        user_mode(&mut srv.core, id, p);
     }
 }
 
@@ -50,8 +51,9 @@ fn plain_param(s: &str) -> bool {
     !s.is_empty() && !s.contains(' ') && !s.starts_with(':')
 }
 
-fn user_mode(s: &mut Server, id: ClientId, p: &[String]) {
-    let me = s.client(id).nick().to_string();
+fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
+    let uid = s.session(id).user;
+    let me = s.user(uid).nick().to_string();
     if key(&p[0]) != key(&me) {
         if s.find_nick(&p[0]).is_some() {
             s.numeric(id, ERR_USERSDONTMATCH, ["Cant change mode for other users"]);
@@ -61,7 +63,7 @@ fn user_mode(s: &mut Server, id: ClientId, p: &[String]) {
         return;
     }
     let Some(modestr) = p.get(1) else {
-        let current = if s.client(id).invisible { "+i" } else { "+" };
+        let current = if s.user(uid).invisible { "+i" } else { "+" };
         s.numeric(id, RPL_UMODEIS, [current]);
         return;
     };
@@ -70,9 +72,8 @@ fn user_mode(s: &mut Server, id: ClientId, p: &[String]) {
     for change in parse_user_modes(modestr.as_bytes()) {
         match change.mode {
             b'i' => {
-                let c = s.client_mut(id);
-                if c.invisible != change.set {
-                    c.invisible = change.set;
+                if s.user(uid).invisible != change.set {
+                    s.set_invisible(uid, change.set);
                     out.push(change.set, b'i', None);
                 }
             }
@@ -83,12 +84,15 @@ fn user_mode(s: &mut Server, id: ClientId, p: &[String]) {
         s.numeric(id, ERR_UMODEUNKNOWNFLAG, ["Unknown MODE flag"]);
     }
     if !out.is_empty() {
-        let prefix = s.client(id).prefix();
-        s.send_to(id, Some(&prefix), "MODE", [me, out.letters]);
+        let prefix = s.user(uid).prefix();
+        let event = s.user_event(&prefix, "MODE", [me, out.letters]);
+        let to = s.sessions_of([uid]);
+        s.deliver(&event, to);
     }
 }
 
-fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
+fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
+    let uid = s.session(id).user;
     let k = key(&p[0]);
     let Some(ch) = s.channels.get(&k) else {
         s.numeric(id, ERR_NOSUCHCHANNEL, [p[0].as_str(), "No such channel"]);
@@ -97,7 +101,7 @@ fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
     let name = ch.name.clone();
     let Some(modestr) = p.get(1) else {
         let mut params = vec![name.clone()];
-        params.extend(ch.mode_string(ch.is_member(id)));
+        params.extend(ch.mode_string(ch.is_member(uid)));
         let created = ch.created.to_string();
         s.numeric(id, RPL_CHANNELMODEIS, params);
         s.numeric(id, RPL_CREATIONTIME, [name, created]);
@@ -106,8 +110,9 @@ fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
 
     let args: Vec<Vec<u8>> = p[2..].iter().map(|a| a.clone().into_bytes()).collect();
     let changes = parse_channel_modes(modestr.as_bytes(), &args, &s.chanmodes, &s.prefix);
-    let actor = ch.ranks(id);
-    let prefix = s.client(id).prefix();
+    let actor = ch.ranks(uid);
+    let prefix = s.user(uid).prefix();
+    let now_unix = s.now.unix();
     let limits = s.config.limits.clone();
 
     let mut out = ModeLine::default();
@@ -174,7 +179,7 @@ fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
                 }
                 continue;
             };
-            let target_nick = s.client(target).nick().to_string();
+            let target_nick = s.user(target).nick().to_string();
             let ch = s.channels.get_mut(&k).expect("exists");
             let ranks = ch.members.get_mut(&target).expect("member");
             if ranks.set(r.rank, change.set) {
@@ -213,7 +218,7 @@ fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
                         .push(ListEntry {
                             mask: ban.clone(),
                             setter: prefix.clone(),
-                            set_at: now.unix,
+                            set_at: now_unix,
                         });
                     out.push(true, letter, Some(ban));
                 } else if let Some(i) = pos {
@@ -277,19 +282,18 @@ fn channel_mode(s: &mut Server, id: ClientId, p: &[String], now: Time) {
     if !out.is_empty() {
         let mut params = vec![name, out.letters];
         params.extend(out.args);
-        let line = s.line(Some(&prefix), "MODE", params);
-        let members: Vec<ClientId> = s.channels[&k].members.keys().copied().collect();
-        for m in members {
-            s.send_line(m, &line);
-        }
+        let event = s.user_event(&prefix, "MODE", params);
+        let to = s.channel_sessions(&k, None);
+        s.deliver(&event, to);
     }
 }
 
 /// `367` per entry, then `368`.
-fn ban_list(s: &mut Server, id: ClientId, k: &IrcKey) {
+fn ban_list(s: &mut Core, id: SessionId, k: &IrcKey) {
+    let uid = s.session(id).user;
     let ch = &s.channels[k];
     let name = ch.name.clone();
-    let rows: Vec<[String; 4]> = if ch.is_member(id) || !ch.has(modes::SECRET) {
+    let rows: Vec<[String; 4]> = if ch.is_member(uid) || !ch.has(modes::SECRET) {
         ch.bans
             .iter()
             .map(|b| {

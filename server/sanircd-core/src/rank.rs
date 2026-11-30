@@ -98,6 +98,25 @@ impl Ranks {
     pub fn symbol(self) -> Option<char> {
         self.highest().map(|r| def(r).symbol as char)
     }
+
+    /// The symbols of all ranks held, highest first (`multi-prefix`).
+    pub fn symbols(self) -> String {
+        RANKS
+            .iter()
+            .filter(|r| self.has(r.rank))
+            .map(|r| r.symbol as char)
+            .collect()
+    }
+
+    /// The prefix shown before a nick: all symbols with `multi-prefix`,
+    /// else the highest.
+    pub fn prefix(self, all: bool) -> String {
+        if all {
+            self.symbols()
+        } else {
+            self.symbol().map(String::from).unwrap_or_default()
+        }
+    }
 }
 
 /// Whether a member with `actor` ranks may kick one with `target` ranks:

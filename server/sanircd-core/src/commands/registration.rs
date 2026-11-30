@@ -1,128 +1,135 @@
-//! CAP, NICK, USER, PASS, PING, PONG, QUIT.
+//! NICK, USER, PASS, PING, PONG, QUIT, and completing registration.
+//! (CAP is in `caps.rs`.)
 
 use sanirc_proto::numeric::*;
 
+use crate::core::{Core, key};
+use crate::module::HookCall;
 use crate::names::{user_name, valid_nick};
-use crate::server::{ClientId, Server, Time, key};
+use crate::server::{Server, SessionId, UserId};
 
-/// No capabilities yet: `LS` and `LIST` are empty and every `REQ` is refused.
-/// `LS` and `REQ` hold registration until `CAP END`, as the spec requires.
-pub fn cap(s: &mut Server, id: ClientId, p: &[String], now: Time) {
-    let sub = p[0].to_ascii_uppercase();
-    let nick = s.client(id).nick().to_string();
-    let registered = s.client(id).registered;
-    match sub.as_str() {
-        "LS" => {
-            if !registered {
-                s.client_mut(id).cap_negotiating = true;
-            }
-            s.send_to(id, None, "CAP", [nick.as_str(), "LS", ""]);
-        }
-        "LIST" => s.send_to(id, None, "CAP", [nick.as_str(), "LIST", ""]),
-        "REQ" => {
-            if !registered {
-                s.client_mut(id).cap_negotiating = true;
-            }
-            let wanted = p.get(1).map_or("", String::as_str);
-            s.send_to(id, None, "CAP", [nick.as_str(), "NAK", wanted]);
-        }
-        "END" => {
-            s.client_mut(id).cap_negotiating = false;
-            try_register(s, id, now);
-        }
-        _ => s.numeric(id, ERR_INVALIDCAPCMD, [sub.as_str(), "Invalid CAP command"]),
-    }
-}
-
-pub fn nick(s: &mut Server, id: ClientId, p: &[String], now: Time) {
+pub fn nick(srv: &mut Server, id: SessionId, p: &[String]) {
+    let s = &mut srv.core;
     let Some(new) = p.first().filter(|n| !n.is_empty()) else {
         s.numeric(id, ERR_NONICKNAMEGIVEN, ["No nickname given"]);
         return;
     };
-    if !valid_nick(new, s.config.limits.nick_len) {
-        s.numeric(
-            id,
-            ERR_ERRONEUSNICKNAME,
-            [new.as_str(), "Erroneous nickname"],
-        );
-        return;
-    }
-    if s.find_nick(new).is_some_and(|other| other != id) {
-        s.numeric(
-            id,
-            ERR_NICKNAMEINUSE,
-            [new.as_str(), "Nickname is already in use"],
-        );
-        return;
-    }
-    let client = s.client(id);
-    if client.nick.as_deref() == Some(new.as_str()) {
-        return;
-    }
-    let old = client.nick.clone();
-    if client.registered {
-        let prefix = client.prefix();
-        let line = s.line(Some(&prefix), "NICK", [new]);
-        s.send_line(id, &line);
-        for to in s.neighbours(id) {
-            s.send_line(to, &line);
+    let uid = s.session(id).user;
+    match change_nick(s, uid, new) {
+        Ok(_) => try_register(srv, id),
+        Err(NickError::Erroneous) => {
+            s.numeric(
+                id,
+                ERR_ERRONEUSNICKNAME,
+                [new.as_str(), "Erroneous nickname"],
+            );
         }
+        Err(NickError::InUse) => {
+            s.numeric(
+                id,
+                ERR_NICKNAMEINUSE,
+                [new.as_str(), "Nickname is already in use"],
+            );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NickError {
+    Erroneous,
+    InUse,
+}
+
+/// Give a user a new nick: for NICK, and for modules that force one. Once
+/// registered, the change goes to the user's sessions and once to everyone
+/// sharing a channel. Whether the nick changed.
+pub fn change_nick(s: &mut Core, uid: UserId, new: &str) -> Result<bool, NickError> {
+    if !valid_nick(new, s.config.limits.nick_len) {
+        return Err(NickError::Erroneous);
+    }
+    if s.find_nick(new).is_some_and(|other| other != uid) {
+        return Err(NickError::InUse);
+    }
+    let u = s.user(uid);
+    if u.nick.as_deref() == Some(new) {
+        return Ok(false);
+    }
+    let old = u.nick.clone();
+    if u.registered {
+        let prefix = u.prefix();
+        let event = s.user_event(&prefix, "NICK", [new]);
+        let mut to = s.sessions_of([uid]);
+        to.extend(s.sessions_of(s.neighbours(uid)));
+        s.deliver(&event, to);
         s.log(format!("{prefix} is now known as {new}"));
+        s.hooks.push_back(HookCall::Nick {
+            user: uid,
+            old: old.clone().unwrap_or_default(),
+            new: new.to_string(),
+        });
     }
     if let Some(old) = old {
         s.nicks.remove(&key(&old));
     }
-    s.nicks.insert(key(new), id);
-    s.client_mut(id).nick = Some(new.clone());
-    try_register(s, id, now);
+    s.nicks.insert(key(new), uid);
+    s.user_mut(uid).nick = Some(new.to_string());
+    Ok(true)
 }
 
-pub fn user(s: &mut Server, id: ClientId, p: &[String], now: Time) {
-    if s.client(id).user.is_some() {
+pub fn user(srv: &mut Server, id: SessionId, p: &[String]) {
+    let s = &mut srv.core;
+    if s.user_of(id).user.is_some() {
         s.numeric(id, ERR_ALREADYREGISTERED, ["You may not reregister"]);
         return;
     }
-    let user = user_name(&p[0], s.config.limits.user_len);
-    let c = s.client_mut(id);
-    c.user = Some(user);
-    c.realname = p[3].clone();
-    try_register(s, id, now);
+    let name = user_name(&p[0], s.config.limits.user_len);
+    let uid = s.session(id).user;
+    let u = s.user_mut(uid);
+    u.user = Some(name);
+    u.realname = p[3].clone();
+    try_register(srv, id);
 }
 
 /// No server passwords yet: accepted and ignored before registration.
-pub fn pass(s: &mut Server, id: ClientId, _p: &[String], _now: Time) {
-    if s.client(id).registered {
+pub fn pass(srv: &mut Server, id: SessionId, _p: &[String]) {
+    let s = &mut srv.core;
+    if s.user_of(id).registered {
         s.numeric(id, ERR_ALREADYREGISTERED, ["You may not reregister"]);
     }
 }
 
-pub fn ping(s: &mut Server, id: ClientId, p: &[String], _now: Time) {
+pub fn ping(srv: &mut Server, id: SessionId, p: &[String]) {
+    let s = &mut srv.core;
     let name = s.config.name.clone();
-    s.send_to(id, None, "PONG", [name.as_str(), p[0].as_str()]);
+    s.reply(id, None, "PONG", [name.as_str(), p[0].as_str()]);
 }
 
 /// Receiving anything resets the ping timer; nothing more to do.
-pub fn pong(_s: &mut Server, _id: ClientId, _p: &[String], _now: Time) {}
+pub fn pong(_srv: &mut Server, _id: SessionId, _p: &[String]) {}
 
-pub fn quit(s: &mut Server, id: ClientId, p: &[String], _now: Time) {
+pub fn quit(srv: &mut Server, id: SessionId, p: &[String]) {
     let reason = match p.first().filter(|r| !r.is_empty()) {
         Some(r) => format!("Quit: {r}"),
         None => "Client Quit".to_string(),
     };
-    s.remove_client(id, &reason, Some(&reason));
+    srv.core.remove_session(id, &reason, Some(&reason));
 }
 
 /// Complete registration once NICK and USER are in and CAP negotiation is
 /// over.
-fn try_register(s: &mut Server, id: ClientId, now: Time) {
-    let c = s.client_mut(id);
-    if c.registered || c.nick.is_none() || c.user.is_none() || c.cap_negotiating {
+pub fn try_register(srv: &mut Server, id: SessionId) {
+    let s = &mut srv.core;
+    let Some(session) = s.sessions.get(&id) else {
+        return;
+    };
+    let u = s.user(session.user);
+    if session.cap_negotiating || u.registered || u.nick.is_none() || u.user.is_none() {
         return;
     }
-    c.registered = true;
-    c.signon = now.unix;
-    c.last_active = now.instant;
-    let text = format!("{} registered", c.prefix());
+    let uid = session.user;
+    s.mark_registered(uid);
+    let text = format!("{} registered", s.user(uid).prefix());
     s.log(text);
     s.welcome(id);
+    s.hooks.push_back(HookCall::Registered { user: uid });
 }
