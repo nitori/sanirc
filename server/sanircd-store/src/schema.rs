@@ -5,8 +5,8 @@ use std::path::Path;
 use rusqlite::Connection;
 
 use crate::{
-    AccessRecord, AccountRecord, BanRecord, ChannelRecord, ChannelState, Snapshot, StoreError,
-    TopicRecord,
+    AccessRecord, AccountRecord, BanRecord, ChannelRecord, ChannelState, KlineRecord, Snapshot,
+    StoreError, TopicRecord,
 };
 
 /// Schema steps; the step at index `i` brings the database from version `i`
@@ -50,6 +50,14 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX channel_bans_channel ON channel_bans (channel);
     CREATE INDEX channels_founder ON channels (founder);",
+    // v3: server bans
+    "CREATE TABLE klines (
+        mask    TEXT PRIMARY KEY,
+        reason  TEXT NOT NULL,
+        set_by  TEXT NOT NULL,
+        set_at  INTEGER NOT NULL,
+        expires INTEGER
+    );",
 ];
 
 /// Opens (creating it if missing), configures and migrates the database.
@@ -106,9 +114,23 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
             })
         })?
         .collect::<Result<_, _>>()?;
+    let mut stmt =
+        conn.prepare("SELECT mask, reason, set_by, set_at, expires FROM klines ORDER BY rowid")?;
+    let klines = stmt
+        .query_map([], |r| {
+            Ok(KlineRecord {
+                mask: r.get(0)?,
+                reason: r.get(1)?,
+                set_by: r.get(2)?,
+                set_at: r.get(3)?,
+                expires: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
     Ok(Snapshot {
         accounts,
         channels: load_channels(conn)?,
+        klines,
     })
 }
 

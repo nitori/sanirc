@@ -4,13 +4,12 @@
 use sanirc_proto::numeric::*;
 
 use crate::core::{Core, CoreJob, JobOwner};
-use crate::mask;
 use crate::module::JobResult;
 use crate::password;
 use crate::server::{Output, Server, SessionId};
 
 /// `481` unless the session's user is an operator.
-fn require_oper(s: &mut Core, id: SessionId) -> bool {
+pub(super) fn require_oper(s: &mut Core, id: SessionId) -> bool {
     if s.user_of(id).oper.is_some() {
         return true;
     }
@@ -23,7 +22,7 @@ fn require_oper(s: &mut Core, id: SessionId) -> bool {
 }
 
 /// `nick (~user@host)`, for notices.
-fn who(s: &Core, id: SessionId) -> String {
+pub(super) fn who(s: &Core, id: SessionId) -> String {
     let u = s.user_of(id);
     format!(
         "{} ({}@{})",
@@ -46,12 +45,12 @@ pub fn oper(srv: &mut Server, id: SessionId, p: &[String]) {
     }
     let name = p[0].clone();
     let u = s.user_of(id);
-    let userhost = format!("{}@{}", u.user.as_deref().unwrap_or("*"), u.host);
+    let (user, host) = (u.user.as_deref().unwrap_or("*"), u.host.as_str());
     let entry = s
         .config
         .opers
         .iter()
-        .find(|o| o.name == name && o.hosts.iter().any(|m| mask::matches(m, &userhost)));
+        .find(|o| o.name == name && o.hosts.iter().any(|m| m.matches_userhost(user, host)));
     let Some(entry) = entry else {
         // Don't tell whether the name or the host was wrong.
         s.numeric(id, ERR_NOOPERHOST, ["No O-lines for your host"]);
@@ -93,6 +92,9 @@ fn oper_checked(s: &mut Core, id: SessionId, name: String, ok: bool) {
     u.snotices = true;
     let nick = u.nick().to_string();
     s.numeric(id, RPL_YOUREOPER, ["You are now an IRC operator"]);
+    for session in s.user(uid).sessions.clone() {
+        s.out.push_back(Output::Relax { session });
+    }
     let event = s.event_from(uid, "MODE", [nick.as_str(), "+os"]);
     let to = s.sessions_of([uid]);
     s.deliver(&event, to);
@@ -184,6 +186,7 @@ fn rehashed(s: &mut Core, by: Option<SessionId>, result: Result<crate::config::R
             s.config.motd = reload.motd;
             s.config.limits = reload.limits;
             s.config.opers = reload.opers;
+            s.config.connections = reload.connections;
             let mut text = format!("Configuration reloaded by {by}");
             if !reload.restart_needed.is_empty() {
                 text.push_str(&format!(
@@ -220,6 +223,13 @@ pub fn job_done(srv: &mut Server, job: CoreJob, result: JobResult) {
         CoreJob::Oper { session, name } => {
             let ok = result.downcast::<bool>().is_ok_and(|ok| *ok);
             oper_checked(s, session, name, ok);
+        }
+        CoreJob::SaveBan { what } => {
+            if let Ok(Err(e)) = result.downcast::<Result<(), String>>().map(|r| *r) {
+                s.server_notice(&format!(
+                    "Couldn't save {what}: {e}; it only lasts until a restart"
+                ));
+            }
         }
         CoreJob::Rehash { by } => {
             let result = match result.downcast::<Result<crate::config::Reload, String>>() {

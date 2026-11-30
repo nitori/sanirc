@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 
 use rusqlite::{Connection, Transaction, params};
 
-use crate::{AccountRecord, BanRecord, ChannelRecord, ChannelState, StoreError};
+use crate::{AccountRecord, BanRecord, ChannelRecord, ChannelState, KlineRecord, StoreError};
 
 /// Accounts and channels are given by key, except inside records.
 pub(crate) enum Op {
@@ -38,6 +38,10 @@ pub(crate) enum Op {
     SaveChannelState {
         channel: String,
         state: ChannelState,
+    },
+    AddKline(KlineRecord),
+    RemoveKline {
+        mask: String,
     },
     Flush,
 }
@@ -192,6 +196,22 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
             // while the change was queued.
             if write_state(conn, channel, state)? {
                 write_bans(conn, channel, &state.bans)?;
+            }
+        }
+        Op::AddKline(k) => {
+            // Replacing keeps nothing of the old one, so delete and insert
+            // (also moves it to the end of the list order).
+            conn.execute("DELETE FROM klines WHERE mask = ?1", params![k.mask])?;
+            conn.execute(
+                "INSERT INTO klines (mask, reason, set_by, set_at, expires)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![k.mask, k.reason, k.set_by, k.set_at, k.expires],
+            )?;
+        }
+        Op::RemoveKline { mask } => {
+            let n = conn.execute("DELETE FROM klines WHERE mask = ?1", params![mask])?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
             }
         }
         Op::Flush => {}

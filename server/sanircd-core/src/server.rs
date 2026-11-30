@@ -60,6 +60,9 @@ pub enum Output {
     /// An operator asked the server to stop (`DIE`): shut down as for a
     /// signal.
     Shutdown { reason: String },
+    /// The session's user became an operator: give the connection a looser
+    /// flood limit.
+    Relax { session: SessionId },
 }
 
 impl fmt::Debug for Output {
@@ -76,6 +79,7 @@ impl fmt::Debug for Output {
             Output::Shutdown { reason } => {
                 f.debug_struct("Shutdown").field("reason", reason).finish()
             }
+            Output::Relax { session } => f.debug_struct("Relax").field("session", session).finish(),
         }
     }
 }
@@ -203,6 +207,12 @@ impl Server {
         self.core.reloader = Some((file.into(), reloader));
     }
 
+    /// The K-lines saved so far, and where changes go.
+    pub fn set_bans(&mut self, klines: Vec<crate::config::Kline>, store: crate::config::BanStore) {
+        self.core.klines = klines;
+        self.core.ban_store = Some(store);
+    }
+
     /// Reload the configuration as `REHASH` does, e.g. on SIGHUP.
     pub fn rehash(&mut self, now: Time) {
         self.core.now = now;
@@ -214,9 +224,42 @@ impl Server {
         self.core.now = now;
         let user = self.core.new_user(host_of(ip));
         self.core.user_mut(user).sessions.push(id);
-        self.core
-            .sessions
-            .insert(id, Session::new(id, user, ip, tls, now.instant));
+        let mut session = Session::new(id, user, ip, tls, now.instant);
+        let limits = &self.core.config.connections;
+        session.exempt = limits.exempt.iter().any(|e| e.matches(&ip.to_string()));
+        if session.exempt {
+            self.core.sessions.insert(id, session);
+            return;
+        }
+        // Per address; IPv6 per network.
+        let key = match ip {
+            IpAddr::V4(_) => ip,
+            IpAddr::V6(_) => crate::mask::network(ip, limits.ipv6_prefix),
+        };
+        let (per_ip, per_minute) = (limits.per_ip, limits.per_ip_per_minute);
+        let addr = self.core.addresses.entry(key).or_default();
+        while addr
+            .recent
+            .front()
+            .is_some_and(|&t| now.instant.duration_since(t) >= std::time::Duration::from_secs(60))
+        {
+            addr.recent.pop_front();
+        }
+        let refusal = if addr.open >= per_ip {
+            Some("Too many connections from your address")
+        } else if addr.recent.len() >= per_minute {
+            Some("Connecting too fast; try again in a minute")
+        } else {
+            addr.open += 1;
+            addr.recent.push_back(now.instant);
+            session.counted = Some(key);
+            None
+        };
+        self.core.sessions.insert(id, session);
+        if let Some(reason) = refusal {
+            self.core.log(format!("{ip}: refused: {reason}"));
+            self.core.remove_session(id, reason, Some(reason));
+        }
     }
 
     /// A message from a session. The driver has checked it is valid UTF-8
@@ -308,6 +351,14 @@ impl Server {
         for (id, reason) in expired {
             self.core.remove_session(id, &reason, Some(&reason));
         }
+        // Forget addresses with nothing open and no recent connects.
+        let minute = std::time::Duration::from_secs(60);
+        self.core.addresses.retain(|_, a| {
+            a.open > 0
+                || a.recent
+                    .back()
+                    .is_some_and(|&t| now.instant.duration_since(t) < minute)
+        });
         self.run_hooks();
         while let Some((module, token)) = self.core.pop_due_timer(now.instant) {
             let mut ctx = Ctx::new(&mut self.core, module);
@@ -340,6 +391,7 @@ impl Server {
             self.core.out.push_back(Output::Close { session: id });
         }
         self.core.sessions.clear();
+        self.core.addresses.clear();
         let pseudo: Vec<_> = self
             .core
             .users

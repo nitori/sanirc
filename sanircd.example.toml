@@ -1,90 +1,107 @@
-# sanircd configuration: an example with every setting.
-#
-# Copy it to sanircd.toml (in the folder sanircd runs from, or point to it
-# with --config) and change what you need. Everything has a default, so you
-# only have to keep the lines you change; the values below are the defaults
-# unless they say otherwise. Relative paths are relative to this file's
-# folder. Command-line flags (--listen, --name, …) override what is here.
+## sanircd configuration: an example with every setting.
+##
+## Copy it to sanircd.toml (in the folder sanircd runs from, or point to it
+## with --config) and change what you need. Everything has a default, so you
+## only have to keep the lines you change; the values below are the defaults
+## unless they say otherwise. Relative paths are relative to this file's
+## folder. Command-line flags (--listen, --name, …) override what is here.
+##
+## Lines starting with "##" explain; lines starting with a single "#" are
+## settings, commented out.
 
 [server]
-# The server's name, the source of its messages. Letters, digits, '.', '-'
-# and '_'. (Default: "irc.localhost".)
+## The server's name, the source of its messages. Letters, digits, '.', '-'
+## and '_'. (Default: "irc.localhost".)
 name = "irc.example.org"
-# The network's name, shown to clients. (Default: "Local".)
+## The network's name, shown to clients. (Default: "Local".)
 network = "ExampleNet"
 
 [listen]
-# Plaintext listeners.
+## Plaintext listeners.
 plain = ["127.0.0.1:6667"]
-# TLS listeners. Not set: 127.0.0.1:6697, if the certificate files exist.
-# Listen on all interfaces with "0.0.0.0:6697" and "[::]:6697".
+## TLS listeners. Not set: 127.0.0.1:6697, if the certificate files exist.
+## Listen on all interfaces with "0.0.0.0:6697" and "[::]:6697".
 tls = ["127.0.0.1:6697"]
 
-# The TLS certificate (PEM files). Without this section, sanircd-cert.pem and
-# sanircd-key.pem are used if they exist, and TLS is skipped if they don't.
-# With it, a missing or bad certificate stops the server. For local testing,
-# a self-signed one:
-#   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-#     -days 365 -subj /CN=localhost -keyout sanircd-key.pem -out sanircd-cert.pem
+## The TLS certificate (PEM files). Without this section, sanircd-cert.pem and
+## sanircd-key.pem are used if they exist, and TLS is skipped if they don't.
+## With it, a missing or bad certificate stops the server. For local testing,
+## a self-signed one:
+##   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+##     -days 365 -subj /CN=localhost -keyout sanircd-key.pem -out sanircd-cert.pem
 [tls]
 cert = "sanircd-cert.pem"
 key = "sanircd-key.pem"
 
-# The message of the day: from a file, or written out here. One of them.
-# (Default: no MOTD.)
+## The message of the day: from a file, or written out here. One of them.
+## (Default: no MOTD.)
 [motd]
-# file = "motd.txt"
+#file = "motd.txt"
 text = """
 Welcome to ExampleNet!
 Be nice. Have fun.
 """
 
-# Limits. Unset ones keep the defaults shown here.
+## Limits. Unset ones keep the defaults shown here.
 [limits]
-# nick_len = 30
-# user_len = 10
-# channel_len = 50
-# topic_len = 390
-# kick_len = 255
-# away_len = 200
-# The real name (the USER command's last parameter, SETNAME).
-# realname_len = 150
-# Channels one client may be in.
-# channels_per_client = 50
-# Entries in a channel's ban list.
-# max_list = 100
-# Modes with a parameter in one MODE command.
-# modes_per_command = 4
-# Targets of one PRIVMSG or NOTICE.
-# max_targets = 4
-# Seconds to complete registration.
-# registration_timeout = 60
-# Seconds of silence before the server sends a PING, and to answer it.
-# ping_interval = 120
-# ping_timeout = 120
+#nick_len = 30
+#user_len = 10
+#channel_len = 50
+#topic_len = 390
+#kick_len = 255
+#away_len = 200
+## The real name (the USER command's last parameter, SETNAME).
+#realname_len = 150
+## Channels one client may be in.
+#channels_per_client = 50
+## Entries in a channel's ban list.
+#max_list = 100
+## Modes with a parameter in one MODE command.
+#modes_per_command = 4
+## Targets of one PRIVMSG or NOTICE.
+#max_targets = 4
+## Seconds to complete registration.
+#registration_timeout = 60
+## Seconds of silence before the server sends a PING, and to answer it.
+#ping_interval = 120
+#ping_timeout = 120
+
+## Connections per address. IPv6 addresses count per network prefix (one
+## user usually has a whole /64).
+[connections]
+## Connections open at once from one address.
+#per_ip = 5
+## New connections from one address per minute.
+#per_ip_per_minute = 10
+#ipv6_prefix = 64
+## Addresses and ranges that skip these limits and K-lines: an IP, CIDR
+## (192.168.1.0/24, 2001:db8::/32) or IPv4 wildcards over whole trailing parts
+## (192.168.1.*). Put the places you and your bouncer connect from here.
+#exempt = ["127.0.0.1", "::1"]
 
 [services]
-# The services database: accounts, registered channels.
+## The services database: accounts, registered channels, K-lines.
 db = "sanircd.db"
-# Seconds someone may use a registered nick without logging in to it before
-# being renamed to Guest<n>.
+## Seconds someone may use a registered nick without logging in to it before
+## being renamed to Guest<n>.
 guard_delay = 30
-# Failed logins (SASL, IDENTIFY, DROP) on one connection before it is closed.
+## Failed logins (SASL, IDENTIFY, DROP) on one connection before it is closed.
 max_failed_logins = 5
 min_password_len = 8
 
-# Operators: `/oper <name> <password>` from a matching host. The name is
-# only for OPER (not a nick or an account). The password is an argon2 hash:
-#   echo 'my password' | sanircd --hash-password
-# hosts is required: user@host masks ("*@*" for anywhere); [] disables the
-# entry. All operators can do the same: KILL, WALLOPS, REHASH (reload this
-# file), DIE, and override channel ranks. Repeat the section for more.
-# [[oper]]
-# name = "admin"
-# password = "$argon2id$v=19$m=19456,t=2,p=1$…"
-# hosts = ["*@127.0.0.1"]
+## Operators: `/oper <name> <password>` from a matching host. The name is
+## only for OPER (not a nick or an account). The password is an argon2 hash:
+##   echo 'my password' | sanircd --hash-password
+## hosts is required: user@host masks, with CIDR for addresses ("*@*" for
+## anywhere); [] disables the entry. All operators can do the same: KILL,
+## KLINE, WALLOPS, REHASH (reload this file), DIE, and override channel
+## ranks. Repeat the section for more.
+#[[oper]]
+#name = "admin"
+#password = "$argon2id$v=19$m=19456,t=2,p=1$…"
+#hosts = ["*@127.0.0.1"]
 
 [log]
-# off, error, warn, info, debug, trace; or per module, e.g.
-# "warn,sanircd_net=debug". $SANIRCD_LOG and --log-level win over this.
+## off, error, warn, info, debug, trace; or per module, e.g.
+## "warn,sanircd_net=debug". $SANIRCD_LOG and --log-level win over this.
 level = "info"

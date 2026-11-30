@@ -6,7 +6,7 @@ use sanirc_proto::numeric::*;
 
 use crate::channel::ListEntry;
 use crate::core::{CASEMAPPING, Core, key};
-use crate::mask;
+use crate::mask::Mask;
 use crate::modes;
 use crate::module::HookCall;
 use crate::names::{is_channel, truncate};
@@ -245,7 +245,15 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
 
         match letter {
             modes::BAN => {
-                let ban = mask::normalize(&arg.unwrap_or_default());
+                // Normalized (CIDR); a bad one is skipped, except that any
+                // text removes the entry it names.
+                let raw = arg.unwrap_or_default();
+                let parsed = match Mask::parse_ban(&raw) {
+                    Ok(m) => m,
+                    Err(_) if !change.set => Mask::glob_ban(&raw),
+                    Err(_) => continue,
+                };
+                let ban = parsed.to_string();
                 if !plain_param(&ban) {
                     continue;
                 }
@@ -272,6 +280,7 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
                         .bans
                         .push(ListEntry {
                             mask: ban.clone(),
+                            parsed,
                             setter: prefix.clone(),
                             set_at: now_unix,
                         });

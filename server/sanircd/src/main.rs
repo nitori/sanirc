@@ -9,9 +9,12 @@ use std::time::{Duration, SystemTime};
 use clap::Parser;
 use sanircd_config::{Config, MotdSection, TlsSection};
 use sanircd_core::password::{self, HashCost};
-use sanircd_core::{Limits, OperConfig, Reload, Reloader, Server, ServerConfig};
+use sanircd_core::{
+    BanChange, BanStore, ConnectionLimits, HostMask, Kline, Limits, Mask, OperConfig, Reload,
+    Reloader, Server, ServerConfig,
+};
 use sanircd_services::{Services, ServicesConfig};
-use sanircd_store::Store;
+use sanircd_store::{KlineRecord, Store};
 
 /// The settings come from the config file (`sanircd.toml`, see
 /// `sanircd.example.toml`); the flags override single settings in it.
@@ -180,16 +183,84 @@ fn tls_setup(
 }
 
 /// The `[[oper]]` entries, for the core.
-fn opers(config: &Config) -> Vec<OperConfig> {
+fn opers(config: &Config) -> Result<Vec<OperConfig>, String> {
     config
         .opers
         .iter()
-        .map(|o| OperConfig {
-            name: o.name.clone(),
-            password_hash: o.password.clone(),
-            hosts: o.hosts.clone(),
+        .map(|o| {
+            let hosts = o
+                .hosts
+                .iter()
+                .map(|h| Mask::parse_userhost(h))
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("[[oper]] {} hosts: {e}", o.name))?;
+            Ok(OperConfig {
+                name: o.name.clone(),
+                password_hash: o.password.clone(),
+                hosts,
+            })
         })
         .collect()
+}
+
+/// `[connections]`, for the core.
+fn connections(config: &Config) -> Result<ConnectionLimits, String> {
+    let c = &config.connections;
+    let exempt = c
+        .exempt
+        .iter()
+        .map(|e| HostMask::parse(e))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("[connections] exempt: {e}"))?;
+    Ok(ConnectionLimits {
+        per_ip: c.per_ip,
+        per_ip_per_minute: c.per_ip_per_minute,
+        ipv6_prefix: c.ipv6_prefix,
+        exempt,
+    })
+}
+
+/// The saved K-lines that are still in force; ones whose mask can't be read
+/// any more are skipped with a warning.
+fn klines(records: Vec<KlineRecord>, now: i64) -> Vec<Kline> {
+    records
+        .into_iter()
+        .filter_map(|r| match Mask::parse_userhost(&r.mask) {
+            Ok(mask) => Some(Kline {
+                mask,
+                reason: r.reason,
+                set_by: r.set_by,
+                set_at: r.set_at,
+                expires: r.expires,
+            }),
+            Err(e) => {
+                log::warn!("skipping the saved K-line {}: {e}", r.mask);
+                None
+            }
+        })
+        .filter(|k| !k.expired(now))
+        .collect()
+}
+
+/// K-line changes go to the services database.
+fn ban_store(store: Store) -> BanStore {
+    Arc::new(move |change| {
+        let result = match change {
+            BanChange::Add(k) => store.add_kline(KlineRecord {
+                mask: k.mask.userhost(),
+                reason: k.reason,
+                set_by: k.set_by,
+                set_at: k.set_at,
+                expires: k.expires,
+            }),
+            // Already gone is fine (e.g. it expired and was removed twice).
+            BanChange::Remove(mask) => match store.remove_kline(&mask) {
+                Err(sanircd_store::StoreError::NotFound) => Ok(()),
+                other => other,
+            },
+        };
+        result.map_err(|e| e.to_string())
+    })
 }
 
 /// How REHASH reads the configuration again: the same file and flags as at
@@ -221,7 +292,8 @@ fn reloader(args: Args, startup: Config) -> Reloader {
         Ok(Reload {
             motd,
             limits: limits(&fresh),
-            opers: opers(&fresh),
+            opers: opers(&fresh)?,
+            connections: connections(&fresh)?,
             restart_needed,
         })
     })
@@ -339,7 +411,16 @@ async fn main() -> ExitCode {
     );
     server_config.motd = motd;
     server_config.limits = limits(&config);
-    server_config.opers = opers(&config);
+    match (opers(&config), connections(&config)) {
+        (Ok(opers), Ok(limits)) => {
+            server_config.opers = opers;
+            server_config.connections = limits;
+        }
+        (Err(e), _) | (_, Err(e)) => {
+            log::error!("{e}");
+            return ExitCode::FAILURE;
+        }
+    }
     for oper in config.opers.iter().filter(|o| o.hosts.is_empty()) {
         log::warn!(
             "[[oper]] {}: no hosts, so it can't be used (\"*@*\" allows any host)",
@@ -350,18 +431,20 @@ async fn main() -> ExitCode {
     // All services state is loaded before the server listens, so ranks and
     // accounts are right from the first client on.
     let db = &config.services.db;
-    let (store, snapshot) = match Store::open(db) {
+    let (store, mut snapshot) = match Store::open(db) {
         Ok(opened) => opened,
         Err(e) => {
             log::error!("can't open the database {}: {e}", db.display());
             return ExitCode::FAILURE;
         }
     };
+    let saved_klines = klines(std::mem::take(&mut snapshot.klines), created);
     log::info!(
-        "database {}: {} accounts, {} registered channels",
+        "database {}: {} accounts, {} registered channels, {} K-lines",
         db.display(),
         snapshot.accounts.len(),
-        snapshot.channels.len()
+        snapshot.channels.len(),
+        saved_klines.len()
     );
     let services_config = ServicesConfig {
         guard_delay: Duration::from_secs(config.services.guard_delay),
@@ -382,6 +465,7 @@ async fn main() -> ExitCode {
         |p| p.display().to_string(),
     );
     server.set_reloader(file, reloader(args.clone(), config.clone()));
+    server.set_bans(saved_klines, ban_store(store.clone()));
 
     let listeners = match sanircd_net::bind(&config.listen.plain, &tls_addrs, tls.as_ref()).await {
         Ok(l) => l,

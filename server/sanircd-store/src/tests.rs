@@ -389,5 +389,40 @@ fn v1_database_is_migrated() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
+}
+
+#[test]
+fn klines_survive_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("k.db");
+    let (store, snapshot) = Store::open(&path).unwrap();
+    assert!(snapshot.klines.is_empty());
+    let kline = |mask: &str, reason: &str, expires| KlineRecord {
+        mask: mask.into(),
+        reason: reason.into(),
+        set_by: "alice".into(),
+        set_at: 1_800_000_000,
+        expires,
+    };
+    store
+        .add_kline(kline("*@198.51.100.0/24", "spam", None))
+        .unwrap();
+    store
+        .add_kline(kline("*@2001:db8::/32", "flood", Some(1_800_003_600)))
+        .unwrap();
+    // The same mask again replaces it.
+    store
+        .add_kline(kline("*@198.51.100.0/24", "more spam", None))
+        .unwrap();
+    store.remove_kline("*@2001:db8::/32").unwrap();
+    assert!(matches!(
+        store.remove_kline("*@nothing"),
+        Err(StoreError::NotFound)
+    ));
+    let (_store, snapshot) = reopen(store, &path);
+    assert_eq!(
+        snapshot.klines,
+        vec![kline("*@198.51.100.0/24", "more spam", None)]
+    );
 }

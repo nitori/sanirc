@@ -5,6 +5,7 @@
 //! their own commands to the same table.
 
 mod channel;
+mod kline;
 mod message;
 mod mode;
 mod oper;
@@ -17,6 +18,7 @@ use crate::caps::{self, CapId, MESSAGE_TAGS, SETNAME};
 use crate::core::Core;
 use crate::server::{Server, SessionId};
 
+pub use kline::banned;
 pub use oper::{job_done as core_job_done, start_rehash};
 pub use registration::{change_nick, try_register};
 
@@ -61,6 +63,9 @@ pub const CORE_COMMANDS: &[(&str, usize, bool, Option<CapId>, Handler)] = &[
     ("WALLOPS", 1, false, None, oper::wallops),
     ("REHASH", 0, false, None, oper::rehash),
     ("DIE", 0, false, None, oper::die),
+    ("KLINE", 1, false, None, kline::kline),
+    ("UNKLINE", 1, false, None, kline::unkline),
+    ("STATS", 1, false, None, kline::stats),
 ];
 
 pub fn unknown(core: &mut Core, id: SessionId, verb: &str) {

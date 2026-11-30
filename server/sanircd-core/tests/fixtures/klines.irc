@@ -1,0 +1,114 @@
+# K-lines: server bans on user@host, set by operators. Matching users are
+# disconnected (operators and exempt addresses aren't), new connections
+# refused at registration. CIDR and IPv4 wildcards are the same K-line.
+config oper=admin:pw:*@192.0.2.1 oper=ops:pw:*@198.51.100.9 oper=x:pw:*@192.0.2.200 exempt=192.0.2.200
+connect a 192.0.2.1
+register a alice
+a: OPER admin pw
+J: run
+connect b 198.51.100.7
+register b bob
+connect c 198.51.100.8
+register c carol
+connect o 198.51.100.9
+register o oscar
+o: OPER ops pw
+J: run
+connect x 192.0.2.200
+register x xena
+x: OPER x pw
+J: run
+a: JOIN #k
+b: JOIN #k
+a*
+b*
+c*
+o*
+x*
+
+# Operators only.
+b: KLINE *@192.0.2.9 :nope
+b< :irc.test 481 bob :Permission Denied- You're not an IRC operator
+b: STATS k
+b< :irc.test 481 bob :Permission Denied- You're not an IRC operator
+
+# Masks that can't be used.
+a: KLINE *@* :everyone
+a< :irc.test NOTICE alice :KLINE: *@* is too broad
+a: KLINE 0.0.0.0/0 :everyone
+a< :irc.test NOTICE alice :KLINE: *@0.0.0.0/0 is too broad
+a: KLINE *@198.*.100.* :odd
+a< :irc.test NOTICE alice :KLINE: "198.*.100.*": IPv4 wildcards must cover whole trailing parts, e.g. 198.51.100.* or 198.51.*; or use CIDR (198.51.100.0/24)
+a: KLINE bob!*@host :no nicks
+a< :irc.test NOTICE alice :KLINE: "bob!*@host": user@host, without a nick
+
+# Added: matching users are disconnected, operators aren't.
+a: KLINE 1d *@198.51.100.123/24 :spamming
+b< ERROR :Closing Link: 198.51.100.7 (K-lined: spamming)
+A: closed b
+c< ERROR :Closing Link: 198.51.100.8 (K-lined: spamming)
+A: closed c
+a< :bob!~bob@198.51.100.7 QUIT :K-lined
+a< :irc.test NOTICE alice :*** Notice -- alice added a K-line on *@198.51.100.0/24 for 1d (spamming); disconnected: bob, carol; not disconnected: oscar (operator)
+o< :irc.test NOTICE oscar :*** Notice -- alice added a K-line on *@198.51.100.0/24 for 1d (spamming); disconnected: bob, carol; not disconnected: oscar (operator)
+x*
+
+# New connections are refused at registration.
+connect d 198.51.100.50
+d: NICK dave
+d: USER dave 0 * :Dave
+d< :irc.test 465 dave :You are banned from this server: spamming
+d< ERROR :Closing Link: 198.51.100.50 (K-lined: spamming)
+A: closed d
+
+a: STATS k
+a< :irc.test 216 alice K 198.51.100.0/24 * * :spamming (set by alice, until 2027-01-16 08:00:00 UTC)
+a< :irc.test 219 alice k :End of /STATS report
+
+# The same K-line in another notation updates it.
+a: KLINE *@198.51.100.* :still spamming
+a< :irc.test NOTICE alice :*** Notice -- alice updated the K-line on *@198.51.100.0/24 permanently (still spamming); not disconnected: oscar (operator)
+o*
+a: STATS K
+a< :irc.test 216 alice K 198.51.100.0/24 * * :still spamming (set by alice, permanent)
+a< :irc.test 219 alice K :End of /STATS report
+a: STATS x
+a< :irc.test 219 alice x :End of /STATS report
+
+# Removed, in any notation.
+a: UNKLINE 198.51.100.0/24
+a< :irc.test NOTICE alice :*** Notice -- alice removed the K-line on *@198.51.100.0/24
+o*
+a: UNKLINE *@198.51.100.*
+a< :irc.test NOTICE alice :UNKLINE: there is no K-line on *@198.51.100.0/24
+connect e 198.51.100.51
+register e eve
+A: open e
+
+# A K-line with a duration runs out.
+a: KLINE 10m *@203.0.113.0/24 :cool down
+a*
+o*
+connect f 203.0.113.5
+f: NICK fred
+f: USER fred 0 * :Fred
+f< :irc.test 465 fred :You are banned from this server: cool down
+f< ERROR :Closing Link: 203.0.113.5 (K-lined: cool down)
+A: closed f
+T: +600s
+connect g 203.0.113.6
+register g gina
+A: open g
+a*
+a: STATS k
+a< :irc.test 219 alice k :End of /STATS report
+
+# Exempt addresses aren't affected; every reason someone stays is named.
+a: KLINE *@192.0.2.0/24 :local
+a< :irc.test NOTICE alice :*** Notice -- alice added a K-line on *@192.0.2.0/24 permanently (local); not disconnected: alice (operator), xena (operator, exempt)
+connect x2 192.0.2.200
+register x2 xavier
+A: open x2
+# A K-line that only covers exempt addresses is pointless: said so.
+a: KLINE *@192.0.2.200 :pointless
+a< :irc.test NOTICE alice :*** Notice -- alice added a K-line on *@192.0.2.200 permanently (pointless); not disconnected: xena (operator, exempt), xavier (exempt); note: it only covers exempt addresses, so it won't affect anyone

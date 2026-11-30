@@ -1,0 +1,51 @@
+# Per-IP limits: connections open at once and new ones per minute, per
+# address (IPv6 per /64); exempt addresses skip them.
+config per_ip=2 per_minute=3 exempt=192.0.2.200,2001:db8:ff::/48
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.1
+register b bob
+# A third one from the same address.
+connect c 192.0.2.1
+c< ERROR :Closing Link: 192.0.2.1 (Too many connections from your address)
+A: closed c
+# Another address counts on its own.
+connect d 192.0.2.2
+register d dave
+A: open d
+
+# A slot freed by a disconnect can be used again...
+closed b
+connect e 192.0.2.1
+register e eve
+A: open e
+# ... but not more than 3 new ones a minute (alice, bob, eve), refused ones
+# not counted.
+closed e
+connect f 192.0.2.1
+f< ERROR :Closing Link: 192.0.2.1 (Connecting too fast; try again in a minute)
+A: closed f
+T: +60s
+connect g 192.0.2.1
+register g gina
+A: open g
+
+# IPv6: the same /64 counts as one address.
+connect h 2001:db8:1:2::1
+connect i 2001:db8:1:2::2
+connect j 2001:db8:1:2:ffff::3
+j< ERROR :Closing Link: 2001:db8:1:2:ffff::3 (Too many connections from your address)
+A: closed j
+connect k 2001:db8:1:3::1
+A: open k
+
+# Exempt addresses: no limits.
+connect x1 192.0.2.200
+connect x2 192.0.2.200
+connect x3 192.0.2.200
+connect x4 192.0.2.200
+A: open x4
+connect y1 2001:db8:ff:1::1
+connect y2 2001:db8:ff:2::1
+connect y3 2001:db8:ff:3::1
+A: open y3

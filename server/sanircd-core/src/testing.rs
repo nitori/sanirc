@@ -8,6 +8,7 @@
 //! config [k=v …]     start a new server: name=irc.test network=Test
 //!                    limits: nicklen, chanlimit, maxlist, modes, targets;
 //!                    oper=name:password:mask[,mask…] adds an operator;
+//!                    per_ip, per_minute, ipv6_prefix, exempt=ip,cidr,…;
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
 //!                    of the line
@@ -126,6 +127,19 @@ impl Harness {
                 "maxlist" => config.limits.max_list = num()?,
                 "modes" => config.limits.modes_per_command = num()?,
                 "targets" => config.limits.max_targets = num()?,
+                "per_ip" => config.connections.per_ip = num()?,
+                "per_minute" => config.connections.per_ip_per_minute = num()?,
+                "ipv6_prefix" => {
+                    config.connections.ipv6_prefix = v.parse().map_err(|e| format!("{k}: {e}"))?
+                }
+                "exempt" => {
+                    config.connections.exempt = v
+                        .split(',')
+                        .filter(|m| !m.is_empty())
+                        .map(crate::mask::HostMask::parse)
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| format!("exempt: {e}"))?
+                }
                 // An operator: name:password:mask[,mask…] (no masks: unusable).
                 "oper" => {
                     let mut parts = v.splitn(3, ':');
@@ -143,8 +157,9 @@ impl Harness {
                         hosts: masks
                             .split(',')
                             .filter(|m| !m.is_empty())
-                            .map(String::from)
-                            .collect(),
+                            .map(crate::mask::Mask::parse_userhost)
+                            .collect::<Result<_, _>>()
+                            .map_err(|e| format!("oper: {e}"))?,
                     });
                 }
                 _ => return Err(format!("unknown config key {k:?}")),
@@ -195,6 +210,7 @@ impl Harness {
                 Output::Job { id, job } => self.jobs.push_back((id, job)),
                 Output::Log(_) => {}
                 Output::Shutdown { reason } => self.shutdown_requested = Some(reason),
+                Output::Relax { .. } => {}
             }
         }
     }

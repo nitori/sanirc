@@ -18,6 +18,32 @@ pub struct ServerConfig {
     pub limits: Limits,
     /// Who may become an operator (`OPER`).
     pub opers: Vec<OperConfig>,
+    pub connections: ConnectionLimits,
+}
+
+/// Connections per address. IPv6 addresses count per network prefix.
+#[derive(Clone, Debug)]
+pub struct ConnectionLimits {
+    /// Open at once from one address.
+    pub per_ip: usize,
+    /// New ones from one address per minute.
+    pub per_ip_per_minute: usize,
+    /// IPv6 addresses in one network of this length count as one.
+    pub ipv6_prefix: u8,
+    /// Addresses that skip these limits and K-lines.
+    pub exempt: Vec<crate::mask::HostMask>,
+}
+
+impl Default for ConnectionLimits {
+    fn default() -> Self {
+        let local = |ip: &str| crate::mask::HostMask::parse(ip).expect("valid address");
+        Self {
+            per_ip: 5,
+            per_ip_per_minute: 10,
+            ipv6_prefix: 64,
+            exempt: vec![local("127.0.0.1"), local("::1")],
+        }
+    }
 }
 
 /// An operator entry: `OPER <name> <password>` from a matching host.
@@ -28,8 +54,40 @@ pub struct OperConfig {
     pub password_hash: String,
     /// `user@host` masks the operator may connect from; none: the entry
     /// can't be used.
-    pub hosts: Vec<String>,
+    pub hosts: Vec<crate::mask::Mask>,
 }
+
+/// A server ban: connections whose `user@host` matches are refused.
+#[derive(Clone, Debug)]
+pub struct Kline {
+    /// A `user@host` mask (nick `*`); its `userhost()` text is the key.
+    pub mask: crate::mask::Mask,
+    pub reason: String,
+    pub set_by: String,
+    /// Unix seconds.
+    pub set_at: i64,
+    /// Unix seconds; `None`: permanent.
+    pub expires: Option<i64>,
+}
+
+impl Kline {
+    pub fn expired(&self, now_unix: i64) -> bool {
+        self.expires.is_some_and(|e| e <= now_unix)
+    }
+}
+
+/// A change to the saved K-lines.
+#[derive(Clone, Debug)]
+pub enum BanChange {
+    /// Add, or replace the one with the same mask.
+    Add(Kline),
+    /// Remove the K-line with this `user@host` text.
+    Remove(String),
+}
+
+/// Saves K-line changes (in a job, off the core thread); given by the binary
+/// with [`Server::set_bans`](crate::Server::set_bans).
+pub type BanStore = Arc<dyn Fn(BanChange) -> Result<(), String> + Send + Sync>;
 
 /// What `REHASH` applies from the reloaded configuration.
 #[derive(Clone, Debug)]
@@ -37,6 +95,7 @@ pub struct Reload {
     pub motd: Vec<String>,
     pub limits: Limits,
     pub opers: Vec<OperConfig>,
+    pub connections: ConnectionLimits,
     /// Settings that changed but only apply after a restart (listeners,
     /// server name, …), for the operators' notice.
     pub restart_needed: Vec<String>,
@@ -56,6 +115,7 @@ impl ServerConfig {
             created_unix,
             limits: Limits::default(),
             opers: Vec::new(),
+            connections: ConnectionLimits::default(),
         }
     }
 }

@@ -346,7 +346,7 @@ fn oper_server(
     config.opers.push(sanircd_core::OperConfig {
         name: "admin".into(),
         password_hash: hash("pw", HashCost::Test),
-        hosts: vec!["*@*".into()],
+        hosts: vec![sanircd_core::Mask::parse_userhost("*@*").unwrap()],
     });
     let next = Arc::new(Mutex::new(Err("nothing set".to_string())));
     let mut server = Server::new(config);
@@ -398,9 +398,10 @@ fn rehash_applies_or_reports() {
             sanircd_core::OperConfig {
                 name: "second".into(),
                 password_hash: hash("pw2", HashCost::Test),
-                hosts: vec!["*@*".into()],
+                hosts: vec![sanircd_core::Mask::parse_userhost("*@*").unwrap()],
             },
         ],
+        connections: Default::default(),
         restart_needed: vec!["listen".into(), "tls".into()],
     });
     h.send("a", "REHASH").unwrap();
@@ -425,7 +426,7 @@ fn h_admin() -> sanircd_core::OperConfig {
     sanircd_core::OperConfig {
         name: "admin".into(),
         password_hash: sanircd_core::password::hash("pw", sanircd_core::password::HashCost::Test),
-        hosts: vec!["*@*".into()],
+        hosts: vec![sanircd_core::Mask::parse_userhost("*@*").unwrap()],
     }
 }
 
@@ -451,4 +452,58 @@ fn die_asks_the_driver_to_shut_down() {
         ]
     );
     assert_eq!(h.shutdown_requested.as_deref(), Some("maintenance"));
+}
+
+#[test]
+fn kline_changes_are_saved_or_reported() {
+    use sanircd_core::password::{HashCost, hash};
+    use sanircd_core::{BanChange, Mask, OperConfig};
+    use std::sync::{Arc, Mutex};
+    let mut config = ServerConfig::new("irc.test", "Test", START_UNIX);
+    config.opers.push(OperConfig {
+        name: "admin".into(),
+        password_hash: hash("pw", HashCost::Test),
+        hosts: vec![Mask::parse_userhost("*@*").unwrap()],
+    });
+    let mut server = Server::new(config);
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&saved);
+    server.set_bans(
+        Vec::new(),
+        Arc::new(move |change| {
+            let entry = match change {
+                BanChange::Add(k) => format!("add {} ({})", k.mask.userhost(), k.reason),
+                BanChange::Remove(mask) => format!("remove {mask}"),
+            };
+            let fail = entry.contains("fail");
+            log.lock().unwrap().push(entry);
+            if fail {
+                Err("disk full".into())
+            } else {
+                Ok(())
+            }
+        }),
+    );
+    let mut h = Harness::with_server(server);
+    h.step("connect a 192.0.2.1").unwrap();
+    h.step("register a alice").unwrap();
+    h.send("a", "OPER admin pw").unwrap();
+    h.step("J: run").unwrap();
+    h.send("a", "KLINE *@198.51.100.* :spam").unwrap();
+    h.send("a", "UNKLINE *@198.51.100.0/24").unwrap();
+    h.send("a", "KLINE *@fail.example :x").unwrap();
+    h.step("J: run").unwrap();
+    assert_eq!(
+        *saved.lock().unwrap(),
+        [
+            "add *@198.51.100.0/24 (spam)",
+            "remove *@198.51.100.0/24",
+            "add *@fail.example (x)"
+        ]
+    );
+    let lines = drain(&mut h, "a");
+    assert_eq!(
+        lines.last().unwrap(),
+        ":irc.test NOTICE alice :*** Notice -- Couldn't save the K-line on *@fail.example: disk full; it only lasts until a restart"
+    );
 }

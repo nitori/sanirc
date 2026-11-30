@@ -41,6 +41,9 @@ const MAX_CLIENT_TAGS: usize = 4096;
 const FAKELAG_BURST: f64 = 10.0;
 /// …then this many per second.
 const FAKELAG_RATE: f64 = 2.0;
+/// For operators: looser, but still a limit.
+const OPER_FAKELAG_BURST: f64 = 50.0;
+const OPER_FAKELAG_RATE: f64 = 10.0;
 /// Stop reading while this many lines wait for fakelag.
 const PENDING_MAX: usize = 32;
 /// How long a connection closed with `ERROR` keeps reading (and discarding)
@@ -143,6 +146,8 @@ enum Out {
     Line(Arc<[u8]>),
     /// Close after writing everything before this.
     Close,
+    /// The user is an operator now: loosen the flood limit.
+    Relax,
 }
 
 /// From the connection tasks to the core task.
@@ -364,6 +369,11 @@ fn flush(
             }
             Output::Log(text) => log::info!("{text}"),
             Output::Shutdown { reason } => die = Some(reason),
+            Output::Relax { session } => {
+                if let Some(conn) = conns.get(&session) {
+                    let _ = conn.out.try_send(Out::Relax);
+                }
+            }
             Output::Job { id, job } => {
                 let jobs = jobs.clone();
                 tokio::spawn(async move {
@@ -385,6 +395,8 @@ fn flush(
 struct Fakelag {
     tokens: f64,
     last: Instant,
+    burst: f64,
+    rate: f64,
 }
 
 impl Fakelag {
@@ -392,12 +404,21 @@ impl Fakelag {
         Self {
             tokens: FAKELAG_BURST,
             last: now,
+            burst: FAKELAG_BURST,
+            rate: FAKELAG_RATE,
         }
+    }
+
+    /// The operator limit, starting with a full burst.
+    fn relax(&mut self) {
+        self.burst = OPER_FAKELAG_BURST;
+        self.rate = OPER_FAKELAG_RATE;
+        self.tokens = self.burst;
     }
 
     fn refill(&mut self, now: Instant) {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
-        self.tokens = (self.tokens + elapsed * FAKELAG_RATE).min(FAKELAG_BURST);
+        self.tokens = (self.tokens + elapsed * self.rate).min(self.burst);
         self.last = now;
     }
 
@@ -416,7 +437,7 @@ impl Fakelag {
         if self.tokens >= 1.0 {
             self.last
         } else {
-            self.last + Duration::from_secs_f64((1.0 - self.tokens) / FAKELAG_RATE)
+            self.last + Duration::from_secs_f64((1.0 - self.tokens) / self.rate)
         }
     }
 }
@@ -559,6 +580,7 @@ async fn connection<S: Stream>(
                             close = true;
                             break;
                         }
+                        Out::Relax => lag.relax(),
                     }
                     next = out.try_recv().ok();
                 }
@@ -639,5 +661,13 @@ mod tests {
         assert_eq!(lag.ready_at(), t0 + Duration::from_millis(500));
         assert!(lag.take(t0 + Duration::from_millis(500)));
         assert!(!lag.take(t0 + Duration::from_millis(500)));
+        // Operators: a bigger burst, a faster rate.
+        lag.relax();
+        let t1 = t0 + Duration::from_millis(500);
+        for _ in 0..50 {
+            assert!(lag.take(t1));
+        }
+        assert!(!lag.take(t1));
+        assert_eq!(lag.ready_at(), t1 + Duration::from_millis(100));
     }
 }

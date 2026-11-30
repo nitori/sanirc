@@ -72,6 +72,16 @@ pub enum CoreJob {
     /// `Result<Reload, String>`. `by`: the operator's session (`None`:
     /// SIGHUP).
     Rehash { by: Option<SessionId> },
+    /// Saving a K-line change; the result is a `Result<(), String>`.
+    SaveBan { what: String },
+}
+
+/// One address's connections, for the per-IP limits.
+#[derive(Default)]
+pub struct AddressUse {
+    pub open: usize,
+    /// When connections were accepted, within the last minute.
+    pub recent: VecDeque<Instant>,
 }
 
 /// Registered users (pseudo-users not included), kept up to date for LUSERS.
@@ -94,6 +104,9 @@ pub struct Core {
     /// ISUPPORT tokens modules contribute.
     pub module_isupport: Vec<String>,
     pub counts: Counts,
+    /// Per address (IPv6: per network): open connections and recent
+    /// connects, for the per-IP limits.
+    pub addresses: HashMap<std::net::IpAddr, AddressUse>,
     /// The time of the input being handled.
     pub now: Time,
     /// The client-only tags (`+…`) of the message being handled, for
@@ -107,6 +120,10 @@ pub struct Core {
     pub jobs: HashMap<JobId, JobOwner>,
     /// Reads the configuration again for `REHASH`, with the file's name.
     pub reloader: Option<(String, crate::config::Reloader)>,
+    /// Server bans, in the order they were set.
+    pub klines: Vec<crate::config::Kline>,
+    /// Where K-line changes are saved.
+    pub ban_store: Option<crate::config::BanStore>,
     /// Module timers: (when, sequence, module, token), earliest first.
     timers: BinaryHeap<Reverse<(Instant, u64, usize, u64)>>,
     next_timer: u64,
@@ -137,12 +154,15 @@ impl Core {
             caps: CapRegistry::new(),
             module_isupport: Vec::new(),
             counts: Counts::default(),
+            addresses: HashMap::new(),
             now,
             input_tags: Tags::new(),
             out: VecDeque::new(),
             hooks: VecDeque::new(),
             jobs: HashMap::new(),
             reloader: None,
+            klines: Vec::new(),
+            ban_store: None,
             timers: BinaryHeap::new(),
             next_timer: 0,
             next_user: 1,
@@ -375,6 +395,11 @@ impl Core {
             return;
         };
         let uid = session.user;
+        if let Some(key) = session.counted
+            && let Some(addr) = self.addresses.get_mut(&key)
+        {
+            addr.open = addr.open.saturating_sub(1);
+        }
         if let Some(err) = error {
             self.error(id, err);
             self.out.push_back(Output::Close { session: id });

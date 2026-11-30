@@ -128,6 +128,20 @@ pub fn try_register(srv: &mut Server, id: SessionId) {
         return;
     }
     let uid = session.user;
+    // A server ban (K-line), unless the address is exempt.
+    let (user, host) = (u.user.clone().unwrap_or_default(), u.host.clone());
+    if !session.exempt
+        && let Some(reason) = crate::commands::banned(s, &user, &host)
+    {
+        s.numeric(
+            id,
+            ERR_YOUREBANNEDCREEP,
+            [format!("You are banned from this server: {reason}")],
+        );
+        let error = format!("K-lined: {reason}");
+        s.remove_session(id, "K-lined", Some(&error));
+        return;
+    }
     s.mark_registered(uid);
     let text = format!("{} registered", s.user(uid).prefix());
     s.log(text);

@@ -26,6 +26,10 @@ pub struct Session {
     pub ping_sent: Option<Instant>,
     /// An OPER password check is running for this session.
     pub oper_pending: bool,
+    /// From an address on the `exempt` list: no per-IP limits, no K-lines.
+    pub exempt: bool,
+    /// Counted in its address's open connections (under this key).
+    pub counted: Option<IpAddr>,
 }
 
 impl Session {
@@ -42,6 +46,8 @@ impl Session {
             last_recv: now,
             ping_sent: None,
             oper_pending: false,
+            exempt: false,
+            counted: None,
         }
     }
 }

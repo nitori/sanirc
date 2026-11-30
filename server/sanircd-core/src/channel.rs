@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use crate::mask;
+use crate::mask::Mask;
 use crate::modes;
 use crate::module::{BanInfo, ChannelState, TopicInfo};
 use crate::rank::Ranks;
@@ -16,7 +16,9 @@ pub struct Topic {
 }
 
 pub struct ListEntry {
+    /// The normalized text, as listed and saved.
     pub mask: String,
+    pub parsed: Mask,
     pub setter: String,
     pub set_at: i64,
 }
@@ -74,10 +76,15 @@ impl Channel {
         self.bans = state
             .bans
             .into_iter()
-            .map(|b| ListEntry {
-                mask: b.mask,
-                setter: b.setter,
-                set_at: b.set_at,
+            .map(|b| {
+                // Saved before masks were checked: kept as plain wildcards.
+                let parsed = Mask::parse_ban(&b.mask).unwrap_or_else(|_| Mask::glob_ban(&b.mask));
+                ListEntry {
+                    mask: parsed.to_string(),
+                    parsed,
+                    setter: b.setter,
+                    set_at: b.set_at,
+                }
             })
             .collect();
     }
@@ -118,7 +125,7 @@ impl Channel {
     }
 
     pub fn is_banned(&self, prefix: &str) -> bool {
-        self.bans.iter().any(|b| mask::matches(&b.mask, prefix))
+        self.bans.iter().any(|b| b.parsed.matches_prefix(prefix))
     }
 
     /// `+imnst` plus `k`/`l` and their parameters, as for `324`. The key is

@@ -25,6 +25,7 @@ pub struct Config {
     pub tls: Option<TlsSection>,
     pub motd: Option<MotdSection>,
     pub limits: LimitsSection,
+    pub connections: ConnectionsSection,
     pub services: ServicesSection,
     pub log: LogSection,
     /// `[[oper]]` entries: who may become an operator.
@@ -119,6 +120,32 @@ pub struct LimitsSection {
     pub ping_interval: Option<u64>,
     /// Seconds to answer that PING.
     pub ping_timeout: Option<u64>,
+}
+
+/// Connections per address (IPv6: per network prefix).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ConnectionsSection {
+    /// Open at once from one address.
+    pub per_ip: usize,
+    /// New ones from one address per minute.
+    pub per_ip_per_minute: usize,
+    /// IPv6 addresses in the same network of this length count as one.
+    pub ipv6_prefix: u8,
+    /// Addresses and ranges that skip the limits and K-lines (IP, CIDR or
+    /// IPv4 wildcards; checked when the server applies them).
+    pub exempt: Vec<String>,
+}
+
+impl Default for ConnectionsSection {
+    fn default() -> Self {
+        Self {
+            per_ip: 5,
+            per_ip_per_minute: 10,
+            ipv6_prefix: 64,
+            exempt: vec!["127.0.0.1".into(), "::1".into()],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -248,6 +275,13 @@ impl Config {
                 return Err(format!("{key} must be at least 1 second"));
             }
         }
+        let conn = &self.connections;
+        if conn.per_ip == 0 || conn.per_ip_per_minute == 0 {
+            return Err("[connections] per_ip and per_ip_per_minute must be at least 1".into());
+        }
+        if !(1..=128).contains(&conn.ipv6_prefix) {
+            return Err("[connections] ipv6_prefix must be 1 to 128".into());
+        }
         if self.services.max_failed_logins == 0 {
             return Err("services.max_failed_logins must be at least 1".into());
         }
@@ -331,6 +365,8 @@ mod tests {
         assert_eq!(config.listen.plain, ["127.0.0.1:6667".parse().unwrap()]);
         assert_eq!(config.listen.tls, None);
         assert_eq!(config.services.guard_delay, 30);
+        assert_eq!(config.connections.per_ip, 5);
+        assert_eq!(config.connections.exempt, ["127.0.0.1", "::1"]);
         assert!(config.motd_lines().unwrap().is_empty());
     }
 
@@ -355,6 +391,8 @@ mod tests {
         assert!(err.message.contains("not both"), "{err}");
         let err = Config::parse("[motd]\n").unwrap_err();
         assert!(err.message.contains("file or text"), "{err}");
+        let err = Config::parse("[connections]\nipv6_prefix = 0\n").unwrap_err();
+        assert!(err.message.contains("ipv6_prefix"), "{err}");
         let err = Config::parse("[limits]\nping_interval = 0\n").unwrap_err();
         assert!(err.message.contains("ping_interval"), "{err}");
         let err = Config::parse("[tls]\ncert = \"c.pem\"\n").unwrap_err();

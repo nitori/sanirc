@@ -1,5 +1,5 @@
-//! Durable storage for the server's native services: accounts and registered
-//! channels.
+//! Durable storage for the server's native services (accounts and registered
+//! channels) and its server bans (K-lines).
 //!
 //! The core keeps everything in memory: it loads a [`Snapshot`] at startup and
 //! writes changes through a [`Store`]. One writer thread owns the SQLite
@@ -88,6 +88,19 @@ pub struct ChannelRecord {
     pub access: Vec<AccessRecord>,
 }
 
+/// A server ban (K-line).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KlineRecord {
+    /// The normalized `user@host` mask; the key.
+    pub mask: String,
+    pub reason: String,
+    pub set_by: String,
+    /// Unix seconds.
+    pub set_at: i64,
+    /// Unix seconds; `None`: permanent.
+    pub expires: Option<i64>,
+}
+
 /// Everything loaded at startup.
 #[derive(Debug, Default)]
 pub struct Snapshot {
@@ -95,6 +108,8 @@ pub struct Snapshot {
     pub accounts: Vec<AccountRecord>,
     /// Sorted by key.
     pub channels: Vec<ChannelRecord>,
+    /// In the order they were set (expired ones included).
+    pub klines: Vec<KlineRecord>,
 }
 
 #[derive(Debug)]
@@ -236,6 +251,19 @@ impl Store {
             channel: key(channel),
             state,
         });
+    }
+
+    /// Blocks until committed. Adds the K-line, or replaces the one with the
+    /// same mask.
+    pub fn add_kline(&self, record: KlineRecord) -> Result<(), StoreError> {
+        self.call(Op::AddKline(record))
+    }
+
+    /// Blocks until committed. `Err(NotFound)` if there was none.
+    pub fn remove_kline(&self, mask: &str) -> Result<(), StoreError> {
+        self.call(Op::RemoveKline {
+            mask: mask.to_owned(),
+        })
     }
 
     /// Blocks until everything queued before it is committed.

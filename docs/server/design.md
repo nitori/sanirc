@@ -116,7 +116,37 @@ Done. Operators come from `[[oper]]` entries in `sanircd.toml`:
   - A broken file changes nothing, and the error is in the notice.
 - **Queries.** WHOIS shows `313`, WHO the `*` flag, and LUSERS counts operators (`252`).
 
-K-lines and other ban tooling come with the M4 protections.
+### Protection
+
+Done (M4):
+
+- **Per-IP limits** (`[connections]`): at most `per_ip` connections open at once (default 5) and
+  `per_ip_per_minute` new ones (default 10) per address. IPv6 addresses count per network
+  (`ipv6_prefix`, default 64).
+  - A connection over a limit gets `ERROR` with the reason and is closed before registering. It isn't
+    counted, and it's logged but not announced to operators (an attack would flood them).
+  - REHASH applies changes.
+- **`exempt`:** addresses and ranges (default `127.0.0.1` and `::1`) that skip the per-IP limits and K-lines.
+  Operator status can't be used for this, because these checks happen before OPER.
+- **Operators' flood limit:** after OPER it's raised to a burst of 50 at 10 lines per second (from 10 at 2/s),
+  but not removed.
+- **K-lines** (operators):
+  - `KLINE [duration] <user@host> [:reason]` bans a `user@host` mask; a bare host means `*@host`. Durations
+    are `30m`, `2h`, `1d`, `1w`, groups like `1h30m`, or plain seconds; without one the K-line is permanent.
+    `*@*` and `/0` ranges are refused as too broad. The same mask again updates it.
+  - Matching users online are disconnected (`K-lined: <reason>`), except operators and exempt connections,
+    and a server notice lists who was and wasn't disconnected.
+  - New connections are refused at registration with `465`.
+  - `UNKLINE <mask>` removes one, in any notation of the same mask. `STATS k` lists them (`216`/`219`).
+  - Saved in `sanircd-store` (through a ban store the binary gives the core; writes run as jobs). Expired
+    K-lines are dropped as they are found.
+- **Masks** everywhere (K-lines, `exempt`, `[[oper]]` hosts, channel bans) take CIDR for addresses:
+  - host bits are zeroed (`198.51.100.123/24` is `198.51.100.0/24`);
+  - IPv4 wildcards over whole trailing parts are converted (`198.51.100.*` is `/24`, `198.51.*` is `/16`);
+  - other address wildcards (`198.*.100.*`, `198.51.100.1*`, anything in IPv6) are errors;
+  - host names keep plain wildcards.
+
+  Masks are shown and saved normalized, so different notations of the same range are the same mask.
 
 ## Architecture
 
@@ -496,9 +526,9 @@ swappable.
 features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
 the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
-**Status:** M0 and M1 are done. Per-IP connection
-limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
-second).
+**Status:** M0, M1 and M2 are done, and so are operators and the M4 protections (see
+[Protection](#protection)). The incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
+second; operators 50, then 10 per second).
 
 **TLS:** rustls (ring backend). Listeners on 127.0.0.1:6667 (plaintext) and 127.0.0.1:6697 (TLS) by
 default. The certificate comes from PEM files (`--tls-cert`, `--tls-key`, default `sanircd-cert.pem` and
