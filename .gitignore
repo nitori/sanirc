@@ -3,3 +3,5 @@
 /var
 # sanircd services database (default --db), with its WAL files
 sanircd.db*
+# sanircd TLS certificate and key (default --tls-cert/--tls-key)
+sanircd-*.pem

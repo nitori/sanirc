@@ -71,6 +71,7 @@ pub const ERR_BANLISTFULL: u16 = 478;
 pub const ERR_CHANOPRIVSNEEDED: u16 = 482;
 pub const ERR_UMODEUNKNOWNFLAG: u16 = 501;
 pub const ERR_USERSDONTMATCH: u16 = 502;
+pub const RPL_WHOISSECURE: u16 = 671;
 pub const RPL_LOGGEDIN: u16 = 900;
 pub const RPL_LOGGEDOUT: u16 = 901;
 pub const ERR_NICKLOCKED: u16 = 902;

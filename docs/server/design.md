@@ -133,7 +133,7 @@ The decision: one core task that holds all state, plus one task per connection f
 
 - **Core task.** Inputs are handled one at a time, in order. That gives one global order of events (everyone
   sees a JOIN before the PRIVMSG that follows it) and makes tests deterministic.
-- **Connection tasks.** TLS (later), framing, the UTF-8 check, parsing, fakelag and writing run in parallel,
+- **Connection tasks.** The TLS handshake, framing, the UTF-8 check, parsing, fakelag and writing run in parallel,
   outside the core.
 - **Slow work goes out as jobs.** Nothing that blocks or takes long runs on the core task.
 
@@ -419,7 +419,8 @@ registration until `CAP END` and tells modules (`on_cap_end`), so SASL needs not
 
 The server's crates live in `server/` of the shared workspace, next to `client/` and `shared/`, with the same
 conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). All but
-`sanircd-config` exist. Until it does, the binary takes command-line flags (`--listen`, `--name`, `--network`,
+`sanircd-config` exist. Until it does, the binary takes command-line flags (`--listen`, `--tls-listen`,
+`--tls-cert`, `--tls-key`, `--name`, `--network`,
 `--motd`, `--db`, `--log-level`).
 
 | Crate | Folder | Role |
@@ -469,9 +470,17 @@ swappable.
 features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
 the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
-**Status:** M1 is done. M0 is done except TLS and the config file (command-line flags for now). Per-IP
-connection limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines,
-then 2 per second).
+**Status:** M1 is done. M0 is done except the config file (command-line flags for now). Per-IP connection
+limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
+second).
+
+**TLS:** rustls (ring backend). Listeners on 127.0.0.1:6667 (plaintext) and 127.0.0.1:6697 (TLS) by
+default. The certificate comes from PEM files (`--tls-cert`, `--tls-key`, default `sanircd-cert.pem` and
+`sanircd-key.pem`); sanircd never makes one. Without those files and without TLS flags, TLS is skipped with a
+warning; asked for explicitly, a missing or bad certificate stops the start. The handshake runs in the
+connection task with a 10-second limit. The certificate's SHA-256 fingerprint is logged at startup, and WHOIS
+shows TLS users (`671`). No STS yet: with a self-signed certificate it would push clients into verifying it.
+Client certificates (CertFP, SASL EXTERNAL) come later.
 
 The core has been restructured for modules: users and sessions are separate, handlers build events that
 `deliver` renders per session, capabilities and commands live in registries, and modules plug in through
@@ -481,7 +490,7 @@ The core has been restructured for modules: users and sessions are separate, han
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
 PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
-state; owner and admin ranks; everything durable in `sanircd-store`. Next: TLS and the config file.
+state; owner and admin ranks; everything durable in `sanircd-store`. TLS is done too; next: the config file.
 
 ## Open questions
 

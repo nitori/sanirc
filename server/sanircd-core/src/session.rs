@@ -12,6 +12,8 @@ pub struct Session {
     /// with multi-client a user can have several.
     pub user: UserId,
     pub ip: IpAddr,
+    /// Connected over TLS.
+    pub tls: bool,
     pub caps: CapSet,
     /// 302 when the client sent `CAP LS 302` (cap values, multi-line LS).
     pub cap_version: u16,
@@ -25,11 +27,12 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(id: SessionId, user: UserId, ip: IpAddr, now: Instant) -> Self {
+    pub fn new(id: SessionId, user: UserId, ip: IpAddr, tls: bool, now: Instant) -> Self {
         Self {
             id,
             user,
             ip,
+            tls,
             caps: CapSet::default(),
             cap_version: 0,
             cap_negotiating: false,

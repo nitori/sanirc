@@ -136,6 +136,11 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
         .collect();
     let away = u.away.clone();
     let account = u.account.clone();
+    // Pseudo-users have no connection to speak of.
+    let secure = !u.sessions.is_empty()
+        && u.sessions
+            .iter()
+            .all(|id| s.sessions.get(id).is_some_and(|session| session.tls));
     // Pseudo-users never idle.
     let idle = if u.pseudo.is_some() {
         0
@@ -157,6 +162,13 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
         RPL_WHOISSERVER,
         [nick.as_str(), server.as_str(), info.as_str()],
     );
+    if secure {
+        s.numeric(
+            id,
+            RPL_WHOISSECURE,
+            [nick.as_str(), "is using a secure connection"],
+        );
+    }
     if let Some(away) = away {
         s.numeric(id, RPL_AWAY, [nick.as_str(), away.as_str()]);
     }

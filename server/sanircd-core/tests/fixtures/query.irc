@@ -131,3 +131,21 @@ d< :irc.test 251 dave :There are 3 users and 1 invisible on 1 servers
 d< :irc.test 254 dave 2 :channels formed
 d< :irc.test 255 dave :I have 4 clients and 0 servers
 d!
+
+# WHOIS says when someone is connected over TLS.
+config
+connect a 192.0.2.1 tls
+register a alice
+connect b 192.0.2.2
+register b bob
+b: WHOIS alice
+b< :irc.test 311 bob alice ~alice 192.0.2.1 * :alice
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b< :irc.test 671 bob alice :is using a secure connection
+b< :irc.test 317 bob alice 0 1800000000 :seconds idle, signon time
+b< :irc.test 318 bob alice :End of /WHOIS list
+a: WHOIS bob
+a< :irc.test 311 alice bob ~bob 192.0.2.2 * :bob
+a< :irc.test 312 alice bob irc.test :sanircd-test
+a< :irc.test 317 alice bob 0 1800000000 :seconds idle, signon time
+a< :irc.test 318 alice bob :End of /WHOIS list

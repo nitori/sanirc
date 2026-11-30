@@ -188,14 +188,14 @@ impl Server {
         &self.core.config
     }
 
-    /// A new connection from `ip`.
-    pub fn connected(&mut self, id: SessionId, ip: IpAddr, now: Time) {
+    /// A new connection from `ip`, over TLS or not.
+    pub fn connected(&mut self, id: SessionId, ip: IpAddr, tls: bool, now: Time) {
         self.core.now = now;
         let user = self.core.new_user(host_of(ip));
         self.core.user_mut(user).sessions.push(id);
         self.core
             .sessions
-            .insert(id, Session::new(id, user, ip, now.instant));
+            .insert(id, Session::new(id, user, ip, tls, now.instant));
     }
 
     /// A message from a session. The driver has checked it is valid UTF-8

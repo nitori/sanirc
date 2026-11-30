@@ -10,7 +10,7 @@
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
 //!                    of the line
-//! connect <c> <ip>   client c connects from ip
+//! connect <c> <ip> [tls]  client c connects from ip (over TLS)
 //! register <c> <nick>  NICK + USER (user = nick, realname = nick); the
 //!                    welcome burst is checked to be there and discarded
 //! <c>: <line>        client c sends a line
@@ -200,7 +200,8 @@ impl Harness {
                 self.ids.insert(name.to_string(), id);
                 let ip = ip.parse().map_err(|e| format!("{ip}: {e}"))?;
                 let now = self.now();
-                self.server.connected(id, ip, now);
+                let tls = words.next() == Some("tls");
+                self.server.connected(id, ip, tls, now);
                 self.drain();
                 return Ok(());
             }

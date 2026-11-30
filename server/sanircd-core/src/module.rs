@@ -318,6 +318,11 @@ impl<'a> Ctx<'a> {
         self.core.sessions.get(&session).map(|s| s.ip)
     }
 
+    /// Whether a session is connected over TLS.
+    pub fn session_tls(&self, session: SessionId) -> bool {
+        self.core.sessions.get(&session).is_some_and(|s| s.tls)
+    }
+
     pub fn session_has_cap(&self, session: SessionId, cap: &str) -> bool {
         let Some(id) = self.core.caps.find(cap) else {
             return false;

@@ -82,7 +82,7 @@ fn main() {
     let start = Instant::now();
     for id in 0..clients {
         let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000 + id as u32));
-        b.server.connected(SessionId(id), ip, now());
+        b.server.connected(SessionId(id), ip, false, now());
         let tagged = caps && id % 2 == 1;
         if tagged {
             b.send(id, "CAP REQ :server-time message-tags");

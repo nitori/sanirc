@@ -16,6 +16,17 @@ struct Args {
     /// Address to listen on, plaintext (repeatable).
     #[arg(long, default_value = "127.0.0.1:6667")]
     listen: Vec<SocketAddr>,
+    /// Address to listen on with TLS (repeatable). Default 127.0.0.1:6697,
+    /// if the certificate files are there.
+    #[arg(long)]
+    tls_listen: Vec<SocketAddr>,
+    /// The TLS certificate (PEM: the server's certificate, then any
+    /// intermediates). Default `sanircd-cert.pem`.
+    #[arg(long)]
+    tls_cert: Option<PathBuf>,
+    /// The TLS certificate's private key (PEM). Default `sanircd-key.pem`.
+    #[arg(long)]
+    tls_key: Option<PathBuf>,
     /// The server's name, the source of its messages.
     #[arg(long, default_value = "irc.localhost", value_parser = token)]
     name: String,
@@ -53,6 +64,53 @@ fn token(s: &str) -> Result<String, String> {
     }
 }
 
+/// The TLS listeners and their certificate. With nothing TLS-related on the
+/// command line, TLS runs on 127.0.0.1:6697 if `sanircd-cert.pem` and
+/// `sanircd-key.pem` are there, and is skipped with a warning if not. Asked
+/// for explicitly, a missing or bad certificate is an error. `None`: don't
+/// start.
+fn tls_setup(args: &Args) -> Option<(Vec<SocketAddr>, Option<sanircd_net::TlsConfig>)> {
+    let explicit = !args.tls_listen.is_empty() || args.tls_cert.is_some() || args.tls_key.is_some();
+    let cert = args
+        .tls_cert
+        .clone()
+        .unwrap_or_else(|| "sanircd-cert.pem".into());
+    let key = args
+        .tls_key
+        .clone()
+        .unwrap_or_else(|| "sanircd-key.pem".into());
+    let addrs = if args.tls_listen.is_empty() {
+        vec![SocketAddr::from(([127, 0, 0, 1], 6697))]
+    } else {
+        args.tls_listen.clone()
+    };
+    if !explicit {
+        for path in [&cert, &key] {
+            if !path.exists() {
+                log::warn!(
+                    "no TLS listener: {} not found (see --tls-cert and --tls-key)",
+                    path.display()
+                );
+                return Some((Vec::new(), None));
+            }
+        }
+    }
+    match sanircd_net::load_tls(&cert, &key) {
+        Ok(tls) => {
+            log::info!(
+                "TLS certificate {}: SHA-256 {}",
+                cert.display(),
+                tls.fingerprint
+            );
+            Some((addrs, Some(tls)))
+        }
+        Err(e) => {
+            log::error!("can't load the TLS certificate: {e}");
+            None
+        }
+    }
+}
+
 /// Log to stderr. Level from `--log-level`, else `$SANIRCD_LOG` (e.g.
 /// `debug`, `sanircd_net=debug`), else `info`.
 fn start_log(level: Option<&str>) -> Option<flexi_logger::LoggerHandle> {
@@ -84,6 +142,10 @@ async fn main() -> ExitCode {
         },
         None => Vec::new(),
     };
+    // A bad certificate stops the start before anything else happens.
+    let Some((tls_addrs, tls)) = tls_setup(&args) else {
+        return ExitCode::FAILURE;
+    };
     let created = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -114,15 +176,16 @@ async fn main() -> ExitCode {
         }
     };
 
-    let listeners = match sanircd_net::bind(&args.listen).await {
+    let listeners = match sanircd_net::bind(&args.listen, &tls_addrs, tls.as_ref()).await {
         Ok(l) => l,
         Err(e) => {
             log::error!("can't listen: {e}");
             return ExitCode::FAILURE;
         }
     };
-    for addr in listeners.local_addrs().unwrap_or_default() {
-        log::info!("listening on {addr}");
+    for (addr, tls) in listeners.local_addrs().unwrap_or_default() {
+        let how = if tls { "TLS" } else { "plaintext" };
+        log::info!("listening on {addr} ({how})");
     }
     log::info!(
         "{} ({}) ready",

@@ -1,23 +1,29 @@
 //! The driver over real sockets: registration, a channel conversation, the
-//! UTF-8 check, oversized lines, jobs and shutdown.
+//! UTF-8 check, oversized lines, jobs, shutdown and TLS.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use sanircd_core::{
     CommandSpec, Ctx, Job, JobId, JobResult, Module, Server, ServerConfig, SessionId,
 };
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::rustls::crypto::ring::default_provider;
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 const WAIT: Duration = Duration::from_secs(5);
 
 struct Running {
     addr: SocketAddr,
+    /// With [`start_tls`].
+    tls_addr: Option<SocketAddr>,
     stop: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -27,28 +33,99 @@ async fn start() -> Running {
 }
 
 async fn start_with(server: Server) -> Running {
-    let listeners = sanircd_net::bind(&["127.0.0.1:0".parse().unwrap()])
-        .await
-        .unwrap();
-    let addr = listeners.local_addrs().unwrap()[0];
+    serve(server, None).await
+}
+
+/// A plaintext and a TLS listener.
+async fn start_tls(tls: &sanircd_net::TlsConfig) -> Running {
+    serve(
+        Server::new(ServerConfig::new("irc.test", "Test", 0)),
+        Some(tls),
+    )
+    .await
+}
+
+async fn serve(server: Server, tls: Option<&sanircd_net::TlsConfig>) -> Running {
+    let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let tls_addrs = if tls.is_some() { vec![any] } else { vec![] };
+    let listeners = sanircd_net::bind(&[any], &tls_addrs, tls).await.unwrap();
+    let addrs = listeners.local_addrs().unwrap();
+    let addr = addrs[0].0;
+    let tls_addr = addrs.get(1).map(|(a, tls)| {
+        assert!(tls);
+        *a
+    });
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(listeners.serve(server, async {
         let _ = stopped.await;
     }));
-    Running { addr, stop, task }
+    Running {
+        addr,
+        tls_addr,
+        stop,
+        task,
+    }
 }
 
+/// A throwaway self-signed certificate for `localhost`, as PEM files.
+struct TestCert {
+    _dir: tempfile::TempDir,
+    cert: std::path::PathBuf,
+    key: std::path::PathBuf,
+    der: Vec<u8>,
+}
+
+fn test_cert() -> TestCert {
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let cert = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    std::fs::write(&cert, generated.cert.pem()).unwrap();
+    std::fs::write(&key, generated.key_pair.serialize_pem()).unwrap();
+    TestCert {
+        _dir: dir,
+        cert,
+        key,
+        der: generated.cert.der().to_vec(),
+    }
+}
+
+type Reader = Box<dyn AsyncRead + Unpin + Send>;
+type Writer = Box<dyn AsyncWrite + Unpin + Send>;
+
 struct Client {
-    lines: tokio::io::Lines<BufReader<OwnedReadHalf>>,
-    w: OwnedWriteHalf,
+    lines: tokio::io::Lines<BufReader<Reader>>,
+    w: Writer,
 }
 
 impl Client {
     async fn connect(addr: SocketAddr) -> Self {
         let (r, w) = TcpStream::connect(addr).await.unwrap().into_split();
         Self {
-            lines: BufReader::new(r).lines(),
-            w,
+            lines: BufReader::new(Box::new(r) as Reader).lines(),
+            w: Box::new(w),
+        }
+    }
+
+    /// Over TLS, trusting only `cert`.
+    async fn connect_tls(addr: SocketAddr, cert: &TestCert) -> Self {
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(cert.der.clone())).unwrap();
+        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("localhost").unwrap();
+        let stream = TlsConnector::from(Arc::new(config))
+            .connect(name, tcp)
+            .await
+            .unwrap();
+        let (r, w) = tokio::io::split(stream);
+        Self {
+            lines: BufReader::new(Box::new(r) as Reader).lines(),
+            w: Box::new(w),
         }
     }
 
@@ -79,12 +156,112 @@ impl Client {
     }
 
     async fn register(addr: SocketAddr, nick: &str) -> Self {
-        let mut c = Self::connect(addr).await;
-        c.send(&format!("NICK {nick}")).await;
-        c.send(&format!("USER {nick} 0 * :{nick}")).await;
-        c.until(" 422 ").await; // end of the burst: no MOTD
-        c
+        Self::connect(addr).await.registered(nick).await
     }
+
+    async fn registered(mut self, nick: &str) -> Self {
+        self.send(&format!("NICK {nick}")).await;
+        self.send(&format!("USER {nick} 0 * :{nick}")).await;
+        self.until(" 422 ").await; // end of the burst: no MOTD
+        self
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_and_plain_side_by_side() {
+    let cert = test_cert();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key).unwrap();
+    // The fingerprint is the certificate's SHA-256.
+    let digest = ring::digest::digest(&ring::digest::SHA256, &cert.der);
+    let hex: Vec<String> = digest.as_ref().iter().map(|b| format!("{b:02X}")).collect();
+    assert_eq!(tls.fingerprint, hex.join(":"));
+
+    let srv = start_tls(&tls).await;
+    let tls_addr = srv.tls_addr.unwrap();
+    let mut a = Client::connect_tls(tls_addr, &cert)
+        .await
+        .registered("alice")
+        .await;
+    let mut b = Client::register(srv.addr, "bob").await;
+    // WHOIS shows who is on TLS.
+    b.send("WHOIS alice").await;
+    assert_eq!(
+        b.until(" 671 ").await,
+        ":irc.test 671 bob alice :is using a secure connection"
+    );
+    b.until(" 318 ").await;
+    a.send("WHOIS bob").await;
+    let reply: Vec<String> = {
+        let mut lines = Vec::new();
+        loop {
+            let line = a.next().await.unwrap();
+            let end = line.contains(" 318 ");
+            lines.push(line);
+            if end {
+                break lines;
+            }
+        }
+    };
+    assert!(!reply.iter().any(|l| l.contains(" 671 ")), "{reply:?}");
+    // Messages cross between the two.
+    a.send("PRIVMSG bob :over TLS").await;
+    assert_eq!(
+        b.next().await.unwrap(),
+        ":alice!~alice@127.0.0.1 PRIVMSG bob :over TLS"
+    );
+    b.send("PRIVMSG alice :in the clear").await;
+    assert_eq!(
+        a.next().await.unwrap(),
+        ":bob!~bob@127.0.0.1 PRIVMSG alice :in the clear"
+    );
+    srv.stop.send(()).unwrap();
+    // Shutdown reaches TLS clients too.
+    assert_eq!(
+        a.next().await.unwrap(),
+        "ERROR :Closing Link: 127.0.0.1 (Server shutting down)"
+    );
+    srv.task.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plaintext_on_the_tls_port_fails_alone() {
+    let cert = test_cert();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key).unwrap();
+    let srv = start_tls(&tls).await;
+    let tls_addr = srv.tls_addr.unwrap();
+    // Not a TLS handshake: the server answers with a TLS alert (no IRC
+    // lines) and closes.
+    let mut confused = Client::connect(tls_addr).await;
+    confused.send("NICK oops").await;
+    let ended = tokio::time::timeout(WAIT, async {
+        while let Ok(Some(line)) = confused.lines.next_line().await {
+            assert!(!line.contains("irc.test"), "{line:?}");
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the connection stayed open");
+    // Others are unaffected.
+    let mut a = Client::connect_tls(tls_addr, &cert)
+        .await
+        .registered("alice")
+        .await;
+    a.send("PING :fine").await;
+    assert_eq!(a.next().await.unwrap(), ":irc.test PONG irc.test :fine");
+    srv.stop.send(()).unwrap();
+    srv.task.await.unwrap();
+}
+
+#[test]
+fn loading_bad_certificates_fails() {
+    let cert = test_cert();
+    let missing = cert.cert.with_file_name("missing.pem");
+    let err = sanircd_net::load_tls(&missing, &cert.key).err().unwrap();
+    assert!(err.to_string().contains("missing.pem"), "{err}");
+    // A key file where the certificate should be.
+    assert!(sanircd_net::load_tls(&cert.key, &cert.key).is_err());
+    // A certificate where the key should be.
+    assert!(sanircd_net::load_tls(&cert.cert, &cert.cert).is_err());
+    assert!(sanircd_net::load_tls(&cert.cert, &cert.key).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

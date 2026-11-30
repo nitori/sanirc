@@ -1,10 +1,14 @@
 //! The tokio driver for `sanircd-core`.
 //!
-//! One task per connection does everything that needs no shared state:
-//! framing, the UTF-8 check, length limits, parsing, a read rate limit
-//! (fakelag) and writing. A single core task owns the [`Server`], feeds it
-//! inputs one at a time and carries out its outputs. See
-//! `docs/server/design.md`.
+//! One task per connection does everything that needs no shared state: the
+//! TLS handshake, framing, the UTF-8 check, length limits, parsing, a read
+//! rate limit (fakelag) and writing. A single core task owns the
+//! [`Server`], feeds it inputs one at a time and carries out its outputs.
+//! See `docs/server/design.md`.
+
+mod tls;
+
+pub use tls::{TlsConfig, load as load_tls};
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -16,10 +20,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sanircd_core::proto::{LineBuffer, Message, ParseError};
 use sanircd_core::{JobId, JobResult, Output, Server, SessionId, Time};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadHalf, WriteHalf,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
+use tokio_rustls::TlsAcceptor;
 
 /// Lines queued for one client before it counts as not keeping up.
 const SENDQ_LINES: usize = 1024;
@@ -42,6 +48,8 @@ const PENDING_MAX: usize = 32;
 const LINGER: Duration = Duration::from_secs(2);
 /// How long shutdown waits for connections to write their last lines.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// How long a TLS handshake may take.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn now() -> Time {
     let unix_ms = SystemTime::now()
@@ -53,22 +61,42 @@ fn now() -> Time {
     }
 }
 
-/// Bound listening sockets, ready to [`serve`](Listeners::serve).
-pub struct Listeners(Vec<TcpListener>);
+/// Bound listening sockets, ready to [`serve`](Listeners::serve); each with
+/// TLS or plaintext.
+pub struct Listeners(Vec<(TcpListener, Option<TlsAcceptor>)>);
 
-/// Bind every address (port 0 picks a free port; see
-/// [`Listeners::local_addrs`]).
-pub async fn bind(addrs: &[SocketAddr]) -> io::Result<Listeners> {
+/// Bind the plaintext addresses, and the TLS ones with `tls` (required if
+/// there are any). Port 0 picks a free port; see [`Listeners::local_addrs`].
+pub async fn bind(
+    plain: &[SocketAddr],
+    tls_addrs: &[SocketAddr],
+    tls: Option<&TlsConfig>,
+) -> io::Result<Listeners> {
     let mut listeners = Vec::new();
-    for addr in addrs {
-        listeners.push(TcpListener::bind(addr).await?);
+    for addr in plain {
+        listeners.push((TcpListener::bind(addr).await?, None));
+    }
+    if !tls_addrs.is_empty() {
+        let tls = tls.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TLS listeners need a certificate",
+            )
+        })?;
+        for addr in tls_addrs {
+            listeners.push((TcpListener::bind(addr).await?, Some(tls.acceptor.clone())));
+        }
     }
     Ok(Listeners(listeners))
 }
 
 impl Listeners {
-    pub fn local_addrs(&self) -> io::Result<Vec<SocketAddr>> {
-        self.0.iter().map(TcpListener::local_addr).collect()
+    /// The bound addresses, plaintext first, each with whether it is TLS.
+    pub fn local_addrs(&self) -> io::Result<Vec<(SocketAddr, bool)>> {
+        self.0
+            .iter()
+            .map(|(l, tls)| Ok((l.local_addr()?, tls.is_some())))
+            .collect()
     }
 
     /// Accept connections and run `server` until `shutdown` completes. Then
@@ -80,9 +108,10 @@ impl Listeners {
         let accepting: Vec<_> = self
             .0
             .into_iter()
-            .map(|l| {
+            .map(|(l, tls)| {
                 tokio::spawn(accept_loop(
                     l,
+                    tls,
                     tx.clone(),
                     Arc::clone(&next_id),
                     alive_tx.clone(),
@@ -121,6 +150,7 @@ enum Input {
     Connected {
         id: SessionId,
         addr: SocketAddr,
+        tls: bool,
         conn: Conn,
     },
     Line {
@@ -147,6 +177,7 @@ enum Line {
 
 async fn accept_loop(
     listener: TcpListener,
+    tls: Option<TlsAcceptor>,
     tx: mpsc::Sender<Input>,
     next_id: Arc<AtomicU64>,
     alive: mpsc::Sender<()>,
@@ -171,11 +202,18 @@ async fn accept_loop(
         };
         // Sent before the connection task starts, so it is the first input
         // for this id.
-        if tx.send(Input::Connected { id, addr, conn }).await.is_err() {
+        let connected = Input::Connected {
+            id,
+            addr,
+            tls: tls.is_some(),
+            conn,
+        };
+        if tx.send(connected).await.is_err() {
             return;
         }
-        tokio::spawn(connection(
+        tokio::spawn(start_connection(
             stream,
+            tls.clone(),
             id,
             tx.clone(),
             out_rx,
@@ -183,6 +221,28 @@ async fn accept_loop(
             alive.clone(),
         ));
     }
+}
+
+/// The TLS handshake (if any), in the connection's own task so a slow
+/// client never holds up accepting others; then the connection.
+async fn start_connection(
+    stream: TcpStream,
+    tls: Option<TlsAcceptor>,
+    id: SessionId,
+    tx: mpsc::Sender<Input>,
+    out: mpsc::Receiver<Out>,
+    kill: Arc<Notify>,
+    alive: mpsc::Sender<()>,
+) {
+    let Some(acceptor) = tls else {
+        return connection(stream, id, tx, out, kill, alive).await;
+    };
+    let reason = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+        Ok(Ok(stream)) => return connection(stream, id, tx, out, kill, alive).await,
+        Ok(Err(e)) => format!("TLS handshake failed: {e}"),
+        Err(_) => "TLS handshake timed out".to_string(),
+    };
+    let _ = tx.send(Input::Disconnected { id, reason }).await;
 }
 
 async fn core_loop(
@@ -220,10 +280,16 @@ async fn core_loop(
 
 fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Input) {
     match input {
-        Input::Connected { id, addr, conn } => {
-            log::info!("#{}: connection from {addr}", id.0);
+        Input::Connected {
+            id,
+            addr,
+            tls,
+            conn,
+        } => {
+            let how = if tls { " (TLS)" } else { "" };
+            log::info!("#{}: connection from {addr}{how}", id.0);
             conns.insert(id, conn);
-            server.connected(id, addr.ip(), now());
+            server.connected(id, addr.ip(), tls, now());
         }
         Input::Line { id, line } => match line {
             Line::Message(msg) => server.message(id, msg, now()),
@@ -355,7 +421,11 @@ fn classify(line: &[u8]) -> Result<Option<Line>, usize> {
     }
 }
 
-async fn write_line(w: &mut BufWriter<OwnedWriteHalf>, line: &[u8]) -> io::Result<()> {
+/// A connection's byte stream: plain TCP, or TLS over it.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {}
+
+async fn write_line<S: Stream>(w: &mut BufWriter<WriteHalf<S>>, line: &[u8]) -> io::Result<()> {
     w.write_all(line).await
 }
 
@@ -363,7 +433,7 @@ async fn write_line(w: &mut BufWriter<OwnedWriteHalf>, line: &[u8]) -> io::Resul
 /// until the client closes (at most [`LINGER`]). Closing a socket with unread
 /// data makes the OS send a reset, and the client might lose the `ERROR`
 /// before reading it.
-async fn linger(rd: &mut OwnedReadHalf, buf: &mut [u8]) {
+async fn linger<S: Stream>(rd: &mut ReadHalf<S>, buf: &mut [u8]) {
     let drain = async {
         while let Ok(n) = rd.read(buf).await {
             if n == 0 {
@@ -374,15 +444,15 @@ async fn linger(rd: &mut OwnedReadHalf, buf: &mut [u8]) {
     let _ = tokio::time::timeout(LINGER, drain).await;
 }
 
-async fn connection(
-    stream: TcpStream,
+async fn connection<S: Stream>(
+    stream: S,
     id: SessionId,
     tx: mpsc::Sender<Input>,
     mut out: mpsc::Receiver<Out>,
     kill: Arc<Notify>,
     _alive: mpsc::Sender<()>,
 ) {
-    let (mut rd, wr) = stream.into_split();
+    let (mut rd, wr) = tokio::io::split(stream);
     let mut wr = BufWriter::new(wr);
     let mut frames = LineBuffer::with_max_len(FRAME_MAX);
     let mut pending: VecDeque<Line> = VecDeque::new();
