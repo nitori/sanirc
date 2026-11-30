@@ -30,6 +30,10 @@ pub enum ClientCommand {
     },
     Nick(String),
     Quit(Option<String>),
+    /// Watch a nick (the notify list): MONITOR, or the next ISON round.
+    NotifyAdd(String),
+    /// Stop watching a nick.
+    NotifyRemove(String),
     /// Log in as an IRC operator with the configured login
     /// ([`ConnectionConfig::oper`](crate::ConnectionConfig::oper)).
     Oper,

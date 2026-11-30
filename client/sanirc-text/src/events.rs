@@ -148,6 +148,16 @@ pub enum TextEvent {
         host: String,
         port: String,
     },
+    // Notify list.
+    NotifyOnline {
+        nick: String,
+        host: String,
+        network: String,
+    },
+    NotifyOffline {
+        nick: String,
+        network: String,
+    },
     // Raw protocol log.
     RawIn {
         line: String,
@@ -188,6 +198,8 @@ pub enum EventKind {
     ServerError,
     Disconnected,
     StsUpgrade,
+    NotifyOnline,
+    NotifyOffline,
     RawIn,
     RawOut,
 }
@@ -222,6 +234,8 @@ impl EventKind {
         Self::ServerError,
         Self::Disconnected,
         Self::StsUpgrade,
+        Self::NotifyOnline,
+        Self::NotifyOffline,
         Self::RawIn,
         Self::RawOut,
     ];
@@ -257,6 +271,8 @@ impl EventKind {
             Self::ServerError => "Server error",
             Self::Disconnected => "Disconnected",
             Self::StsUpgrade => "STS upgrade",
+            Self::NotifyOnline => "Notify online",
+            Self::NotifyOffline => "Notify offline",
             Self::RawIn => "Raw line received",
             Self::RawOut => "Raw line sent",
         }
@@ -287,6 +303,8 @@ impl EventKind {
             Self::Mode => &["setter", "modes", "target"],
             Self::ServerText | Self::ServerError | Self::Disconnected => &["text"],
             Self::StsUpgrade => &["host", "port"],
+            Self::NotifyOnline => &["nick", "host", "network"],
+            Self::NotifyOffline => &["nick", "network"],
             Self::RawIn | Self::RawOut => &["line"],
         }
     }
@@ -319,6 +337,8 @@ impl EventKind {
             Self::StsUpgrade => {
                 "*$t$1 requires a secure connection (STS), reconnecting with TLS on port $2"
             }
+            Self::NotifyOnline => "*$t$1 ($2) is online on $3",
+            Self::NotifyOffline => "*$t$1 is offline on $2",
             Self::RawIn => "<<$t$1",
             Self::RawOut => ">>$t$1",
         }
@@ -369,6 +389,8 @@ impl TextEvent {
             Self::ServerError { .. } => EventKind::ServerError,
             Self::Disconnected { .. } => EventKind::Disconnected,
             Self::StsUpgrade { .. } => EventKind::StsUpgrade,
+            Self::NotifyOnline { .. } => EventKind::NotifyOnline,
+            Self::NotifyOffline { .. } => EventKind::NotifyOffline,
             Self::RawIn { .. } => EventKind::RawIn,
             Self::RawOut { .. } => EventKind::RawOut,
         }
@@ -466,6 +488,12 @@ impl TextEvent {
             Self::ServerText { text: t } | Self::ServerError { text: t } => vec![text(t)],
             Self::Disconnected { reason } => vec![plain(reason)],
             Self::StsUpgrade { host, port } => vec![plain(host), plain(port)],
+            Self::NotifyOnline {
+                nick: n,
+                host,
+                network,
+            } => vec![nick(n), plain(host), plain(network)],
+            Self::NotifyOffline { nick: n, network } => vec![nick(n), plain(network)],
             // Protocol lines are shown verbatim, never parsed for formatting.
             Self::RawIn { line } | Self::RawOut { line } => vec![plain(line)],
         }

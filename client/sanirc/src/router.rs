@@ -155,6 +155,41 @@ impl Router<'_> {
         }
     }
 
+    /// A notify-list nick came online or went offline: its state, and a line
+    /// in the server buffer (not for a first state of offline: no news).
+    fn notify(&mut self, nick: Vec<u8>, userhost: Option<Vec<u8>>, online: bool, initial: bool) {
+        let now = jiff::Timestamp::now();
+        let key = self.net.conn.state().key(&nick);
+        let nick = self.d(&nick);
+        let userhost = userhost.map(|u| self.d(&u));
+        let state = self.net.notify.entry(key).or_default();
+        state.nick = nick.clone();
+        state.online = Some(online);
+        if online {
+            state.last_online = Some(now);
+            if userhost.is_some() {
+                state.userhost = userhost.clone();
+            }
+        } else if !initial {
+            state.last_offline = Some(now);
+        }
+        if initial && !online {
+            return;
+        }
+        let network = self.net.label().to_string();
+        let event = if online {
+            TextEvent::NotifyOnline {
+                nick,
+                host: userhost.unwrap_or_else(|| "?".into()),
+                network,
+            }
+        } else {
+            TextEvent::NotifyOffline { nick, network }
+        };
+        let line = self.line(event);
+        self.push(0, line, Activity::Events);
+    }
+
     fn settle(&mut self, echo: u64, delivery: Delivery, time: Option<jiff::Timestamp>) {
         self.actions.push(Action::Settle {
             echo,
@@ -517,6 +552,12 @@ impl Router<'_> {
             Event::RequestDone { id } => {
                 self.net.requests.remove(&id);
             }
+            Event::Notify {
+                nick,
+                userhost,
+                online,
+                initial,
+            } => self.notify(nick, userhost, online, initial),
             Event::Echo { id, time, .. } => {
                 self.settle(id, Delivery::Sent, time);
                 // Logged now, as the server relayed it: in its order, with
@@ -590,6 +631,9 @@ impl Router<'_> {
                 net.lag = None;
                 net.replies.clear();
                 net.requests.clear();
+                for state in net.notify.values_mut() {
+                    state.online = None;
+                }
                 for b in &mut net.buffers {
                     b.joined = false;
                 }
@@ -986,8 +1030,14 @@ mod tests {
 
         /// Connected over a transport secured like `security`.
         fn over(security: Security) -> Self {
+            Self::configured(security, |_| {})
+        }
+
+        /// Like [`over`](Self::over), with the client configured by `f`.
+        fn configured(security: Security, f: impl FnOnce(&mut ConnectionConfig)) -> Self {
             let mut client = ConnectionConfig::new("me");
             client.throttle = None;
+            f(&mut client);
             let spec = NetworkSpec {
                 name: Some("test".into()),
                 servers: vec![
@@ -1446,6 +1496,50 @@ mod tests {
     }
 
     #[test]
+    fn notify_changes_show_and_are_kept() {
+        let mut h = Harness::configured(Security::Tls, |c| {
+            c.notify = vec!["bob".into(), "carol".into()]
+        });
+        h.feed(
+            None,
+            ":srv 001 me :Welcome
+             :srv 005 me MONITOR=100 :are supported
+             :srv 376 me :End of MOTD",
+        );
+        // A first offline is no news; coming online is.
+        let actions = h.feed(None, ":srv 731 me :bob,carol");
+        assert!(pushes(&actions).is_empty());
+        let actions = h.feed(None, ":srv 730 me :bob!~b@host");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(buffer, 0);
+        assert_eq!(
+            line.event,
+            Some(TextEvent::NotifyOnline {
+                nick: s("bob"),
+                host: s("~b@host"),
+                network: s("test"),
+            })
+        );
+        let key = h.net.conn.state().key(b"bob");
+        let state = h.net.notify[&key].clone();
+        assert_eq!(
+            (state.online, state.userhost.as_deref()),
+            (Some(true), Some("~b@host"))
+        );
+        assert!(state.last_online.is_some());
+        let actions = h.feed(None, ":srv 731 me :bob");
+        assert!(matches!(
+            only_push(&actions).1.event,
+            Some(TextEvent::NotifyOffline { .. })
+        ));
+        assert!(h.net.notify[&key].last_offline.is_some());
+        // Disconnected: not known any more.
+        h.net.conn.handle_closed("gone");
+        h.drain(None);
+        assert_eq!(h.net.notify[&key].online, None);
+    }
+
+    #[test]
     fn labeled_replies_go_where_typed() {
         let mut h = Harness::new();
         h.feed(
@@ -1476,7 +1570,12 @@ mod tests {
     fn monitor_and_knock_read_well() {
         let mut h = Harness::new();
         let bi = h.in_channel();
-        let actions = h.feed(Some(bi), ":srv 730 me :bob!~b@h1,carol!~c@h2");
+        // As the answer to a typed MONITOR S (labeled); unasked ones are
+        // notify-list events instead.
+        let actions = h.feed(
+            Some(bi),
+            "@label=sanirc-r9 :srv 730 me :bob!~b@h1,carol!~c@h2",
+        );
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert_eq!(
@@ -1485,7 +1584,7 @@ mod tests {
                 text: s("Online: bob (~b@h1), carol (~c@h2)"),
             })
         );
-        let actions = h.feed(Some(bi), ":srv 731 me :bob,carol");
+        let actions = h.feed(Some(bi), "@label=sanirc-r9 :srv 731 me :bob,carol");
         let (_, line, _) = only_push(&actions);
         assert_eq!(
             line.event,

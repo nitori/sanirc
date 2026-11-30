@@ -74,7 +74,7 @@ Operator commands are listed in [channels](channels.md#operator-actions).
 | `/oper [name password]` | Log in as an IRC operator; without arguments, with the login saved for the network (done) | P1 |
 | `/away [reason]` | Set away | P1 |
 | `/back` | Clear away | P1 |
-| `/notify [-n net1,net2] [nick]` | Show the notify list, or add/remove a nick (toggle) | P1 |
+| `/notify [-n net1,net2] [nick]` | Show the notify list, or add/remove a nick (toggle); done | P1 |
 | `/ignore <mask> [types…] [options]` | Add or update an ignore (see [ignore](ignore-and-flood.md)) | P1 |
 | `/unignore <mask> [quiet]` | Remove an ignore | P1 |
 | `/ghost <nick> [password]` | Reclaim a nick through services | P2 |

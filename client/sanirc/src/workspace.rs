@@ -36,6 +36,45 @@ use crate::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::theme;
 use crate::window_state::WindowMemory;
 
+/// A row of the notify list: a nick on one network.
+struct NotifyRow {
+    nick: String,
+    /// The network (index and label), if one is open that the entry applies to.
+    network: Option<(usize, String)>,
+    state: Option<network::NotifyState>,
+    /// That network is connected.
+    online: bool,
+}
+
+impl NotifyRow {
+    /// "online since 14:02 (~bob@host)", "offline since 14:10", "unknown", …
+    fn status(&self) -> String {
+        let since = |t: Option<jiff::Timestamp>| {
+            t.map_or_else(String::new, |t| {
+                format!(" since {}", crate::buffer::format_time(t))
+            })
+        };
+        match (&self.state, self.online) {
+            (_, false) => "not connected".into(),
+            (Some(s), true) => match s.online {
+                Some(true) => {
+                    let host = s
+                        .userhost
+                        .as_ref()
+                        .map_or_else(String::new, |h| format!(" ({h})"));
+                    format!("online{}{host}", since(s.last_online))
+                }
+                Some(false) => match s.last_offline {
+                    Some(t) => format!("offline{}", since(Some(t))),
+                    None => "offline".into(),
+                },
+                None => "unknown".into(),
+            },
+            (None, true) => "unknown".into(),
+        }
+    }
+}
+
 const COMMANDS: &[&str] = &[
     "caps",
     "clear",
@@ -50,6 +89,7 @@ const COMMANDS: &[&str] = &[
     "networks",
     "nick",
     "notice",
+    "notify",
     "oper",
     "part",
     "query",
@@ -117,6 +157,8 @@ pub struct Workspace {
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     /// Counts openings, so the fade-in replays each time.
     settings_opened: usize,
+    /// The notify list view, when open: its "nick to add" field.
+    notify_view: Option<Entity<TextInput>>,
     status: Buffer,
     /// How text events are formatted into lines.
     templates: Templates,
@@ -257,6 +299,7 @@ impl Workspace {
             secret_store: None,
             settings: None,
             settings_opened: 0,
+            notify_view: None,
             status,
             templates: Templates::default(),
             test: None,
@@ -569,21 +612,25 @@ impl Workspace {
             &Secrets::new(store, &self.config.secrets),
             &self.default_nick,
         );
-        Some(client.map(|client| NetworkSpec {
-            name: Some(entry.name.clone()),
-            servers: entry.servers.clone(),
-            accept_invalid_cert: entry.accept_invalid_cert,
-            client,
-            reconnect: entry.reconnect,
-            log: entry.log,
-            restore_session: entry.restore_session,
-            log_folder: entry.log_folder.clone(),
+        Some(client.map(|mut client| {
+            client.notify = self.config.notify.nicks_for(Some(&entry.name));
+            NetworkSpec {
+                name: Some(entry.name.clone()),
+                servers: entry.servers.clone(),
+                accept_invalid_cert: entry.accept_invalid_cert,
+                client,
+                reconnect: entry.reconnect,
+                log: entry.log,
+                restore_session: entry.restore_session,
+                log_folder: entry.log_folder.clone(),
+            }
         }))
     }
 
     fn adhoc_spec(&self, host: String, port: Option<u16>, tls: TlsMode) -> NetworkSpec {
         let mut client = self.config.networks.adhoc_config(&self.default_nick);
         client.nick = self.default_nick.clone();
+        client.notify = self.config.notify.nicks_for(None);
         NetworkSpec {
             name: None,
             servers: vec![Server {
@@ -2487,6 +2534,37 @@ impl Workspace {
                 let Some(ni) = self.require_net() else { return };
                 self.send_typed(ni, args, cx);
             }
+            // `/notify`: the list; `/notify [-n net1,net2] <nick>`: toggle.
+            "notify" => {
+                let mut words = args.split_whitespace();
+                let (networks, nick) = match words.next() {
+                    Some("-n") => {
+                        let nets: Vec<String> = words
+                            .next()
+                            .unwrap_or_default()
+                            .split(',')
+                            .filter(|n| !n.is_empty())
+                            .map(String::from)
+                            .collect();
+                        (nets, words.next())
+                    }
+                    first => (Vec::new(), first),
+                };
+                match nick {
+                    None => self.show_notify_list(),
+                    Some(nick) => {
+                        let add = self.config.notify.find(nick).is_none();
+                        if self.notify_edit(nick, &networks, add, cx) {
+                            let text = if add {
+                                format!("Added {nick} to the notify list.")
+                            } else {
+                                format!("Removed {nick} from the notify list.")
+                            };
+                            self.push_current(Line::event(text));
+                        }
+                    }
+                }
+            }
             // Without arguments: the operator login saved for the network.
             "oper" => {
                 let Some(ni) = self.require_net() else { return };
@@ -2648,6 +2726,388 @@ impl Workspace {
                 other.join(" ")
             ));
         }
+        for line in lines {
+            self.push_current(Line::event(line));
+        }
+    }
+
+    // ---------------------------------------------------------- notify list
+
+    /// Add `nick` to the notify list (watched on `networks`; empty: all), or
+    /// remove it; save it and tell the connections. Whether it worked.
+    fn notify_edit(
+        &mut self,
+        nick: &str,
+        networks: &[String],
+        add: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(paths) = self.paths.clone() else {
+            self.push_current(Line::error(
+                "No configuration folder: the notify list can't be saved.",
+            ));
+            return false;
+        };
+        let result = sanirc_config::edit_notify(&paths, |doc| {
+            if add {
+                doc.set_notify(nick, networks)
+            } else {
+                doc.remove_notify(nick).map(|_| ())
+            }
+        });
+        match result {
+            Ok(file) => {
+                self.config.notify = file;
+                self.sync_notify(cx);
+                true
+            }
+            Err(e) => {
+                self.push_current(Line::error(e));
+                false
+            }
+        }
+    }
+
+    /// Bring every connection's watched nicks in line with the notify list.
+    fn sync_notify(&mut self, cx: &mut Context<Self>) {
+        let same = |a: &String, b: &String| a.eq_ignore_ascii_case(b);
+        for ni in 0..self.networks.len() {
+            let net = &self.networks[ni];
+            let new = self.config.notify.nicks_for(net.spec.name.as_deref());
+            let old = net.spec.client.notify.clone();
+            let added: Vec<String> = new
+                .iter()
+                .filter(|n| !old.iter().any(|o| same(o, n)))
+                .cloned()
+                .collect();
+            let removed: Vec<String> = old
+                .iter()
+                .filter(|o| !new.iter().any(|n| same(o, n)))
+                .cloned()
+                .collect();
+            self.networks[ni].spec.client.notify = new;
+            for nick in removed {
+                let key = self.networks[ni].conn.state().key(nick.as_bytes());
+                self.networks[ni].notify.remove(&key);
+                self.send(ni, ClientCommand::NotifyRemove(nick), cx);
+            }
+            for nick in added {
+                self.send(ni, ClientCommand::NotifyAdd(nick), cx);
+            }
+        }
+    }
+
+    /// Per notify entry: on each open network it applies to, what is known.
+    fn notify_rows(&self) -> Vec<NotifyRow> {
+        let mut rows = Vec::new();
+        for entry in &self.config.notify.entries {
+            let mut any = false;
+            for (ni, net) in self.networks.iter().enumerate() {
+                if !entry.applies_to(net.spec.name.as_deref()) {
+                    continue;
+                }
+                any = true;
+                let key = net.conn.state().key(entry.nick.as_bytes());
+                rows.push(NotifyRow {
+                    nick: entry.nick.clone(),
+                    network: Some((ni, net.label().to_string())),
+                    state: net.notify.get(&key).cloned(),
+                    online: net.is_online(),
+                });
+            }
+            if !any {
+                rows.push(NotifyRow {
+                    nick: entry.nick.clone(),
+                    network: None,
+                    state: None,
+                    online: false,
+                });
+            }
+        }
+        rows
+    }
+
+    fn open_notify_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = match &self.notify_view {
+            Some(input) => input.clone(),
+            None => {
+                let input = cx.new(|cx| TextInput::new("nick to add", cx).with_tab_stop());
+                self.notify_view = Some(input.clone());
+                input
+            }
+        };
+        window.focus(&input.focus_handle(cx));
+        cx.notify();
+    }
+
+    fn close_notify_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.notify_view = None;
+        self.focus_input(window, cx);
+        cx.notify();
+    }
+
+    /// The view's "Add" (`current_only`: just on the current network).
+    fn notify_add_from_view(&mut self, current_only: bool, cx: &mut Context<Self>) {
+        let Some(input) = self.notify_view.clone() else {
+            return;
+        };
+        let nick = input.read(cx).text().trim().to_string();
+        if nick.is_empty() || nick.contains(' ') {
+            return;
+        }
+        let networks: Vec<String> = if current_only {
+            self.current_net()
+                .and_then(|ni| self.networks[ni].spec.name.clone())
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.notify_edit(&nick, &networks, true, cx) {
+            input.update(cx, |i, cx| i.set_text("", cx));
+        }
+    }
+
+    /// The notify list overlay: the nicks with their state per network, with
+    /// Query, WHOIS and Remove, and a field to add one.
+    fn render_notify_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let input = self.notify_view.clone()?;
+        let current = self
+            .current_net()
+            .and_then(|ni| self.networks[ni].spec.name.clone());
+        let button = |id: SharedString, label: SharedString, enabled: bool| {
+            div()
+                .id(id)
+                .px_2()
+                .py(px(2.))
+                .rounded_sm()
+                .border_1()
+                .border_color(theme::border())
+                .when(!enabled, |d| d.text_color(theme::dim()))
+                .when(enabled, |d| {
+                    d.cursor_pointer().hover(|s| s.bg(theme::selection()))
+                })
+                .child(label)
+        };
+        let mut add_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .border_b_1()
+            .border_color(theme::border())
+            .child(
+                div()
+                    .flex_1()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(theme::border())
+                    .rounded_sm()
+                    .bg(theme::background())
+                    .child(input.clone()),
+            )
+            .child(button("notify-add".into(), "Add".into(), true).on_click(
+                cx.listener(|this, _: &ClickEvent, _, cx| this.notify_add_from_view(false, cx)),
+            ));
+        if let Some(net) = current {
+            add_row = add_row.child(
+                button(
+                    "notify-add-here".into(),
+                    format!("Add, only on {net}").into(),
+                    true,
+                )
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, _, cx| this.notify_add_from_view(true, cx)),
+                ),
+            );
+        }
+        let rows = self.notify_rows();
+        let mut table = div().flex().flex_col().px_4().py_2().gap_1();
+        if rows.is_empty() {
+            table = table.child(div().text_color(theme::dim()).child(
+                "Nobody yet. Add a nick above, or with \"Add to notify list\" in a nick's menu.",
+            ));
+        }
+        for (i, row) in rows.into_iter().enumerate() {
+            let status = row.status();
+            let online = row.state.as_ref().and_then(|s| s.online) == Some(true);
+            let net_label = row
+                .network
+                .as_ref()
+                .map_or_else(|| "—".to_string(), |(_, n)| n.clone());
+            let ni = row.network.as_ref().map(|(ni, _)| *ni);
+            let (q_nick, w_nick, r_nick) = (row.nick.clone(), row.nick.clone(), row.nick.clone());
+            table = table.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .w(px(160.))
+                            .overflow_hidden()
+                            .text_color(theme::nick_color(row.nick.as_bytes()))
+                            .child(row.nick.clone()),
+                    )
+                    .child(div().w(px(140.)).overflow_hidden().child(net_label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_color(if online {
+                                theme::accent()
+                            } else {
+                                theme::dim()
+                            })
+                            .child(status),
+                    )
+                    .child(
+                        button(format!("nq{i}").into(), "Query".into(), ni.is_some()).on_click(
+                            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if let Some(ni) = ni {
+                                    let bi =
+                                        this.open_buffer(ni, BufferKind::Query, q_nick.as_bytes());
+                                    let sel = this.selection_for(ni, bi);
+                                    this.set_selection(sel);
+                                    this.close_notify_view(window, cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        button(
+                            format!("nw{i}").into(),
+                            "WHOIS".into(),
+                            ni.is_some() && row.online,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _: &ClickEvent, _, cx| {
+                                if let Some(ni) = ni.filter(|&ni| this.networks[ni].is_online()) {
+                                    this.send_typed(ni, &format!("WHOIS {w_nick}"), cx);
+                                }
+                            },
+                        )),
+                    )
+                    .child(
+                        button(format!("nr{i}").into(), "Remove".into(), true).on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.notify_edit(&r_nick, &[], false, cx);
+                            }),
+                        ),
+                    ),
+            );
+        }
+        let fade = Animation::new(Duration::from_millis(150)).with_easing(ease_in_out);
+        Some(
+            div()
+                .id("notify-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(hsla(0., 0., 0., 0.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.close_notify_view(window, cx)
+                    }),
+                )
+                .child(
+                    div()
+                        .id("notify-view")
+                        .key_context("NotifyView")
+                        .on_action(cx.listener(|this, _: &CloseSettings, window, cx| {
+                            this.close_notify_view(window, cx)
+                        }))
+                        .on_action(cx.listener(|this, _: &Submit, _, cx| {
+                            this.notify_add_from_view(false, cx)
+                        }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .w_full()
+                        .max_w(px(820.))
+                        .max_h(relative(0.8))
+                        .mx_4()
+                        .flex()
+                        .flex_col()
+                        .bg(theme::panel())
+                        .text_color(theme::text())
+                        .border_1()
+                        .border_color(theme::border())
+                        .rounded_lg()
+                        .shadow_lg()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .px_4()
+                                .py_2()
+                                .border_b_1()
+                                .border_color(theme::border())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child("Notify list"),
+                                )
+                                .child(
+                                    div()
+                                        .id("notify-close")
+                                        .px_2()
+                                        .rounded_sm()
+                                        .cursor_pointer()
+                                        .text_color(theme::dim())
+                                        .hover(|s| {
+                                            s.bg(theme::selection()).text_color(theme::text())
+                                        })
+                                        .child("✕")
+                                        .on_click(cx.listener(
+                                            |this, _: &ClickEvent, window, cx| {
+                                                this.close_notify_view(window, cx)
+                                            },
+                                        )),
+                                ),
+                        )
+                        .child(add_row)
+                        .child(
+                            div()
+                                .id("notify-rows")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(table),
+                        ),
+                )
+                .with_animation("notify-fade", fade, |el, t| el.opacity(t))
+                .into_any_element(),
+        )
+    }
+
+    /// `/notify` without a nick: the list, with what is known.
+    fn show_notify_list(&mut self) {
+        let rows = self.notify_rows();
+        if rows.is_empty() {
+            return self.push_current(Line::event(
+                "The notify list is empty. /notify <nick> adds a nick, or use View → Notify list.",
+            ));
+        }
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|r| match &r.network {
+                Some((_, net)) => format!("{} on {net}: {}", r.nick, r.status()),
+                None => format!("{}: no open network it applies to", r.nick),
+            })
+            .collect();
         for line in lines {
             self.push_current(Line::event(line));
         }
@@ -2913,6 +3373,11 @@ impl Workspace {
                 this.disconnect(None, cx)
             }))
             .on_action(run(cx, |this, _: &ShowRawLog, _, _| this.show_raw_log()))
+            .on_action(
+                cx.listener(|this, _: &OpenNotifyList, window, cx| {
+                    this.open_notify_view(window, cx)
+                }),
+            )
             .on_action(run(cx, |this, _: &ListNetworks, _, _| this.list_networks()))
             .on_action(run(cx, |this, _: &ReloadConfig, _, _| this.reload_config()))
             .on_action(run(cx, |this, _: &OpenConfigFolder, _, cx| {
@@ -3270,6 +3735,8 @@ impl Workspace {
                 items
             }
             3 => vec![
+                MenuItem::action("Notify list…", OpenNotifyList),
+                MenuItem::separator(),
                 MenuItem::action("Menu bar", ToggleMenuBar).checked(self.show_menubar),
                 MenuItem::action("User list", ToggleUserList).checked(self.show_userlist),
                 MenuItem::action("Fullscreen", ToggleFullscreen),
@@ -3405,6 +3872,14 @@ impl Workspace {
         let mut items = vec![
             MenuItem::action("Open query", run(format!("/query {nick}"))),
             MenuItem::action("Whois", run(format!("/whois {nick}"))),
+            MenuItem::action(
+                if self.config.notify.find(nick).is_some() {
+                    "Remove from notify list"
+                } else {
+                    "Add to notify list"
+                },
+                run(format!("/notify {nick}")),
+            ),
             MenuItem::action(
                 "Mention",
                 InsertText {
@@ -4018,6 +4493,7 @@ impl Render for Workspace {
             .text_size(px(14.))
             .child(main)
             .children(self.render_settings(cx))
+            .children(self.render_notify_view(cx))
     }
 }
 

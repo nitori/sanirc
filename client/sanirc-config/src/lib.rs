@@ -6,6 +6,7 @@
 mod edit;
 pub mod forms;
 mod networks;
+mod notify;
 mod secret_store;
 mod secrets;
 mod session;
@@ -19,8 +20,9 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-pub use edit::{TomlDoc, edit_networks, edit_secrets, edit_settings};
+pub use edit::{TomlDoc, edit_networks, edit_notify, edit_secrets, edit_settings};
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
+pub use notify::{NotifyEntry, NotifyFile};
 pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets};
 pub use secrets::{NetworkSecrets, SecretsFile};
 pub use session::{NetworkSession, Session};
@@ -81,6 +83,10 @@ impl Paths {
 
     pub fn settings(&self) -> PathBuf {
         self.config_dir.join("settings.toml")
+    }
+
+    pub fn notify(&self) -> PathBuf {
+        self.config_dir.join("notify.toml")
     }
 
     /// Machine-managed state, as opposed to files the user edits.
@@ -217,6 +223,7 @@ pub struct Config {
     pub networks: NetworksFile,
     pub secrets: SecretsFile,
     pub settings: SettingsFile,
+    pub notify: NotifyFile,
 }
 
 impl Config {
@@ -268,11 +275,22 @@ impl Config {
                 SettingsFile::default()
             }
         };
+        let notify = match load::<NotifyFile>(&paths.notify()) {
+            Ok(l) => {
+                warnings.extend(l.warnings);
+                l.value
+            }
+            Err(e) => {
+                errors.push(e);
+                NotifyFile::default()
+            }
+        };
         (
             Self {
                 networks,
                 secrets,
                 settings,
+                notify,
             },
             warnings,
             errors,

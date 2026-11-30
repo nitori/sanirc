@@ -37,3 +37,13 @@
 - A notify list view with the nick, network, online status, last seen online and last seen offline. Actions: query, WHOIS, remove. **P1**
 - Notify entries can trigger desktop notifications (setting per entry or global). **P2**
 - `/notify` with no arguments prints the list. `/notify nick` toggles membership. **P1**
+
+**Status:** done, except WATCH (servers without MONITOR are polled with ISON every 30 s), away/back, the
+optional WHOIS and desktop notifications.
+- The list is `notify.toml` (`[[notify]] nick = …`, optional `networks = […]`).
+- The view is View → Notify list…. It shows nick, network, and online/offline with the time of the change and
+  the host. Actions are Query, WHOIS and Remove. Its add field adds a nick for all networks, or only the
+  current one.
+- The nick menu has "Add to notify list" / "Remove from notify list".
+- Online and offline lines go to the server buffer. A first "offline" after connecting isn't shown.
+- The state is kept in memory per connection.

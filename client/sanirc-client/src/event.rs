@@ -172,6 +172,15 @@ pub enum Event {
         id: u64,
         reason: String,
     },
+    /// A nick of the notify list came online (`userhost` if the server said)
+    /// or went offline. `initial`: the first state known on this connection
+    /// (an offline one is hardly news).
+    Notify {
+        nick: Vec<u8>,
+        userhost: Option<Vec<u8>>,
+        online: bool,
+        initial: bool,
+    },
     /// The replies to request `id` ([`ClientCommand::Request`](crate::ClientCommand::Request))
     /// are complete: its labeled reply, the end of its labeled batch, or an
     /// `ACK` (no reply at all).

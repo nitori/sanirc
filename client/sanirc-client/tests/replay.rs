@@ -3,7 +3,7 @@
 //! Fixture syntax (one directive per line, `#` comments):
 //!
 //! ```text
-//! config k=v …     nick, alt=a,b, user, real, pass, oper=name:password, autojoin=#a,#b:key,
+//! config k=v …     nick, alt=a,b, user, real, pass, oper=name:password, notify=a,b, autojoin=#a,#b:key,
 //!                  throttle=off, ping_interval=30s, ping_timeout=120s,
 //!                  sasl=plain:user:pass | sasl=external, sasl_required=true
 //! connect [t]      transport connected; t = tls (default), plain, insecure
@@ -13,7 +13,7 @@
 //! C!               expect nothing more to transmit right now
 //! C*               discard everything pending
 //! X: <cmd> …       client command: join, part, msg, notice, me, topic, nick, quit, raw,
-//!                  request <id> <line>, oper (\n allowed)
+//!                  request <id> <line>, oper, notify+ <nick>, notify- <nick> (\n allowed)
 //! T: +5s           advance the clock; fire the timer once if due
 //! E: <summary>     next event (raw lines and ServerText skipped unless asked for)
 //! E!               no further (non-raw, non-ServerText) events
@@ -180,6 +180,7 @@ fn parse_config(spec: &str) -> Result<ConnectionConfig, String> {
             "user" => cfg.username = v.into(),
             "real" => cfg.realname = v.into(),
             "pass" => cfg.password = Some(v.into()),
+            "notify" => cfg.notify = v.split(',').map(String::from).collect(),
             "oper" => {
                 let (name, password) = v.split_once(':').ok_or("oper=name:password")?;
                 cfg.oper = Some(sanirc_client::OperConfig {
@@ -257,6 +258,8 @@ fn parse_command(spec: &str) -> Result<ClientCommand, String> {
         "quit" => ClientCommand::Quit(opt(rest)),
         "raw" => ClientCommand::Raw(rest.into()),
         "oper" => ClientCommand::Oper,
+        "notify+" => ClientCommand::NotifyAdd(arg.into()),
+        "notify-" => ClientCommand::NotifyRemove(arg.into()),
         "request" => ClientCommand::Request {
             line: text.into(),
             id: arg.parse().map_err(|e| format!("request id: {e}"))?,
@@ -350,6 +353,17 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         }
         Event::EchoLate { id } => format!("EchoLate {id}"),
         Event::RequestDone { id } => format!("RequestDone {id}"),
+        Event::Notify {
+            nick,
+            online,
+            initial,
+            ..
+        } => format!(
+            "Notify {} {}{}",
+            d(nick),
+            if *online { "online" } else { "offline" },
+            if *initial { " (initial)" } else { "" }
+        ),
         Event::EchoFailed { id, reason } => format!("EchoFailed {id} {reason}"),
         Event::EchoAbandoned { id } => format!("EchoAbandoned {id}"),
         Event::Joined {

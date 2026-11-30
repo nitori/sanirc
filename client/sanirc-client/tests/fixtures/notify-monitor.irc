@@ -1,0 +1,23 @@
+# The notify list with MONITOR: sent after registration (within the limit),
+# changes reported, nicks added and removed while connected.
+config nick=alice throttle=off notify=bob,carol,dave
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 005 alice MONITOR=2 :are supported
+S: :srv 376 alice :end
+E: Registered alice
+C: MONITOR + bob,carol
+S: :srv 731 alice :bob,carol
+E: Notify bob offline (initial)
+E: Notify carol offline (initial)
+S: :srv 730 alice :Bob!~b@host
+E: Notify Bob online
+S: :srv 730 alice :bob!~b@host
+E!
+X: notify+ erin
+C: MONITOR + erin
+X: notify- carol
+C: MONITOR - carol
+S: :srv 731 alice :bob
+E: Notify bob offline

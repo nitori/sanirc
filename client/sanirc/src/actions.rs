@@ -38,6 +38,7 @@ actions!(
         Reconnect,
         Disconnect,
         ShowRawLog,
+        OpenNotifyList,
         ListNetworks,
         ReloadConfig,
         OpenConfigFolder,
@@ -221,6 +222,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-s", SaveSettings, settings),
         KeyBinding::new("secondary-pagedown", NextFormPage, settings),
         KeyBinding::new("secondary-pageup", PrevFormPage, settings),
+        // The notify list view.
+        KeyBinding::new("escape", CloseSettings, Some("NotifyView")),
+        KeyBinding::new("enter", Submit, Some("NotifyView")),
         KeyBinding::new("secondary-q", Quit, None),
     ];
     // Alt+1 … Alt+9, Alt+0: buffers 1–10.

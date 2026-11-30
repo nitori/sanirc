@@ -11,7 +11,7 @@ use crate::secret_store::SecretKind;
 use crate::settings::{
     BufferSettings, DisplaySettings, LogSettings, SettingsFile, settings_template,
 };
-use crate::{Paths, SecretsFile, networks_template, parse};
+use crate::{NotifyFile, Paths, SecretsFile, networks_template, parse};
 
 /// A TOML document being edited.
 pub struct TomlDoc(DocumentMut);
@@ -106,6 +106,57 @@ impl TomlDoc {
                 "networks are written as an inline array; sanirc can only edit [[network]] tables"
                     .to_string()
             })
+    }
+
+    // --------------------------------------------------------- notify.toml
+
+    fn notify_entries(&mut self) -> Result<&mut toml_edit::ArrayOfTables, String> {
+        self.0
+            .entry("notify")
+            .or_insert(Item::ArrayOfTables(Default::default()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| {
+                "the notify list is written as an inline array; sanirc can only edit [[notify]] tables"
+                    .to_string()
+            })
+    }
+
+    /// Add `nick` to the notify list, watched on `networks` (empty: all),
+    /// or change the networks of its entry.
+    pub fn set_notify(&mut self, nick: &str, networks: &[String]) -> Result<(), String> {
+        let entries = self.notify_entries()?;
+        let index = entries.iter().position(|t| {
+            t.get("nick")
+                .and_then(Item::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(nick))
+        });
+        let table = match index {
+            Some(i) => entries.get_mut(i).expect("index from position"),
+            None => {
+                let mut t = Table::new();
+                t.insert("nick", toml_edit::value(nick));
+                entries.push(t);
+                entries.iter_mut().last().expect("just pushed")
+            }
+        };
+        set(
+            table,
+            "networks",
+            (!networks.is_empty()).then(|| string_array(networks)),
+        );
+        Ok(())
+    }
+
+    /// Remove `nick` from the notify list. Returns whether it was there.
+    pub fn remove_notify(&mut self, nick: &str) -> Result<bool, String> {
+        let entries = self.notify_entries()?;
+        let before = entries.len();
+        entries.retain(|t| {
+            !t.get("nick")
+                .and_then(Item::as_str)
+                .is_some_and(|n| n.eq_ignore_ascii_case(nick))
+        });
+        Ok(entries.len() != before)
     }
 
     // -------------------------------------------------------- secrets.toml
@@ -321,6 +372,24 @@ pub fn edit_networks(
     Ok(file.value)
 }
 
+const NOTIFY_HEADER: &str = "# The notify list: nicks whose coming and going sanirc reports.\n\
+# networks = [\"name\", …] limits an entry to those networks.\n";
+
+/// Edit `notify.toml` like [`edit_networks`].
+pub fn edit_notify(
+    paths: &Paths,
+    edit: impl FnOnce(&mut TomlDoc) -> Result<(), String>,
+) -> Result<NotifyFile, String> {
+    let path = paths.notify();
+    let text = read_or(&path, || NOTIFY_HEADER.to_string())?;
+    let mut doc = TomlDoc::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    edit(&mut doc)?;
+    let text = doc.text();
+    let file = parse::<NotifyFile>(&text, &path).map_err(|e| e.to_string())?;
+    crate::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file.value)
+}
+
 const SECRETS_HEADER: &str = "# Passwords sanirc couldn't put in the system's credential store.\n\
 # Plain text: keep this file private.\nversion = 1\n";
 
@@ -506,6 +575,26 @@ fn read_or(path: &Path, default: impl FnOnce() -> String) -> Result<String, Stri
 mod tests {
     use super::*;
     use crate::settings::{NoticeTarget, ReplyTarget};
+
+    #[test]
+    fn notify_entries_are_added_changed_and_removed() {
+        let mut doc = TomlDoc::parse(&format!(
+            "{NOTIFY_HEADER}\n[[notify]]\nnick = \"bob\" # pal\n"
+        ))
+        .unwrap();
+        doc.set_notify("carol", &["libera".into()]).unwrap();
+        // The same nick in another case: its entry, changed (the comment stays).
+        doc.set_notify("BOB", &[]).unwrap();
+        doc.set_notify("dave", &[]).unwrap();
+        assert!(doc.remove_notify("Dave").unwrap());
+        assert!(!doc.remove_notify("nobody").unwrap());
+        let text = doc.text();
+        assert!(text.contains("nick = \"bob\" # pal"), "{text}");
+        let file: NotifyFile = toml::from_str(&text).unwrap();
+        assert_eq!(file.nicks_for(Some("libera")), ["bob", "carol"]);
+        assert_eq!(file.nicks_for(Some("oftc")), ["bob"]);
+        assert_eq!(file.entries.len(), 2);
+    }
 
     const FILE: &str = r#"# My networks
 version = 1

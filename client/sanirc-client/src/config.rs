@@ -148,6 +148,9 @@ pub struct ConnectionConfig {
     /// Identify to NickServ once registered, before joining channels; for
     /// networks without SASL.
     pub nickserv: Option<NickServConfig>,
+    /// The notify list for this network: nicks watched with MONITOR, or
+    /// polled with ISON.
+    pub notify: Vec<String>,
     /// The IRC operator login, sent with [`ClientCommand::Oper`](crate::ClientCommand::Oper).
     pub oper: Option<OperConfig>,
     pub wanted_caps: Vec<String>,
@@ -176,6 +179,7 @@ impl ConnectionConfig {
             sasl: None,
             nickserv: None,
             oper: None,
+            notify: Vec::new(),
             wanted_caps: DEFAULT_CAPS.iter().map(|s| s.to_string()).collect(),
             throttle: Some(ThrottleConfig::default()),
             ping_interval: Duration::from_secs(30),

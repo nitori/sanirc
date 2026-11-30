@@ -114,11 +114,25 @@ pub struct Network {
     pub requests: std::collections::HashMap<u64, Option<Vec<u8>>>,
     /// The id for the next request.
     pub next_request: u64,
+    /// What the notify list knows on this network, by folded nick.
+    pub notify: std::collections::HashMap<sanirc_client::proto::IrcKey, NotifyState>,
     /// The received line whose events are being routed (see `router::route`).
     pub last_raw: Option<Vec<u8>>,
     /// Our messages shown before their echo, by echo id: where they go in
     /// the chat log and history once settled (see `router`).
     pub unconfirmed: std::collections::HashMap<u64, Unconfirmed>,
+}
+
+/// A notify-list nick on one network.
+#[derive(Clone, Debug, Default)]
+pub struct NotifyState {
+    /// As the server last wrote it.
+    pub nick: String,
+    /// `None`: not known (not connected, or not asked yet).
+    pub online: Option<bool>,
+    pub userhost: Option<String>,
+    pub last_online: Option<jiff::Timestamp>,
+    pub last_offline: Option<jiff::Timestamp>,
 }
 
 /// A message of ours waiting for its echo, for its log entry.
@@ -166,6 +180,7 @@ impl Network {
             replies: PendingReplies::default(),
             requests: Default::default(),
             next_request: 1,
+            notify: Default::default(),
             last_raw: None,
             unconfirmed: Default::default(),
         }

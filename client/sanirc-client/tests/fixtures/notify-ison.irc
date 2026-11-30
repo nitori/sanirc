@@ -1,0 +1,21 @@
+# Without MONITOR: ISON at once and every 30 seconds; a typed ISON's answer
+# is left alone.
+config nick=alice throttle=off notify=bob,carol ping_interval=120s
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+C: ISON bob carol
+S: :srv 303 alice :bob
+E: Notify bob online (initial)
+E: Notify carol offline (initial)
+X: raw ISON zed
+C: ISON zed
+S: :srv 303 alice :zed
+E: ServerText 303
+T: +30s
+C: ISON bob carol
+S: :srv 303 alice :carol
+E: Notify bob offline
+E: Notify carol online

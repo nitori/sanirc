@@ -41,6 +41,9 @@ struct Args {
     /// Channel to join after registration (repeatable).
     #[arg(long)]
     join: Vec<String>,
+    /// Nick to watch (notify list; repeatable).
+    #[arg(long)]
+    notify: Vec<String>,
     /// Also print raw protocol lines.
     #[arg(long)]
     raw: bool,
@@ -75,6 +78,7 @@ fn main() {
             required: false,
         });
     }
+    cfg.notify = args.notify.clone();
     cfg.autojoin = args
         .join
         .iter()
@@ -229,6 +233,17 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::Message(m) => print_message(m, dec),
             // Our messages are printed when sent; only trouble is worth a line.
             Event::Echo { .. } | Event::RequestDone { .. } => {}
+            Event::Notify {
+                nick,
+                userhost,
+                online,
+                initial,
+            } => match (online, userhost) {
+                (true, Some(uh)) => println!("{ts} * notify: {} ({}) is online", d(nick), d(uh)),
+                (true, None) => println!("{ts} * notify: {} is online", d(nick)),
+                (false, _) if *initial => println!("{ts} * notify: {} is offline", d(nick)),
+                (false, _) => println!("{ts} * notify: {} went offline", d(nick)),
+            },
             Event::EchoLate { id } => println!("{ts} * message #{id}: no echo yet"),
             Event::EchoFailed { id, reason } => {
                 println!("{ts} ! message #{id} not delivered: {reason}")

@@ -14,6 +14,7 @@ use crate::config::{ConnectionConfig, SaslMechanism, Security};
 use crate::decode::Decoder;
 use crate::echo::{self, EchoKind, Echoes, Expired};
 use crate::event::{Event, MessageEvent, MessageKind};
+use crate::notify::{self, Notify};
 use crate::redact::Redactor;
 #[cfg(test)]
 use crate::redact::redact;
@@ -96,6 +97,8 @@ pub struct Connection {
     /// When to send the NickServ IDENTIFY: armed at registration, pushed back
     /// by every line from NickServ (see [`NICKSERV_QUIET`]).
     identify_due: Option<Instant>,
+    /// The notify list: MONITOR or ISON polling.
+    notify: Notify,
 }
 
 /// IDENTIFY goes out once NickServ has been quiet this long. Sent before
@@ -107,6 +110,7 @@ const NICKSERV_FALLBACK: std::time::Duration = std::time::Duration::from_secs(10
 
 impl Connection {
     pub fn new(config: ConnectionConfig, now: Instant) -> Self {
+        let notify = Notify::new(config.notify.clone());
         let throttle = config.throttle.map(|t| Throttle::new(t, now));
         let decoder = Decoder::new(config.fallback_encoding);
         let state = State {
@@ -153,6 +157,7 @@ impl Connection {
             join_keys: HashMap::new(),
             redactor,
             identify_due: None,
+            notify,
         }
     }
 
@@ -271,6 +276,9 @@ impl Connection {
         if self.identify_due.is_some_and(|due| now >= due) {
             self.identify();
         }
+        for msg in self.notify.poll(now) {
+            self.enqueue(msg, false);
+        }
         for expired in self.echoes.expire(now) {
             self.events.push_back(match expired {
                 Expired::Late(id) => Event::EchoLate { id },
@@ -337,6 +345,18 @@ impl Connection {
                     .events
                     .push_back(Event::Error("no operator login configured".into())),
             },
+            ClientCommand::NotifyAdd(nick) => {
+                let cm = self.state.casemapping();
+                for msg in self.notify.add(&nick, cm, Instant::now()) {
+                    self.enqueue(msg, false);
+                }
+            }
+            ClientCommand::NotifyRemove(nick) => {
+                let cm = self.state.casemapping();
+                for msg in self.notify.remove(&nick, cm) {
+                    self.enqueue(msg, false);
+                }
+            }
             ClientCommand::Raw(line) => self.send_raw(&line, None),
             ClientCommand::Request { line, id } => self.send_raw(&line, Some(id)),
         }
@@ -406,6 +426,7 @@ impl Connection {
             self.next_lag_check,
             self.identify_due,
             self.echoes.deadline(),
+            self.notify.deadline(),
         ]
         .into_iter()
         .flatten()
@@ -464,6 +485,7 @@ impl Connection {
         self.phase = Phase::Closed;
         self.priority.clear();
         self.queue.clear();
+        self.notify.stop();
         for id in self.echoes.close() {
             self.events.push_back(Event::EchoAbandoned { id });
         }
@@ -1081,7 +1103,37 @@ impl Connection {
                 }
                 self.emit_text(msg);
             }
+            // The notify list. Shown as text too when they answer a
+            // command the user typed (labeled, e.g. MONITOR S).
+            RPL_MONONLINE | RPL_MONOFFLINE => {
+                let cm = self.state.casemapping();
+                let changes = self
+                    .notify
+                    .monitored(param(&msg, 1), n == RPL_MONONLINE, cm);
+                self.notify_changes(changes);
+                if msg.tags.contains("label") {
+                    self.emit_text(msg);
+                }
+            }
+            RPL_ISON => {
+                let cm = self.state.casemapping();
+                match self.notify.ison(param(&msg, 1), cm) {
+                    Some(changes) => self.notify_changes(changes),
+                    None => self.emit_text(msg),
+                }
+            }
             _ => self.emit_text(msg),
+        }
+    }
+
+    fn notify_changes(&mut self, changes: Vec<notify::Change>) {
+        for c in changes {
+            self.events.push_back(Event::Notify {
+                nick: c.nick,
+                userhost: c.userhost,
+                online: c.online,
+                initial: c.initial,
+            });
         }
     }
 
@@ -1099,6 +1151,14 @@ impl Connection {
             self.identify_due = Some(now + NICKSERV_FALLBACK);
         }
         self.autojoin();
+        let monitor = self
+            .state
+            .isupport
+            .has_monitor()
+            .then(|| self.state.isupport.monitor_limit());
+        for msg in self.notify.start(monitor, now) {
+            self.enqueue(msg, false);
+        }
     }
 
     fn identify(&mut self) {
