@@ -37,6 +37,7 @@ use crate::theme;
 use crate::window_state::WindowMemory;
 
 const COMMANDS: &[&str] = &[
+    "caps",
     "clear",
     "close",
     "connect",
@@ -2481,6 +2482,7 @@ impl Workspace {
             "close" => self.close_current(cx),
             "clear" => self.current_buffer_mut().clear(),
             "help" => self.show_help(),
+            "caps" => self.show_caps(),
             "testbuffer" => self.show_test_buffer(),
             _ => {
                 let Some(ni) = self.require_net() else { return };
@@ -2570,6 +2572,48 @@ impl Workspace {
         buf.marker = Some(buf.line_id(marker));
         self.test = Some(buf);
         self.set_selection(Selection::Test);
+    }
+
+    /// `/caps`: the capabilities enabled on this connection (with the values
+    /// the server gave them), and what else the server offers.
+    fn show_caps(&mut self) {
+        let Some(ni) = self.require_net() else { return };
+        let net = &self.networks[ni];
+        if !net.is_online() {
+            return self.push_current(Line::event("Not connected."));
+        }
+        let state = net.conn.state();
+        let shown = |cap: &String| match state.offered_caps.get(cap) {
+            Some(Some(value)) => format!("{cap}={value}"),
+            _ => cap.clone(),
+        };
+        let enabled: Vec<String> = state.caps.iter().map(shown).collect();
+        let other: Vec<String> = state
+            .offered_caps
+            .keys()
+            .filter(|cap| !state.caps.contains(*cap))
+            .map(shown)
+            .collect();
+        let host = net.host.clone();
+        let mut lines = vec![if enabled.is_empty() {
+            format!("No capabilities enabled on {host}.")
+        } else {
+            format!(
+                "Capabilities enabled on {host} ({}): {}",
+                enabled.len(),
+                enabled.join(" ")
+            )
+        }];
+        if !other.is_empty() {
+            lines.push(format!(
+                "Offered but not enabled ({}): {}",
+                other.len(),
+                other.join(" ")
+            ));
+        }
+        for line in lines {
+            self.push_current(Line::event(line));
+        }
     }
 
     fn show_help(&mut self) {
@@ -3127,6 +3171,7 @@ impl Workspace {
                     MenuItem::action("Reconnect", Reconnect).disabled(net.is_none()),
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog).disabled(net.is_none()),
+                    MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",
@@ -3268,6 +3313,7 @@ impl Workspace {
                     MenuItem::action("Reconnect", Reconnect),
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog),
+                    MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",

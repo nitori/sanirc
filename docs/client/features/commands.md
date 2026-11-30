@@ -125,6 +125,7 @@ Operator commands are listed in [channels](channels.md#operator-actions).
 | Command | Description | Pri |
 |---|---|---|
 | `/rawlog` | Open the raw protocol log for the connection | P1 |
+| `/caps` | Show the IRCv3 capabilities enabled on the connection (with their values) and those offered but not enabled. Also "Capabilities" in the Server menu and the server buffer's context menu. | P1 |
 | `/recv <raw line>` | Inject a line as if the server sent it (for testing) | P2 |
 
 ### External processes (Unix-like, P2)
