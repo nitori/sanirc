@@ -8,6 +8,7 @@ use crate::channel::ListEntry;
 use crate::core::{CASEMAPPING, Core, key};
 use crate::mask;
 use crate::modes;
+use crate::module::HookCall;
 use crate::names::{is_channel, truncate};
 use crate::rank;
 use crate::server::{Server, SessionId};
@@ -150,7 +151,11 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
                 continue;
             }
         };
-        if !actor.is_some_and(|r| r.at_least(required)) {
+        // Anyone may give up their own rank.
+        let self_demote = rank_def.is_some()
+            && !change.set
+            && arg.as_deref().and_then(|n| s.find_nick(n)) == Some(uid);
+        if !self_demote && !actor.is_some_and(|r| r.at_least(required)) {
             need_privs = true;
             continue;
         }
@@ -181,6 +186,13 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
             let target_nick = s.user(target).nick().to_string();
             let ch = s.channels.get_mut(&k).expect("exists");
             let ranks = ch.members.get_mut(&target).expect("member");
+            // Lower ranks can't take ranks from higher ones (ops still deop
+            // ops).
+            if !change.set && target != uid && !rank::can_demote(actor.unwrap_or_default(), *ranks)
+            {
+                need_privs = true;
+                continue;
+            }
             if ranks.set(r.rank, change.set) {
                 out.push(change.set, letter, Some(target_nick));
             }
@@ -279,6 +291,16 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
         );
     }
     if !out.is_empty() {
+        // Anything but ranks is part of what a registered channel keeps.
+        let state_changed = out
+            .letters
+            .bytes()
+            .any(|c| c != b'+' && c != b'-' && rank::by_mode(c).is_none());
+        if state_changed && s.channels[&k].registered {
+            s.hooks.push_back(HookCall::ChannelChanged {
+                channel: name.clone(),
+            });
+        }
         let mut params = vec![name, out.letters];
         params.extend(out.args);
         let event = s.event_from(uid, "MODE", params);

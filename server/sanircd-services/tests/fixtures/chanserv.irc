@@ -1,0 +1,161 @@
+# ChanServ: registering, the access list, ranks on join and login, the
+# saved state of registered channels, handing over and dropping.
+config module=services
+connect a 192.0.2.1
+register a alice
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a*
+connect b 192.0.2.2
+register b bob
+b: PRIVMSG NickServ :REGISTER bobpass99
+J: run
+b*
+connect c 192.0.2.3
+register c carol
+
+c: PRIVMSG ChanServ :HELP register
+c< :ChanServ!ChanServ@services.irc.test NOTICE carol :Syntax: REGISTER <#channel>
+c< :ChanServ!ChanServ@services.irc.test NOTICE carol :Register a channel you are an operator in; you become its founder (~).
+
+# REGISTER: logged in, operator in the channel, not registered yet.
+c: PRIVMSG ChanServ :REGISTER #x
+c< :ChanServ!ChanServ@services.irc.test NOTICE carol :You must be logged in to register a channel.
+a: PRIVMSG ChanServ :REGISTER #x
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :#x doesn't exist. Join it first.
+b: JOIN #x
+a: JOIN #x
+a*
+b*
+a: PRIVMSG ChanServ :REGISTER #x
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :You must be an operator in #x to register it.
+b: TOPIC #x :Our place
+a*
+b*
+b: PRIVMSG ChanServ :REGISTER #x
+b!
+J: run
+b< :ChanServ!ChanServ@services.irc.test MODE #x +q bob
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :#x is now registered to bob.
+a< :ChanServ!ChanServ@services.irc.test MODE #x +q bob
+b: PRIVMSG ChanServ :REGISTER #x
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :#x is already registered.
+a: PRIVMSG ChanServ :INFO #X
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Channel: #x
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Founder: bob
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Registered: 2027-01-15 08:00:00 UTC
+a: PRIVMSG ChanServ :INFO #nowhere
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :#nowhere is not registered.
+
+# ACCESS: the founder adds alice as op; she gets it right away.
+b: PRIVMSG ChanServ :ACCESS #x ADD alice op
+J: run
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :alice is now op in #x.
+b< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
+a< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
+b: PRIVMSG ChanServ :ACCESS #x ADD carol voice
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :carol is not a registered account.
+b: PRIVMSG ChanServ :ACCESS #x ADD alice owner
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :A channel has one owner, its founder: see SET #x FOUNDER.
+# Ops don't change the list.
+a: PRIVMSG ChanServ :ACCESS #x ADD bob voice
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :You can't give bob that role in #x.
+a: PRIVMSG ChanServ :ACCESS #x LIST
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Access list of #x:
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :  bob: owner
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :  alice: op
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :End of the list.
+c: PRIVMSG ChanServ :ACCESS #x LIST
+c< :ChanServ!ChanServ@services.irc.test NOTICE carol :You must be logged in to use the access list.
+
+# State changes of a registered channel are kept: a ban and a limit.
+b: MODE #x +bl *!*@192.0.2.99 50
+a*
+b*
+
+# Everyone leaves. Re-creating it restores topic, modes and bans, and
+# nobody gets operator for it; ranks come from the access list only.
+a: PART #x
+b: PART #x
+a*
+b*
+c: JOIN #x
+c< :carol!~carol@192.0.2.3 JOIN #x
+c< :irc.test 332 carol #x :Our place
+c< :irc.test 333 carol #x bob!~bob@192.0.2.2 1800000000
+c< :irc.test 353 carol = #x :carol
+c< :irc.test 366 carol #x :End of /NAMES list
+c: MODE #x
+c< :irc.test 324 carol #x +ntl 50
+c< :irc.test 329 carol #x 1800000000
+c: MODE #x b
+c< :irc.test 367 carol #x *!*@192.0.2.99 bob!~bob@192.0.2.2 1800000000
+c< :irc.test 368 carol #x :End of channel ban list
+a: JOIN #x
+a< :alice!~alice@192.0.2.1 JOIN #x
+a< :irc.test 332 alice #x :Our place
+a< :irc.test 333 alice #x bob!~bob@192.0.2.2 1800000000
+a< :irc.test 353 alice = #x :alice carol
+a< :irc.test 366 alice #x :End of /NAMES list
+a< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
+c< :alice!~alice@192.0.2.1 JOIN #x
+c< :ChanServ!ChanServ@services.irc.test MODE #x +o alice
+
+# Logging in while in the channel gives the rank too.
+b: PRIVMSG NickServ :LOGOUT
+b*
+b: JOIN #x
+b*
+a*
+c*
+b: PRIVMSG NickServ :IDENTIFY bobpass99
+J: run
+b< :irc.test 900 bob bob!~bob@192.0.2.2 bob :You are now logged in as bob
+b< :ChanServ!ChanServ@services.irc.test MODE #x +q bob
+b< :NickServ!NickServ@services.irc.test NOTICE bob :You are now logged in as bob.
+a< :ChanServ!ChanServ@services.irc.test MODE #x +q bob
+
+# Removing alice from the list takes her rank.
+b: PRIVMSG ChanServ :ACCESS #x DEL alice
+J: run
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :alice was removed from the access list of #x.
+b< :ChanServ!ChanServ@services.irc.test MODE #x -o alice
+a< :ChanServ!ChanServ@services.irc.test MODE #x -o alice
+c*
+
+# Handing over: alice becomes founder (~), bob stays as admin (&).
+b: PRIVMSG ChanServ :SET #x FOUNDER carol
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :carol is not a registered account.
+a: PRIVMSG ChanServ :SET #x FOUNDER alice
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Only the founder of #x can do that.
+b: PRIVMSG ChanServ :SET #x FOUNDER alice
+J: run
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :alice is now the founder of #x; you are admin.
+b< :ChanServ!ChanServ@services.irc.test MODE #x -q bob
+b< :ChanServ!ChanServ@services.irc.test MODE #x +a bob
+b< :ChanServ!ChanServ@services.irc.test MODE #x +q alice
+a*
+c*
+c: NAMES #x
+c< :irc.test 353 carol = #x :~alice &bob carol
+c< :irc.test 366 carol #x :End of /NAMES list
+
+# DROP: founder only. Then it is an ordinary channel again.
+b: PRIVMSG ChanServ :DROP #x
+b< :ChanServ!ChanServ@services.irc.test NOTICE bob :Only the founder of #x can do that.
+a: PRIVMSG ChanServ :DROP #x
+J: run
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :#x is no longer registered.
+a: PRIVMSG ChanServ :INFO #x
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :#x is not registered.
+a: PART #x
+b: PART #x
+c: PART #x
+a*
+b*
+c*
+c: JOIN #x
+c< :carol!~carol@192.0.2.3 JOIN #x
+c< :irc.test 353 carol = #x :@carol
+c< :irc.test 366 carol #x :End of /NAMES list
+c!

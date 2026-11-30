@@ -1,14 +1,17 @@
 //! Native services for sanircd: one module ([`Services`]) with NickServ
-//! (accounts, SASL, the IRCv3 REGISTER command, nick protection). ChanServ
-//! comes next.
+//! (accounts, SASL, the IRCv3 REGISTER command, nick protection) and
+//! ChanServ (registered channels, access lists).
 //!
-//! Accounts live in memory, loaded from the store before the server
-//! listens. Changes that confirm something to a user (registration, a new
-//! password, dropping an account) are confirmed only once the store has
+//! Accounts and registered channels live in memory, loaded from the store
+//! before the server listens, so ranks are right from the first client on.
+//! Changes that confirm something to a user (a registration, a new
+//! password, an access change) are confirmed only once the store has
 //! committed them; password hashing and those writes run as jobs, off the
 //! core thread. See `docs/server/design.md`.
 
 mod accounts;
+mod channels;
+mod chanserv;
 mod guard;
 mod nickserv;
 mod password;
@@ -20,11 +23,14 @@ use std::time::Duration;
 
 use sanircd_core::proto::numeric::*;
 use sanircd_core::{
-    CapSpec, CommandSpec, Ctx, Job, JobId, JobResult, Module, PseudoUser, SessionId, UserId,
+    CapSpec, ChannelState, CommandSpec, Ctx, Job, JobId, JobResult, Module, PseudoUser, SessionId,
+    UserId,
 };
 use sanircd_store::{AccountRecord, Snapshot, Store, StoreError};
 
 use accounts::Accounts;
+use channels::{Channels, RegChannel, Role};
+use chanserv::CHANSERV;
 pub use password::HashCost;
 
 const NICKSERV: &str = "NickServ";
@@ -100,6 +106,29 @@ enum Pending {
         user: UserId,
         name: String,
     },
+    ChanRegister {
+        user: UserId,
+        channel: Box<RegChannel>,
+    },
+    ChanAccess {
+        user: UserId,
+        channel: String,
+        account: String,
+        /// `None` removes the entry.
+        role: Option<Role>,
+        by: String,
+        at: i64,
+    },
+    ChanFounder {
+        user: UserId,
+        channel: String,
+        new: String,
+        old: String,
+    },
+    ChanDrop {
+        user: UserId,
+        channel: String,
+    },
 }
 
 /// What a job returns.
@@ -108,6 +137,8 @@ enum Outcome {
     Verified(bool),
     PasswordSet(Result<String, StoreError>),
     Dropped(DropResult),
+    /// A confirmed store write (ChanServ).
+    Stored(Result<(), StoreError>),
 }
 
 enum DropResult {
@@ -120,6 +151,7 @@ pub struct Services {
     config: ServicesConfig,
     store: Store,
     accounts: Accounts,
+    channels: Channels,
     sessions: HashMap<SessionId, SessionState>,
     /// Who is logged in to which account (its registered name).
     logged_in: HashMap<UserId, String>,
@@ -131,14 +163,15 @@ pub struct Services {
 }
 
 impl Services {
-    /// Services over `store`, with the accounts from its `snapshot` (load
-    /// it before the server starts listening).
+    /// Services over `store`, with the accounts and channels from its
+    /// `snapshot` (load it before the server starts listening).
     pub fn new(config: ServicesConfig, store: Store, snapshot: Snapshot) -> Self {
         Self {
             next_guest: config.first_guest,
             config,
             store,
             accounts: Accounts::load(snapshot.accounts),
+            channels: Channels::load(snapshot.channels),
             sessions: HashMap::new(),
             logged_in: HashMap::new(),
             jobs: HashMap::new(),
@@ -231,6 +264,8 @@ impl Services {
         self.logged_in.insert(user, name.to_string());
         self.state(session).failures = 0;
         self.touch(ctx, name);
+        // Ranks in registered channels the user is in already.
+        self.give_ranks_everywhere(ctx, user);
     }
 
     /// Log `user` out: account-notify, `901` to each of its sessions.
@@ -305,7 +340,10 @@ impl Module for Services {
     }
 
     fn pseudo_users(&self) -> Vec<PseudoUser> {
-        vec![PseudoUser::new(NICKSERV, "Nickname services")]
+        vec![
+            PseudoUser::new(NICKSERV, "Nickname services"),
+            PseudoUser::new(CHANSERV, "Channel services"),
+        ]
     }
 
     fn on_command(&mut self, ctx: &mut Ctx, session: SessionId, command: &str, params: &[String]) {
@@ -321,14 +359,32 @@ impl Module for Services {
         ctx: &mut Ctx,
         from: UserId,
         session: SessionId,
-        _to: UserId,
+        to: UserId,
         text: &str,
         notice: bool,
     ) {
         // Notices are never answered.
-        if !notice {
+        if notice {
+            return;
+        }
+        let is_chanserv = ctx.user(to).is_some_and(|u| u.nick == CHANSERV);
+        if is_chanserv {
+            self.chanserv(ctx, from, text);
+        } else {
             self.nickserv(ctx, from, session, text);
         }
+    }
+
+    fn channel_template(&mut self, _ctx: &mut Ctx, channel: &str) -> Option<ChannelState> {
+        self.chan_template(channel)
+    }
+
+    fn on_join(&mut self, ctx: &mut Ctx, user: UserId, channel: &str, _created: bool) {
+        self.give_ranks(ctx, user, channel);
+    }
+
+    fn on_channel_changed(&mut self, ctx: &mut Ctx, channel: &str) {
+        self.chan_changed(ctx, channel);
     }
 
     fn on_registered(&mut self, ctx: &mut Ctx, user: UserId) {
@@ -396,6 +452,7 @@ impl Module for Services {
                 },
                 Outcome::Dropped(result),
             ) => self.dropped(ctx, session, user, &name, result),
+            (pending, Outcome::Stored(result)) => self.chan_stored(ctx, pending, result),
             _ => {}
         }
     }

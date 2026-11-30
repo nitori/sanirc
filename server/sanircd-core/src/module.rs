@@ -114,6 +114,45 @@ pub enum HookCall {
         text: String,
         notice: bool,
     },
+    /// A registered channel's topic, flags, key, limit or bans changed.
+    ChannelChanged {
+        channel: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopicInfo {
+    pub text: String,
+    pub setter: String,
+    pub set_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BanInfo {
+    pub mask: String,
+    pub setter: String,
+    pub set_at: i64,
+}
+
+/// A channel's state worth keeping: what a registered channel remembers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelState {
+    pub topic: Option<TopicInfo>,
+    /// Flag modes, e.g. `nt`.
+    pub flags: String,
+    pub key: Option<String>,
+    pub limit: Option<usize>,
+    pub bans: Vec<BanInfo>,
+}
+
+/// What a module may see of a channel.
+#[derive(Clone, Debug)]
+pub struct ChannelInfo {
+    pub name: String,
+    pub registered: bool,
+    pub state: ChannelState,
+    /// Members with the mode letters of their ranks, highest first (`qo`).
+    pub members: Vec<(UserId, String)>,
 }
 
 /// A server module. Every hook has a default that does nothing.
@@ -193,6 +232,20 @@ pub trait Module: Send {
     /// A timer set with [`Ctx::schedule`] is due.
     fn on_timer(&mut self, ctx: &mut Ctx, token: u64) {
         let _ = (ctx, token);
+    }
+
+    /// A JOIN is about to create `channel`. A module that keeps it
+    /// (ChanServ) returns its saved state: the channel starts with it, is
+    /// marked registered, and its creator gets no rank (the module gives
+    /// ranks in `on_join`). The first module to answer wins.
+    fn channel_template(&mut self, ctx: &mut Ctx, channel: &str) -> Option<ChannelState> {
+        let _ = (ctx, channel);
+        None
+    }
+
+    /// A registered channel's topic, flags, key, limit or bans changed.
+    fn on_channel_changed(&mut self, ctx: &mut Ctx, channel: &str) {
+        let _ = (ctx, channel);
     }
 }
 
@@ -410,6 +463,40 @@ impl<'a> Ctx<'a> {
         let to = self.core.channel_sessions(&k, None);
         self.core.deliver(&event, to);
         true
+    }
+
+    /// A channel, if it exists right now.
+    pub fn channel(&self, name: &str) -> Option<ChannelInfo> {
+        let ch = self.core.channels.get(&key(name))?;
+        Some(ChannelInfo {
+            name: ch.name.clone(),
+            registered: ch.registered,
+            state: ch.state(),
+            members: ch.members.iter().map(|(u, r)| (*u, r.modes())).collect(),
+        })
+    }
+
+    /// The channels a user is in (their names).
+    pub fn user_channels(&self, user: UserId) -> Vec<String> {
+        let Some(u) = self.core.users.get(&user) else {
+            return Vec::new();
+        };
+        u.channels
+            .iter()
+            .filter_map(|k| self.core.channels.get(k).map(|ch| ch.name.clone()))
+            .collect()
+    }
+
+    /// Mark an existing channel registered or not (ChanServ REGISTER and
+    /// DROP). False if there is no such channel.
+    pub fn set_registered(&mut self, channel: &str, registered: bool) -> bool {
+        match self.core.channels.get_mut(&key(channel)) {
+            Some(ch) => {
+                ch.registered = registered;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Give a user another nick (nick protection, guest nicks). Fails when

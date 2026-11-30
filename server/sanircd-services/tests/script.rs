@@ -65,3 +65,67 @@ b< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged in as a
     // The harness API works from here too.
     let _ = Harness::new("", &make_module).unwrap();
 }
+
+/// After a restart, a registered channel is back as it was (topic, modes,
+/// bans), and the founder gets ~ on the first join, before anyone else
+/// could take @.
+#[test]
+fn channels_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sanircd.db");
+    let with_db = |name: &str| -> Option<Box<dyn Module>> {
+        (name == "db").then(|| {
+            let (store, snapshot) = Store::open(&path).expect("store");
+            Box::new(Services::new(test_config(), store, snapshot)) as Box<dyn Module>
+        })
+    };
+    let before = "\
+config module=db
+connect a 192.0.2.1
+register a alice
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a: JOIN #kept
+a: TOPIC #kept :Kept across restarts
+a: PRIVMSG ChanServ :REGISTER #kept
+J: run
+a: MODE #kept +sk sesame
+a*
+a: PRIVMSG ChanServ :INFO #kept
+a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Channel: #kept
+";
+    run_script(before, &with_db).unwrap();
+    // A stranger comes first and needs the key, but gets no @; then alice.
+    let after = "\
+config module=db
+connect b 192.0.2.2
+register b bob
+b: JOIN #kept
+b< :irc.test 475 bob #kept :Cannot join channel (+k)
+b: JOIN #kept sesame
+b< :bob!~bob@192.0.2.2 JOIN #kept
+b< :irc.test 332 bob #kept :Kept across restarts
+b< :irc.test 333 bob #kept alice!~alice@192.0.2.1 1800000000
+b< :irc.test 353 bob @ #kept :bob
+b< :irc.test 366 bob #kept :End of /NAMES list
+connect a 192.0.2.1
+a: CAP REQ sasl
+a: NICK alice
+a: USER alice 0 * :alice
+a: AUTHENTICATE PLAIN
+a: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+a: CAP END
+a*
+a: JOIN #kept sesame
+a< :alice!~alice@192.0.2.1 JOIN #kept
+a< :irc.test 332 alice #kept :Kept across restarts
+a< :irc.test 333 alice #kept alice!~alice@192.0.2.1 1800000000
+a< :irc.test 353 alice @ #kept :bob alice
+a< :irc.test 366 alice #kept :End of /NAMES list
+a< :ChanServ!ChanServ@services.irc.test MODE #kept +q alice
+b< :alice!~alice@192.0.2.1 JOIN #kept
+b< :ChanServ!ChanServ@services.irc.test MODE #kept +q alice
+";
+    run_script(after, &with_db).unwrap();
+}

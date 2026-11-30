@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use sanircd_core::testing::{Harness, START_UNIX, run_fixtures};
 use sanircd_core::{
-    CapSpec, CommandSpec, Ctx, Job, JobId, JobResult, Module, PseudoUser, Refusal, Server,
-    ServerConfig, SessionId, UserId,
+    BanInfo, CapSpec, ChannelState, CommandSpec, Ctx, Job, JobId, JobResult, Module, PseudoUser,
+    Refusal, Server, ServerConfig, SessionId, TopicInfo, UserId,
 };
 
 /// A module that exercises the module API:
@@ -120,6 +120,17 @@ impl Module for TestModule {
                     ctx.notice("TestServ", from, &format!("Can't rename you to {nick}."));
                 }
             }
+            // `rank #chan nick +q`: a rank granted (or taken) by TestServ.
+            Some(("rank", rest)) => {
+                let parts: Vec<&str> = rest.split(' ').collect();
+                if let [chan, nick, change] = parts[..]
+                    && let Some(target) = ctx.find_nick(nick)
+                {
+                    let on = change.starts_with('+');
+                    let letter = change.as_bytes().last().copied().unwrap_or(b'?');
+                    ctx.set_rank(Some("TestServ"), chan, target, letter, on);
+                }
+            }
             Some(("remind", rest)) => {
                 let (secs, what) = rest.split_once(' ').unwrap_or((rest, ""));
                 let secs: u64 = secs.parse().unwrap_or(1);
@@ -140,6 +151,25 @@ impl Module for TestModule {
         let user = self.shouts.remove(&job).expect("our job");
         let text = result.downcast::<String>().expect("a String");
         ctx.notice("TestServ", user, &format!("SHOUT: {text}"));
+    }
+
+    /// `#kept` is "registered": a topic, `+nt` and the key `sesame`.
+    fn channel_template(&mut self, _ctx: &mut Ctx, channel: &str) -> Option<ChannelState> {
+        channel.eq_ignore_ascii_case("#kept").then(|| ChannelState {
+            topic: Some(TopicInfo {
+                text: "Kept topic".into(),
+                setter: "TestServ".into(),
+                set_at: START_UNIX - 100,
+            }),
+            flags: "nt".into(),
+            key: Some("sesame".into()),
+            limit: None,
+            bans: vec![BanInfo {
+                mask: "*!*@192.0.2.66".into(),
+                setter: "TestServ".into(),
+                set_at: START_UNIX - 100,
+            }],
+        })
     }
 
     fn on_timer(&mut self, ctx: &mut Ctx, token: u64) {

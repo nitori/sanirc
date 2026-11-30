@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::mask;
 use crate::modes;
+use crate::module::{BanInfo, ChannelState, TopicInfo};
 use crate::rank::Ranks;
 use crate::server::UserId;
 
@@ -34,6 +35,9 @@ pub struct Channel {
     pub members: BTreeMap<UserId, Ranks>,
     /// Clients invited and not yet joined: they get past `+i`.
     pub invites: HashSet<UserId>,
+    /// A module (ChanServ) keeps it: nobody gets operator for creating it,
+    /// and its state is saved when it changes.
+    pub registered: bool,
 }
 
 impl Channel {
@@ -48,6 +52,56 @@ impl Channel {
             bans: Vec::new(),
             members: BTreeMap::new(),
             invites: HashSet::new(),
+            registered: false,
+        }
+    }
+
+    /// Take over saved state (from a module's template). Unknown flag
+    /// letters are ignored.
+    pub fn restore(&mut self, state: ChannelState) {
+        self.topic = state.topic.map(|t| Topic {
+            text: t.text,
+            setter: t.setter,
+            set_at: t.set_at,
+        });
+        self.flags = state
+            .flags
+            .bytes()
+            .filter(|&f| modes::by_letter(f).is_some_and(|m| m.kind == modes::Kind::Flag))
+            .collect();
+        self.key = state.key.filter(|k| !k.is_empty());
+        self.limit = state.limit.filter(|&l| l > 0);
+        self.bans = state
+            .bans
+            .into_iter()
+            .map(|b| ListEntry {
+                mask: b.mask,
+                setter: b.setter,
+                set_at: b.set_at,
+            })
+            .collect();
+    }
+
+    /// The state worth saving: topic, flags, key, limit, bans.
+    pub fn state(&self) -> ChannelState {
+        ChannelState {
+            topic: self.topic.as_ref().map(|t| TopicInfo {
+                text: t.text.clone(),
+                setter: t.setter.clone(),
+                set_at: t.set_at,
+            }),
+            flags: self.flags.iter().map(|&f| f as char).collect(),
+            key: self.key.clone(),
+            limit: self.limit,
+            bans: self
+                .bans
+                .iter()
+                .map(|b| BanInfo {
+                    mask: b.mask.clone(),
+                    setter: b.setter.clone(),
+                    set_at: b.set_at,
+                })
+                .collect(),
         }
     }
 

@@ -12,8 +12,8 @@ a: USER alice 0 * :Alice
 a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
 a< :irc.test 002 alice :Your host is irc.test, running version sanircd-test
 a< :irc.test 003 alice :This server was created 2027-01-15 08:00:00 UTC
-a< :irc.test 004 alice irc.test sanircd-test i bhiklmnostv bhklov
-a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=b,k,l,imnst CHANNELLEN=50 CHANTYPES=# KICKLEN=255 MAXLIST=b:100 MODES=4 NETWORK=Test NICKLEN=30 PREFIX=(ohv)@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 :are supported by this server
+a< :irc.test 004 alice irc.test sanircd-test i abhiklmnoqstv abhkloqv
+a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=b,k,l,imnst CHANNELLEN=50 CHANTYPES=# KICKLEN=255 MAXLIST=b:100 MODES=4 NETWORK=Test NICKLEN=30 PREFIX=(qaohv)~&@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 :are supported by this server
 a< :irc.test 005 alice TOPICLEN=390 USERLEN=10 UTF8ONLY TESTTOKEN=1 :are supported by this server
 # Pseudo-users don't count as users.
 a< :irc.test 251 alice :There are 1 users and 0 invisible on 1 servers

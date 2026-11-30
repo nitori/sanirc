@@ -139,8 +139,8 @@ mod tests {
     #[test]
     fn tokens() {
         assert_eq!(chanmodes_token(), "b,k,l,imnst");
-        assert_eq!(all_letters(), "bhiklmnostv");
-        assert_eq!(param_letters(), "bhklov");
+        assert_eq!(all_letters(), "abhiklmnoqstv");
+        assert_eq!(param_letters(), "abhkloqv");
         let (chanmodes, prefix) = parser_tables();
         assert_eq!(chanmodes.kind(b'l'), Some(sanirc_proto::ModeKind::SetArg));
         assert!(prefix.is_prefix_mode(b'h'));

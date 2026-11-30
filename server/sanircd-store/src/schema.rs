@@ -4,7 +4,10 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
-use crate::{AccountRecord, Snapshot, StoreError};
+use crate::{
+    AccessRecord, AccountRecord, BanRecord, ChannelRecord, ChannelState, Snapshot, StoreError,
+    TopicRecord,
+};
 
 /// Schema steps; the step at index `i` brings the database from version `i`
 /// to `i + 1` (`PRAGMA user_version`). Append new steps, never edit old ones.
@@ -17,6 +20,36 @@ const MIGRATIONS: &[&str] = &[
         registered INTEGER NOT NULL,
         last_seen  INTEGER NOT NULL
     );",
+    // v2: registered channels. `founder` and `account` hold account keys.
+    "CREATE TABLE channels (
+        key          TEXT PRIMARY KEY,
+        name         TEXT NOT NULL,
+        founder      TEXT NOT NULL REFERENCES accounts(key) ON DELETE CASCADE,
+        registered   INTEGER NOT NULL,
+        topic        TEXT,
+        topic_setter TEXT,
+        topic_time   INTEGER,
+        modes        TEXT NOT NULL,
+        chan_key     TEXT,
+        user_limit   INTEGER
+    );
+    CREATE TABLE channel_access (
+        channel  TEXT NOT NULL REFERENCES channels(key) ON DELETE CASCADE,
+        account  TEXT NOT NULL REFERENCES accounts(key) ON DELETE CASCADE,
+        role     TEXT NOT NULL,
+        added_by TEXT NOT NULL,
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (channel, account)
+    );
+    CREATE INDEX channel_access_account ON channel_access (account);
+    CREATE TABLE channel_bans (
+        channel TEXT NOT NULL REFERENCES channels(key) ON DELETE CASCADE,
+        mask    TEXT NOT NULL,
+        setter  TEXT NOT NULL,
+        set_at  INTEGER NOT NULL
+    );
+    CREATE INDEX channel_bans_channel ON channel_bans (channel);
+    CREATE INDEX channels_founder ON channels (founder);",
 ];
 
 /// Opens (creating it if missing), configures and migrates the database.
@@ -28,7 +61,13 @@ pub(crate) fn open(path: Option<&Path>) -> Result<Connection, StoreError> {
     // Returns the resulting mode ("memory" for in-memory databases).
     conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
     conn.pragma_update(None, "synchronous", "FULL")?;
+    // Per connection, and a no-op inside a transaction, so set it here; the
+    // cascading deletes depend on it.
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    let foreign_keys: bool = conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
+    if !foreign_keys {
+        return Err(StoreError::Db("cannot enable foreign keys".into()));
+    }
     migrate(&mut conn)?;
     Ok(conn)
 }
@@ -67,5 +106,76 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
             })
         })?
         .collect::<Result<_, _>>()?;
-    Ok(Snapshot { accounts })
+    Ok(Snapshot {
+        accounts,
+        channels: load_channels(conn)?,
+    })
+}
+
+fn load_channels(conn: &Connection) -> Result<Vec<ChannelRecord>, StoreError> {
+    let mut channels = conn.prepare(
+        "SELECT c.key, c.name, a.name, c.registered, c.topic, c.topic_setter, c.topic_time,
+                c.modes, c.chan_key, c.user_limit
+         FROM channels c JOIN accounts a ON a.key = c.founder
+         ORDER BY c.key",
+    )?;
+    let mut bans = conn.prepare(
+        "SELECT mask, setter, set_at FROM channel_bans WHERE channel = ?1 ORDER BY rowid",
+    )?;
+    let mut access = conn.prepare(
+        "SELECT a.name, ca.role, ca.added_by, ca.added_at
+         FROM channel_access ca JOIN accounts a ON a.key = ca.account
+         WHERE ca.channel = ?1 ORDER BY ca.account",
+    )?;
+    let rows = channels
+        .query_map([], |r| {
+            let topic = match (r.get(4)?, r.get(5)?, r.get(6)?) {
+                (Some(text), Some(setter), Some(set_at)) => Some(TopicRecord {
+                    text,
+                    setter,
+                    set_at,
+                }),
+                _ => None,
+            };
+            let key: String = r.get(0)?;
+            let record = ChannelRecord {
+                name: r.get(1)?,
+                founder: r.get(2)?,
+                registered: r.get(3)?,
+                state: ChannelState {
+                    topic,
+                    modes: r.get(7)?,
+                    key: r.get(8)?,
+                    limit: r.get(9)?,
+                    bans: Vec::new(),
+                },
+                access: Vec::new(),
+            };
+            Ok((key, record))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut result = Vec::with_capacity(rows.len());
+    for (key, mut record) in rows {
+        record.state.bans = bans
+            .query_map([&key], |r| {
+                Ok(BanRecord {
+                    mask: r.get(0)?,
+                    setter: r.get(1)?,
+                    set_at: r.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        record.access = access
+            .query_map([&key], |r| {
+                Ok(AccessRecord {
+                    account: r.get(0)?,
+                    role: r.get(1)?,
+                    added_by: r.get(2)?,
+                    added_at: r.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        result.push(record);
+    }
+    Ok(result)
 }

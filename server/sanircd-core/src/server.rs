@@ -13,7 +13,7 @@ use crate::caps::CapId;
 use crate::commands;
 use crate::config::ServerConfig;
 use crate::core::{Core, key};
-use crate::module::{Ctx, HookCall, Job, JobResult, Module, Refusal};
+use crate::module::{ChannelState, Ctx, HookCall, Job, JobResult, Module, Refusal};
 use crate::session::Session;
 use crate::user::host_of;
 
@@ -383,6 +383,18 @@ impl Server {
         Ok(())
     }
 
+    /// Ask the modules for a channel's saved state before a JOIN creates
+    /// it; the first answer wins.
+    pub(crate) fn channel_template(&mut self, channel: &str) -> Option<ChannelState> {
+        for (i, m) in self.modules.iter_mut().enumerate() {
+            let mut ctx = Ctx::new(&mut self.core, i);
+            if let Some(state) = m.channel_template(&mut ctx, channel) {
+                return Some(state);
+            }
+        }
+        None
+    }
+
     /// Tell every module that `CAP END` arrived.
     pub(crate) fn notify_cap_end(&mut self, session: SessionId) {
         for (i, m) in self.modules.iter_mut().enumerate() {
@@ -424,6 +436,7 @@ impl Server {
                         user,
                         reason,
                     } => m.on_session_closed(&mut ctx, *session, *user, reason),
+                    HookCall::ChannelChanged { channel } => m.on_channel_changed(&mut ctx, channel),
                     HookCall::PseudoMessage { .. } => unreachable!("handled above"),
                 }
             }

@@ -1,0 +1,93 @@
+# Owner (~, +q) and admin (&, +a): only owners grant them, and lower ranks
+# can't kick or demote higher ones. (Ranks above operator come from a
+# module, here the test module's "rank #chan nick +q".)
+config module=test
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a: JOIN #r
+b: JOIN #r
+c: JOIN #r
+a*
+b*
+c*
+a: PRIVMSG TestServ :rank #r alice +q
+a< :TestServ!TestServ@services.irc.test MODE #r +q alice
+b< :TestServ!TestServ@services.irc.test MODE #r +q alice
+c*
+# An operator can't grant owner or admin.
+a: MODE #r -o alice
+a*
+b*
+c*
+a: MODE #r +a bob
+a< :alice!~alice@192.0.2.1 MODE #r +a bob
+b*
+c*
+b: MODE #r +o carol
+b< :bob!~bob@192.0.2.2 MODE #r +o carol
+a*
+c*
+c: MODE #r +a carol
+c< :irc.test 482 carol #r :You're not channel operator
+a: NAMES #r
+a< :irc.test 353 alice = #r :~alice &bob @carol
+a< :irc.test 366 alice #r :End of /NAMES list
+
+# The operator can't kick or demote the admin or the owner.
+c: KICK #r bob
+c< :irc.test 482 carol #r :You're not channel operator
+c: MODE #r -a bob
+c< :irc.test 482 carol #r :You're not channel operator
+c: KICK #r alice
+c< :irc.test 482 carol #r :You're not channel operator
+# The admin can't touch the owner, but kicks operators.
+b: MODE #r -q alice
+b< :irc.test 482 bob #r :You're not channel operator
+b: KICK #r alice
+b< :irc.test 482 bob #r :You're not channel operator
+b: KICK #r carol :out
+b< :bob!~bob@192.0.2.2 KICK #r carol :out
+a*
+c*
+# Everyone may give up their own rank.
+c: JOIN #r
+c*
+a*
+b*
+b: MODE #r -a bob
+b< :bob!~bob@192.0.2.2 MODE #r -a bob
+a*
+c*
+a: MODE #r -q alice
+a< :alice!~alice@192.0.2.1 MODE #r -q alice
+a: NAMES #r
+a< :irc.test 353 alice = #r :alice bob carol
+a< :irc.test 366 alice #r :End of /NAMES list
+
+# A registered channel (the test module's template for #kept) starts with
+# its saved state, which applies to its first joiner too, and nobody gets
+# operator for creating it.
+connect d 192.0.2.4
+register d dave
+d: JOIN #kept
+d< :irc.test 475 dave #kept :Cannot join channel (+k)
+d: MODE #kept
+d< :irc.test 403 dave #kept :No such channel
+connect e 192.0.2.66
+register e eve
+e: JOIN #kept sesame
+e< :irc.test 474 eve #kept :Cannot join channel (+b)
+d: JOIN #kept sesame
+d< :dave!~dave@192.0.2.4 JOIN #kept
+d< :irc.test 332 dave #kept :Kept topic
+d< :irc.test 333 dave #kept TestServ 1799999900
+d< :irc.test 353 dave = #kept :dave
+d< :irc.test 366 dave #kept :End of /NAMES list
+d: MODE #kept
+d< :irc.test 324 dave #kept +ntk sesame
+d< :irc.test 329 dave #kept 1800000000
+d!

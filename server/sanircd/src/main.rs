@@ -100,9 +100,10 @@ async fn main() -> ExitCode {
         }
     };
     log::info!(
-        "database {}: {} accounts",
+        "database {}: {} accounts, {} registered channels",
         args.db.display(),
-        snapshot.accounts.len()
+        snapshot.accounts.len(),
+        snapshot.channels.len()
     );
     let services = Services::new(ServicesConfig::default(), store.clone(), snapshot);
     let server = match Server::with_modules(config, vec![Box::new(services)]) {

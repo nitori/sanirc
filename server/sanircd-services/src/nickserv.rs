@@ -280,6 +280,13 @@ impl Services {
             DropResult::Done => {
                 self.accounts.remove(name);
                 ctx.log(format!("NickServ: account {name} dropped"));
+                // Its channels went with it (the store cascades the same way).
+                for channel in self.channels.account_dropped(name) {
+                    ctx.set_registered(&channel, false);
+                    ctx.log(format!(
+                        "ChanServ: {channel} dropped with its founder's account"
+                    ));
+                }
                 let users: Vec<UserId> = self
                     .logged_in
                     .iter()

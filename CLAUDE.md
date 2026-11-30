@@ -87,8 +87,8 @@ Main modules in the GUI app (`client/sanirc/src/`):
 |---|---|
 | `sanircd-core` | Sans-IO server (`Server`): users and sessions (separate), nicks, channels, the command, rank and mode tables, events rendered per session (`Core::deliver`), the capability registry and CAP negotiation, the module API (`Module` hooks, `Ctx`, pseudo-users, jobs), replies, timers. Tested with scripts in `tests/fixtures/*.irc`; load benchmark in `examples/load.rs`. |
 | `sanircd-net` | Tokio driver: listeners, one task per connection (framing, UTF-8 check, length limits, fakelag, send queue), the core task, jobs on the blocking pool, shutdown. |
-| `sanircd-store` | Durable state for services: SQLite on a writer thread (group commit), a snapshot loaded before listening, confirmed writes called from jobs. |
-| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), argon2 passwords. Fixtures run through the core's harness (`sanircd-core` feature `testing`). ChanServ next. |
+| `sanircd-store` | Durable state for services (accounts, registered channels, access lists, bans): SQLite on a writer thread (group commit), a snapshot loaded before listening, confirmed writes called from jobs. |
+| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), argon2 passwords. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
 | `sanircd` | The server binary: command-line flags (`--db` for the services database), logging to stderr (`$SANIRCD_LOG`, `--log-level`), Ctrl-C shuts down. `sanircd-config` is still to come (see `docs/server/design.md`). |
 
 Run it locally with `cargo run -p sanircd -- --listen 127.0.0.1:6667` and connect with

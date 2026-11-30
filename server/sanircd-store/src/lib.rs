@@ -1,12 +1,14 @@
-//! Durable storage for the server's native services (accounts for now).
+//! Durable storage for the server's native services: accounts and registered
+//! channels.
 //!
 //! The core keeps everything in memory: it loads a [`Snapshot`] at startup and
 //! writes changes through a [`Store`]. One writer thread owns the SQLite
 //! connection and commits whatever is queued in one transaction (group
 //! commit). Calls block, so make them from worker threads, not the core.
 //!
-//! Accounts are keyed by `name.to_ascii_lowercase()`, matching the server's
-//! `CASEMAPPING=ascii`: "Alice" and "ALICE" are the same account.
+//! Accounts and channels are keyed by `name.to_ascii_lowercase()`, matching
+//! the server's `CASEMAPPING=ascii`: "Alice" and "ALICE" are the same account,
+//! "#Chat" and "#CHAT" the same channel. The API takes names and converts.
 
 mod schema;
 mod writer;
@@ -30,18 +32,76 @@ pub struct AccountRecord {
     pub last_seen: i64,
 }
 
+/// A channel topic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopicRecord {
+    pub text: String,
+    pub setter: String,
+    /// Unix seconds.
+    pub set_at: i64,
+}
+
+/// An entry of a channel's ban list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BanRecord {
+    pub mask: String,
+    pub setter: String,
+    /// Unix seconds.
+    pub set_at: i64,
+}
+
+/// An entry of a channel's access list: one role per account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessRecord {
+    /// The account's display name.
+    pub account: String,
+    /// Opaque here, e.g. "op".
+    pub role: String,
+    pub added_by: String,
+    /// Unix seconds.
+    pub added_at: i64,
+}
+
+/// The part of a channel saved whenever it changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelState {
+    pub topic: Option<TopicRecord>,
+    /// Flag mode letters, e.g. "nt".
+    pub modes: String,
+    pub key: Option<String>,
+    pub limit: Option<u32>,
+    /// In the order they were set.
+    pub bans: Vec<BanRecord>,
+}
+
+/// A registered channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelRecord {
+    /// Display form, e.g. "#Chat".
+    pub name: String,
+    /// The founder account's display name.
+    pub founder: String,
+    /// Unix seconds.
+    pub registered: i64,
+    pub state: ChannelState,
+    /// Sorted by account key when loaded.
+    pub access: Vec<AccessRecord>,
+}
+
 /// Everything loaded at startup.
 #[derive(Debug, Default)]
 pub struct Snapshot {
     /// Sorted by key.
     pub accounts: Vec<AccountRecord>,
+    /// Sorted by key.
+    pub channels: Vec<ChannelRecord>,
 }
 
 #[derive(Debug)]
 pub enum StoreError {
     /// The key is taken.
     Exists,
-    /// No such account.
+    /// No such account, channel or access entry.
     NotFound,
     /// The writer thread is gone.
     Closed,
@@ -99,7 +159,7 @@ impl Store {
 
     /// Blocks until committed. `Err(Exists)` if the key is taken.
     pub fn create_account(&self, record: AccountRecord) -> Result<(), StoreError> {
-        self.call(Op::Create(record))
+        self.call(Op::CreateAccount(record))
     }
 
     /// Blocks until committed. `Err(NotFound)` if no such account.
@@ -110,9 +170,10 @@ impl Store {
         })
     }
 
-    /// Blocks until committed. `Err(NotFound)` if no such account.
+    /// Blocks until committed. `Err(NotFound)` if no such account. Also
+    /// deletes the channels it founded and its access entries.
     pub fn drop_account(&self, name: &str) -> Result<(), StoreError> {
-        self.call(Op::Drop { key: key(name) })
+        self.call(Op::DropAccount { key: key(name) })
     }
 
     /// Queues a `last_seen` update, committed with the next batch. Does not
@@ -122,7 +183,59 @@ impl Store {
             key: key(name),
             last_seen,
         };
-        let _ = self.tx.send(Request { op, reply: None });
+        self.send(op);
+    }
+
+    /// Blocks until committed: the channel row, its state and its access
+    /// list. `Err(Exists)` if the channel key is taken; `Err(NotFound)` if
+    /// the founder or an account in the access list doesn't exist.
+    pub fn create_channel(&self, record: ChannelRecord) -> Result<(), StoreError> {
+        self.call(Op::CreateChannel(record))
+    }
+
+    /// Blocks until committed. `Err(NotFound)` if no such channel. Also
+    /// deletes its bans and access list.
+    pub fn drop_channel(&self, name: &str) -> Result<(), StoreError> {
+        self.call(Op::DropChannel { key: key(name) })
+    }
+
+    /// Blocks until committed. `Some(role)` adds or replaces the account's
+    /// entry, `None` removes it. `Err(NotFound)` if the channel or account
+    /// doesn't exist, or (for `None`) if there was no entry.
+    pub fn set_access(
+        &self,
+        channel: &str,
+        account: &str,
+        role: Option<&str>,
+        added_by: &str,
+        added_at: i64,
+    ) -> Result<(), StoreError> {
+        self.call(Op::SetAccess {
+            channel: key(channel),
+            account: key(account),
+            role: role.map(str::to_owned),
+            added_by: added_by.to_owned(),
+            added_at,
+        })
+    }
+
+    /// Blocks until committed. `Err(NotFound)` if the channel or account
+    /// doesn't exist.
+    pub fn set_founder(&self, channel: &str, account: &str) -> Result<(), StoreError> {
+        self.call(Op::SetFounder {
+            channel: key(channel),
+            account: key(account),
+        })
+    }
+
+    /// Queues a replacement of the channel's topic, modes, key, limit and
+    /// whole ban list, committed with the next batch. Does not wait; errors
+    /// (and unknown channels) are ignored.
+    pub fn save_channel_state(&self, channel: &str, state: ChannelState) {
+        self.send(Op::SaveChannelState {
+            channel: key(channel),
+            state,
+        });
     }
 
     /// Blocks until everything queued before it is committed.
@@ -140,9 +253,14 @@ impl Store {
             .map_err(|_| StoreError::Closed)?;
         result.recv().map_err(|_| StoreError::Closed)?
     }
+
+    /// Fire and forget.
+    fn send(&self, op: Op) {
+        let _ = self.tx.send(Request { op, reply: None });
+    }
 }
 
-/// The account key for a name.
+/// The account or channel key for a name.
 fn key(name: &str) -> String {
     name.to_ascii_lowercase()
 }

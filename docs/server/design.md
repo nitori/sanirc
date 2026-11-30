@@ -61,21 +61,27 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
 
 ### Channels
 
-Channels are created by joining them and disappear when the last member leaves (until registered channels
-arrive with services).
+Channels are created by joining them and disappear when the last member leaves. A registered channel's
+state lives on in ChanServ and comes back when it is created again (see
+[Room for built-in services](#room-for-built-in-services)).
 
-**Privileges.** The first user to join (and thereby create) a channel becomes its operator. Channel
-privileges are ranked; each rank can do everything the ranks below it can:
+**Privileges.** The first user to join (and thereby create) an unregistered channel becomes its operator; in a
+registered channel, ranks come from ChanServ's access list. Channel privileges are ranked; each rank can do
+everything the ranks below it can (`PREFIX=(qaohv)~&@%+`):
 
 | Rank | Prefix | Mode | Can |
 |---|---|---|---|
-| Operator | `@` | `o` | Everything: all channel modes, grant or remove any rank, kick anyone (other operators included). |
+| Owner | `~` | `q` | Everything; grants and takes owner and admin. ChanServ gives it to a channel's founder. |
+| Admin | `&` | `a` | Everything an operator can; protected from operators. |
+| Operator | `@` | `o` | All channel modes, grant or remove operator, moderator and voice, kick up to operator (other operators included). |
 | Moderator (half-op) | `%` | `h` | Kick and ban users without a rank or with voice, give and take voice, set the topic when it is locked, invite. |
 | Voice | `+` | `v` | Speak when the channel is moderated. |
 
-The rank table is data, not code: adding `owner (~, q)` and `admin (&, a)` later, when services bring channel
-founders, changes the table and the advertised `PREFIX`, not the permission checks. Checks compare ranks
-("at least moderator"), never specific modes.
+Lower ranks can't kick or demote higher ones: operators kick and deop operators, but not admins or owners;
+moderators only touch members ranked below them. Anyone may give up their own rank.
+
+The rank table is data, not code: a rank is a row, which also changes the advertised `PREFIX`, not the
+permission checks. Checks compare ranks ("at least moderator"), never specific modes.
 
 **Channel modes for the first release:** no external messages (`n`), topic lock (`t`), moderated (`m`),
 invite-only (`i`), key (`k`), user limit (`l`), secret (`s`), ban list (`b`). New channels get `+nt`.
@@ -315,6 +321,8 @@ Hooks all have defaults that do nothing:
 | `on_pseudo_message` | A PRIVMSG or NOTICE to one of its pseudo-users | Queued |
 | `on_job_done` | A job it spawned finished | On the job's input |
 | `on_timer` | A timer it set with `Ctx::schedule` is due | From `Server::timeout` |
+| `channel_template` | A JOIN is about to create a channel; a module that keeps it returns its saved state (the first answer wins), and the channel starts registered | Directly |
+| `on_channel_changed` | A registered channel's topic, flags, key, limit or bans changed | Queued |
 
 Hooks that report something that happened are queued while an input is handled and run after it
 (`Server::run_hooks`), including those the hooks themselves cause, until none are left. So a module is never
@@ -329,6 +337,7 @@ memberships, delivery):
 | Lookups | A user's details, a nick's user, a session's user, its IP address, whether it has a capability; whether a nick is valid; the time and server name |
 | Sending | A numeric or any line to one session; a NOTICE or PRIVMSG as one of its pseudo-users to all sessions of a user |
 | Changes | Log a user in or out (`set_account`, which also sends `ACCOUNT` to `account-notify` sessions sharing a channel), grant or take a rank (announced as MODE), force a nick change, disconnect a session |
+| Channels | A channel's members, ranks and state; the channels a user is in; mark a channel registered or not |
 | Other | Spawn a [job](#jobs), set a timer (`schedule`), write a log line |
 
 **Pseudo-users.** A module's pseudo-users are created at startup as registered users without sessions, with
@@ -375,9 +384,21 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
   unless they log in or change nick within 30 seconds, renamed to `Guest<n>` (a module timer and
   `force_nick`).
 - **Passwords** are argon2id hashes, computed and checked in jobs.
-- **ChanServ** next: channel registration and access lists, turned into ranks on join through `can_join` and
-  `on_join`. Registered channels give their founder a rank; the "first joiner gets operator" rule then applies
-  only to unregistered channels.
+- **ChanServ** (done): `/msg ChanServ` REGISTER (logged in and operator or above in the channel; you become
+  its founder and get `~`), INFO, ACCESS LIST/ADD/DEL, SET FOUNDER (the old founder stays as admin), DROP and
+  HELP.
+  - **The access list** holds one role per account: owner (the founder), admin, op, halfop or voice. Admins
+    and the founder change it, only below their own role. Changes take effect at once for members logged in
+    to the account.
+  - **Ranks** come from the access list only, on join and when someone logs in while in the channel. Nobody
+    gets operator for creating a registered channel. With SASL the login comes before the join, so the rank
+    is there right away; and since ChanServ is in the server, it is right from the first client after a
+    restart.
+  - **Saved state:** a registered channel remembers its topic, modes (flags, key, limit) and bans. Changes are
+    saved as they happen (`on_channel_changed`); when the channel is created again (after it emptied, or
+    after a restart) it starts with them (`channel_template`), so the key and bans apply to its first joiner
+    too.
+  - Dropping an account drops the channels it founded.
 
 Where an IRCv3 spec exists, it is preferred over a services command.
 
@@ -406,7 +427,7 @@ conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warni
 | `sanirc-proto` | `shared/` | The role-neutral message layer, shared with the client: parsing, encoding, tags, casemapping, ISUPPORT and mode types. Its ADR already anticipates reuse by a server. |
 | `sanircd-core` | `server/` | The sans-IO server: users and sessions, channels, registries (capabilities, commands, modes, ranks), events and per-session rendering, the module API (`Module`, `Ctx`, pseudo-users, jobs). No IO, no runtime, no clock. |
 | `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool. |
-| `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection); ChanServ next. |
+| `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection) and ChanServ (registered channels, access lists). |
 | `sanircd-store` | `server/` | Persistence: SQLite on a writer thread with group commit, a snapshot loaded before listening, confirmed writes (called from jobs). |
 | `sanircd-config` | `server/` | Planned. The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
@@ -438,10 +459,15 @@ swappable.
 |---|---|---|
 | M0 | Skeleton | Workspace, config, TLS and plaintext listeners, framing, the UTF-8 check with `ERROR` disconnects, `417` for oversized input, CAP negotiation (with an empty registry), NICK/USER registration, welcome burst with ISUPPORT and MOTD, PING/PONG, QUIT, timeouts. |
 | M1 | Channels | JOIN, PART, PRIVMSG, NOTICE, TOPIC, NAMES, MODE, KICK, INVITE, LIST, WHO, WHOIS, AWAY. The rank table with operator, moderator and voice; first joiner gets operator. Channel modes listed above. |
+| Services | Native services | Accounts (NickServ, SASL, the IRCv3 `REGISTER` command, nick protection), registered channels (ChanServ, access lists, saved state), owner and admin ranks, persistence. |
 | M2 | IRCv3 base | `message-tags`, `server-time`, `msgid` on every message, `echo-message`, `multi-prefix`, `userhost-in-names`, `extended-join`, `away-notify`, `chghost`, `setname`, `invite-notify`, `cap-notify`, `batch`, `labeled-response`, `standard-replies`. |
-| M3 | First custom capability | One small custom capability specified, implemented in sanircd and sanirc, to prove the extension path end to end. |
 | M4 | Operators | OPER, KILL, server notices, config reload (including `CAP NEW`/`DEL`), connection and flood limits tuned. |
-| Later | | Accounts, SASL, built-in services, persistence, `chathistory`, `draft/multiline`, `draft/read-marker`, `MONITOR`, WHOX, ban and invite exceptions, owner and admin ranks. |
+| Later | | `chathistory`, `draft/multiline`, `draft/read-marker`, `MONITOR`, WHOX, ban and invite exceptions. |
+| M3 | First custom capability | One small custom capability specified, implemented in sanircd and sanirc, to prove the extension path end to end. |
+
+**Order:** the table is in working order. Before the server's own custom capabilities (M3, and the
+features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
+the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
 **Status:** M1 is done. M0 is done except TLS and the config file (command-line flags for now). Per-IP
 connection limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines,
@@ -453,12 +479,11 @@ The core has been restructured for modules: users and sessions are separate, han
 (client tags aren't relayed yet), `echo-message`, `multi-prefix`, `cap-notify`, `extended-join`, plus
 `account-notify` and `account-tag`.
 
-Services have started (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
-PLAIN, the IRCv3 `REGISTER` command, nick protection and durable accounts in `sanircd-store`. ChanServ is
-next.
+The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
+PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
+state; owner and admin ranks; everything durable in `sanircd-store`. Next: TLS and the config file.
 
 ## Open questions
 
 1. **Vendor domain** for custom capabilities and tags. It must be a domain you control.
-2. **Owner and admin ranks** now, or only with services? This document assumes later.
-3. **Unicode nicks**: stay ASCII-only, or plan PRECIS casemapping from the start?
+2. **Unicode nicks**: stay ASCII-only, or plan PRECIS casemapping from the start?

@@ -147,3 +147,247 @@ fn calls_after_writer_is_gone_are_closed() {
     assert!(matches!(store.flush(), Err(StoreError::Closed)));
     store.touch("alice", 1);
 }
+
+fn ban(mask: &str, set_at: i64) -> BanRecord {
+    BanRecord {
+        mask: mask.into(),
+        setter: "Alice".into(),
+        set_at,
+    }
+}
+
+fn access(account: &str, role: &str) -> AccessRecord {
+    AccessRecord {
+        account: account.into(),
+        role: role.into(),
+        added_by: "Alice".into(),
+        added_at: 1500,
+    }
+}
+
+fn channel(name: &str, founder: &str) -> ChannelRecord {
+    ChannelRecord {
+        name: name.into(),
+        founder: founder.into(),
+        registered: 1200,
+        state: ChannelState::default(),
+        access: Vec::new(),
+    }
+}
+
+/// A store with the accounts Alice, Bob and Carol.
+fn store_with_accounts(path: &std::path::Path) -> Store {
+    let (store, _) = Store::open(path).unwrap();
+    for name in ["Alice", "Bob", "Carol"] {
+        store.create_account(record(name, "pw")).unwrap();
+    }
+    store
+}
+
+fn reopen(store: Store, path: &std::path::Path) -> (Store, Snapshot) {
+    drop(store);
+    Store::open(path).unwrap()
+}
+
+#[test]
+fn channel_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.db");
+    let store = store_with_accounts(&path);
+
+    let created = ChannelRecord {
+        name: "#Chat".into(),
+        founder: "alice".into(),
+        registered: 1200,
+        state: ChannelState {
+            topic: Some(TopicRecord {
+                text: "Welcome".into(),
+                setter: "Alice".into(),
+                set_at: 1300,
+            }),
+            modes: "nt".into(),
+            key: Some("secret".into()),
+            limit: Some(25),
+            bans: vec![ban("z!*@*", 1400), ban("a!*@*", 1401)],
+        },
+        access: vec![access("CAROL", "op"), access("Bob", "voice")],
+    };
+    store.create_channel(created.clone()).unwrap();
+    store.create_channel(channel("#Empty", "Bob")).unwrap();
+
+    let (_store, snapshot) = reopen(store, &path);
+    let expected = ChannelRecord {
+        // Display names come from the accounts table.
+        founder: "Alice".into(),
+        // Sorted by account key.
+        access: vec![access("Bob", "voice"), access("Carol", "op")],
+        ..created
+    };
+    assert_eq!(snapshot.channels, vec![expected, channel("#Empty", "Bob")]);
+}
+
+#[test]
+fn create_channel_errors() {
+    let (store, _) = Store::open_in_memory().unwrap();
+    store.create_account(record("Alice", "pw")).unwrap();
+    store.create_channel(channel("#Chat", "Alice")).unwrap();
+    assert!(matches!(
+        store.create_channel(channel("#CHAT", "Alice")),
+        Err(StoreError::Exists)
+    ));
+    assert!(matches!(
+        store.create_channel(channel("#Other", "Nobody")),
+        Err(StoreError::NotFound)
+    ));
+    // An unknown account in the access list rolls back the whole channel.
+    let mut bad = channel("#Other", "Alice");
+    bad.access = vec![access("Nobody", "op")];
+    assert!(matches!(
+        store.create_channel(bad),
+        Err(StoreError::NotFound)
+    ));
+    store.create_channel(channel("#other", "Alice")).unwrap();
+}
+
+#[test]
+fn access_founder_and_state_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.db");
+    let store = store_with_accounts(&path);
+    let mut created = channel("#Chat", "Alice");
+    created.state.bans = vec![ban("old1!*@*", 1), ban("old2!*@*", 2)];
+    store.create_channel(created).unwrap();
+
+    // Add, replace, remove.
+    store
+        .set_access("#chat", "bob", Some("op"), "Alice", 10)
+        .unwrap();
+    store
+        .set_access("#CHAT", "Bob", Some("voice"), "Carol", 20)
+        .unwrap();
+    store
+        .set_access("#Chat", "carol", Some("op"), "Alice", 30)
+        .unwrap();
+    store
+        .set_access("#chat", "CAROL", None, "Alice", 40)
+        .unwrap();
+
+    for result in [
+        store.set_access("#nope", "bob", Some("op"), "Alice", 1),
+        store.set_access("#chat", "nobody", Some("op"), "Alice", 1),
+        store.set_access("#chat", "carol", None, "Alice", 1),
+        store.set_access("#nope", "bob", None, "Alice", 1),
+        store.set_founder("#nope", "bob"),
+        store.set_founder("#chat", "nobody"),
+    ] {
+        assert!(matches!(result, Err(StoreError::NotFound)), "{result:?}");
+    }
+
+    store.set_founder("#CHAT", "carol").unwrap();
+
+    let state = ChannelState {
+        topic: Some(TopicRecord {
+            text: "New".into(),
+            setter: "Carol".into(),
+            set_at: 50,
+        }),
+        modes: "imnt".into(),
+        key: None,
+        limit: Some(5),
+        bans: vec![ban("new!*@*", 60)],
+    };
+    store.save_channel_state("#chat", state.clone());
+    store.save_channel_state("#nope", state.clone());
+    store.flush().unwrap();
+
+    let (_store, snapshot) = reopen(store, &path);
+    assert_eq!(
+        snapshot.channels,
+        vec![ChannelRecord {
+            name: "#Chat".into(),
+            founder: "Carol".into(),
+            registered: 1200,
+            state,
+            access: vec![AccessRecord {
+                account: "Bob".into(),
+                role: "voice".into(),
+                added_by: "Carol".into(),
+                added_at: 20,
+            }],
+        }]
+    );
+}
+
+#[test]
+fn drops_cascade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.db");
+    let store = store_with_accounts(&path);
+
+    let mut gone = channel("#Gone", "Alice");
+    gone.state.bans = vec![ban("x!*@*", 1)];
+    gone.access = vec![access("Bob", "op")];
+    store.create_channel(gone).unwrap();
+
+    let mut alices = channel("#Alices", "Alice");
+    alices.state.bans = vec![ban("y!*@*", 1)];
+    alices.access = vec![access("Bob", "op"), access("Carol", "op")];
+    store.create_channel(alices).unwrap();
+
+    let mut bobs = channel("#Bobs", "Bob");
+    bobs.state.bans = vec![ban("z!*@*", 1)];
+    bobs.access = vec![access("Alice", "op"), access("Carol", "voice")];
+    store.create_channel(bobs).unwrap();
+
+    store.drop_channel("#GONE").unwrap();
+    assert!(matches!(
+        store.drop_channel("#gone"),
+        Err(StoreError::NotFound)
+    ));
+    store.drop_account("alice").unwrap();
+
+    let (_store, snapshot) = reopen(store, &path);
+    let mut bobs = channel("#Bobs", "Bob");
+    bobs.state.bans = vec![ban("z!*@*", 1)];
+    bobs.access = vec![access("Carol", "voice")];
+    assert_eq!(snapshot.channels, vec![bobs]);
+
+    // No orphaned rows are left behind.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM channel_bans"), 1);
+    assert_eq!(count("SELECT COUNT(*) FROM channel_access"), 1);
+}
+
+#[test]
+fn v1_database_is_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE accounts (
+             key        TEXT PRIMARY KEY,
+             name       TEXT NOT NULL,
+             password   TEXT NOT NULL,
+             registered INTEGER NOT NULL,
+             last_seen  INTEGER NOT NULL
+         );
+         INSERT INTO accounts VALUES ('alice', 'Alice', 'pw', 1000, 1000);
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let (store, snapshot) = Store::open(&path).unwrap();
+    assert_eq!(snapshot.accounts, vec![record("Alice", "pw")]);
+    assert!(snapshot.channels.is_empty());
+    store.create_channel(channel("#Chat", "Alice")).unwrap();
+
+    let (_store, snapshot) = reopen(store, &path);
+    assert_eq!(snapshot.channels, vec![channel("#Chat", "Alice")]);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+}

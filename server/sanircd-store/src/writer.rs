@@ -4,13 +4,41 @@ use std::sync::mpsc::{Receiver, SyncSender};
 
 use rusqlite::{Connection, Transaction, params};
 
-use crate::{AccountRecord, StoreError};
+use crate::{AccountRecord, BanRecord, ChannelRecord, ChannelState, StoreError};
 
+/// Accounts and channels are given by key, except inside records.
 pub(crate) enum Op {
-    Create(AccountRecord),
-    SetPassword { key: String, password: String },
-    Drop { key: String },
-    Touch { key: String, last_seen: i64 },
+    CreateAccount(AccountRecord),
+    SetPassword {
+        key: String,
+        password: String,
+    },
+    DropAccount {
+        key: String,
+    },
+    Touch {
+        key: String,
+        last_seen: i64,
+    },
+    CreateChannel(ChannelRecord),
+    DropChannel {
+        key: String,
+    },
+    SetAccess {
+        channel: String,
+        account: String,
+        role: Option<String>,
+        added_by: String,
+        added_at: i64,
+    },
+    SetFounder {
+        channel: String,
+        account: String,
+    },
+    SaveChannelState {
+        channel: String,
+        state: ChannelState,
+    },
     Flush,
 }
 
@@ -67,7 +95,7 @@ fn apply_in_savepoint(tx: &mut Transaction<'_>, op: &Op) -> Result<(), StoreErro
 
 fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
     match op {
-        Op::Create(record) => {
+        Op::CreateAccount(record) => {
             let n = conn.execute(
                 "INSERT INTO accounts (key, name, password, registered, last_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (key) DO NOTHING",
@@ -92,7 +120,8 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
                 return Err(StoreError::NotFound);
             }
         }
-        Op::Drop { key } => {
+        Op::DropAccount { key } => {
+            // Cascades to the channels it founded and its access entries.
             let n = conn.execute("DELETE FROM accounts WHERE key = ?1", params![key])?;
             if n == 0 {
                 return Err(StoreError::NotFound);
@@ -104,9 +133,150 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
                 params![key, last_seen],
             )?;
         }
+        Op::CreateChannel(record) => create_channel(conn, record)?,
+        Op::DropChannel { key } => {
+            // Cascades to its bans and access list.
+            let n = conn.execute("DELETE FROM channels WHERE key = ?1", params![key])?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
+            }
+        }
+        Op::SetAccess {
+            channel,
+            account,
+            role: Some(role),
+            added_by,
+            added_at,
+        } => {
+            if !exists(conn, "channels", channel)? || !exists(conn, "accounts", account)? {
+                return Err(StoreError::NotFound);
+            }
+            conn.execute(
+                "INSERT INTO channel_access (channel, account, role, added_by, added_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (channel, account) DO UPDATE SET
+                     role = excluded.role,
+                     added_by = excluded.added_by,
+                     added_at = excluded.added_at",
+                params![channel, account, role, added_by, added_at],
+            )?;
+        }
+        Op::SetAccess {
+            channel,
+            account,
+            role: None,
+            ..
+        } => {
+            let n = conn.execute(
+                "DELETE FROM channel_access WHERE channel = ?1 AND account = ?2",
+                params![channel, account],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
+            }
+        }
+        Op::SetFounder { channel, account } => {
+            if !exists(conn, "accounts", account)? {
+                return Err(StoreError::NotFound);
+            }
+            let n = conn.execute(
+                "UPDATE channels SET founder = ?2 WHERE key = ?1",
+                params![channel, account],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
+            }
+        }
+        Op::SaveChannelState { channel, state } => {
+            // An unknown channel is not an error: it may have been dropped
+            // while the change was queued.
+            if write_state(conn, channel, state)? {
+                write_bans(conn, channel, &state.bans)?;
+            }
+        }
         Op::Flush => {}
     }
     Ok(())
+}
+
+fn create_channel(conn: &Connection, record: &ChannelRecord) -> Result<(), StoreError> {
+    let key = crate::key(&record.name);
+    let founder = crate::key(&record.founder);
+    if !exists(conn, "accounts", &founder)? {
+        return Err(StoreError::NotFound);
+    }
+    let n = conn.execute(
+        "INSERT INTO channels (key, name, founder, registered, modes)
+         VALUES (?1, ?2, ?3, ?4, '') ON CONFLICT (key) DO NOTHING",
+        params![key, record.name, founder, record.registered],
+    )?;
+    if n == 0 {
+        return Err(StoreError::Exists);
+    }
+    write_state(conn, &key, &record.state)?;
+    write_bans(conn, &key, &record.state.bans)?;
+    let mut insert = conn.prepare(
+        "INSERT INTO channel_access (channel, account, role, added_by, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (channel, account) DO UPDATE SET
+             role = excluded.role,
+             added_by = excluded.added_by,
+             added_at = excluded.added_at",
+    )?;
+    for entry in &record.access {
+        let account = crate::key(&entry.account);
+        if !exists(conn, "accounts", &account)? {
+            // The savepoint rolls back the channel too.
+            return Err(StoreError::NotFound);
+        }
+        insert.execute(params![
+            key,
+            account,
+            entry.role,
+            entry.added_by,
+            entry.added_at
+        ])?;
+    }
+    Ok(())
+}
+
+/// Writes the state's columns (not the bans). Returns whether the channel
+/// exists.
+fn write_state(conn: &Connection, key: &str, state: &ChannelState) -> Result<bool, StoreError> {
+    let topic = state.topic.as_ref();
+    let n = conn.execute(
+        "UPDATE channels SET topic = ?2, topic_setter = ?3, topic_time = ?4,
+             modes = ?5, chan_key = ?6, user_limit = ?7
+         WHERE key = ?1",
+        params![
+            key,
+            topic.map(|t| &t.text),
+            topic.map(|t| &t.setter),
+            topic.map(|t| t.set_at),
+            state.modes,
+            state.key,
+            state.limit
+        ],
+    )?;
+    Ok(n > 0)
+}
+
+/// Replaces the channel's ban list.
+fn write_bans(conn: &Connection, key: &str, bans: &[BanRecord]) -> Result<(), StoreError> {
+    conn.execute("DELETE FROM channel_bans WHERE channel = ?1", params![key])?;
+    let mut insert = conn.prepare(
+        "INSERT INTO channel_bans (channel, mask, setter, set_at) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for ban in bans {
+        insert.execute(params![key, ban.mask, ban.setter, ban.set_at])?;
+    }
+    Ok(())
+}
+
+/// Whether `table` has a row with this key. `table` is a constant.
+fn exists(conn: &Connection, table: &str, key: &str) -> Result<bool, StoreError> {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE key = ?1)");
+    Ok(conn.query_row(&sql, params![key], |r| r.get(0))?)
 }
 
 /// The batch-wide error each request gets when the transaction fails.

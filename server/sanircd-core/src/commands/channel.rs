@@ -54,45 +54,61 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
         return;
     }
     let prefix = user.prefix();
-    let refusal = s.channels.get(&k).and_then(|ch| {
-        let invited = ch.invites.contains(&uid);
-        let refusal = if ch.is_banned(&prefix) {
-            (ERR_BANNEDFROMCHAN, "Cannot join channel (+b)")
-        } else if ch.has(modes::INVITE_ONLY) && !invited {
-            (ERR_INVITEONLYCHAN, "Cannot join channel (+i)")
-        } else if ch.key.as_deref().is_some_and(|k| given_key != Some(k)) {
-            (ERR_BADCHANNELKEY, "Cannot join channel (+k)")
-        } else if ch.limit.is_some_and(|l| ch.members.len() >= l) {
-            (ERR_CHANNELISFULL, "Cannot join channel (+l)")
-        } else {
-            return None;
-        };
-        Some((refusal, ch.name.clone()))
-    });
-    if let Some(((numeric, text), name)) = refusal {
-        s.numeric(id, numeric, [name.as_str(), text]);
-        return;
+
+    // A new channel: a module (ChanServ) may know it as registered and give
+    // its saved topic, modes and bans, which apply to this first joiner too.
+    let created = !s.channels.contains_key(&k);
+    if created {
+        let template = srv.channel_template(name);
+        let s = &mut srv.core;
+        let mut ch = Channel::new(name.to_string(), s.now.unix());
+        if let Some(state) = template {
+            ch.restore(state);
+            ch.registered = true;
+        }
+        s.channels.insert(k.clone(), ch);
     }
-    if let Err(refusal) = srv.can_join(uid, name) {
-        srv.core
-            .numeric(id, refusal.numeric, [name, refusal.text.as_str()]);
+
+    let s = &mut srv.core;
+    let ch = &s.channels[&k];
+    let invited = ch.invites.contains(&uid);
+    let refusal = if ch.is_banned(&prefix) {
+        Some((ERR_BANNEDFROMCHAN, "Cannot join channel (+b)"))
+    } else if ch.has(modes::INVITE_ONLY) && !invited {
+        Some((ERR_INVITEONLYCHAN, "Cannot join channel (+i)"))
+    } else if ch.key.as_deref().is_some_and(|k| given_key != Some(k)) {
+        Some((ERR_BADCHANNELKEY, "Cannot join channel (+k)"))
+    } else if ch.limit.is_some_and(|l| ch.members.len() >= l) {
+        Some((ERR_CHANNELISFULL, "Cannot join channel (+l)"))
+    } else {
+        None
+    };
+    let shown = ch.name.clone();
+    let refusal = match refusal {
+        Some((numeric, text)) => Some((numeric, text.to_string())),
+        None => srv.can_join(uid, name).err().map(|r| (r.numeric, r.text)),
+    };
+    if let Some((numeric, text)) = refusal {
+        let s = &mut srv.core;
+        // Don't leave behind a channel nobody got into.
+        if created {
+            s.channels.remove(&k);
+        }
+        s.numeric(id, numeric, [shown.as_str(), text.as_str()]);
         return;
     }
 
     let s = &mut srv.core;
-    let created = match s.channels.get_mut(&k) {
-        Some(ch) => {
-            ch.invites.remove(&uid);
-            ch.members.insert(uid, Ranks::default());
-            false
-        }
-        None => {
-            let mut ch = Channel::new(name.to_string(), s.now.unix());
-            ch.members.insert(uid, Ranks::of(OPERATOR));
-            s.channels.insert(k.clone(), ch);
-            true
-        }
+    let ch = s.channels.get_mut(&k).expect("exists");
+    ch.invites.remove(&uid);
+    // Whoever creates an unregistered channel runs it; in a registered one,
+    // ranks come from the module (the access list).
+    let ranks = if created && !ch.registered {
+        Ranks::of(OPERATOR)
+    } else {
+        Ranks::default()
     };
+    ch.members.insert(uid, ranks);
     s.user_mut(uid).channels.push(k.clone());
 
     let name = s.channels[&k].name.clone();
@@ -208,6 +224,10 @@ pub fn topic(srv: &mut Server, id: SessionId, p: &[String]) {
         setter: prefix,
         set_at,
     });
+    if ch.registered {
+        s.hooks
+            .push_back(HookCall::ChannelChanged { channel: name });
+    }
     let to = s.channel_sessions(&k, None);
     s.deliver(&event, to);
 }
