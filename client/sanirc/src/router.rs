@@ -848,6 +848,39 @@ impl Router<'_> {
                 .answer(*n, msg.params.get(1..).unwrap_or_default()),
             Command::Verb(_) => None,
         };
+        // MONITOR (730/731) and KNOCK (710): readable, and a knock goes to
+        // its channel.
+        if let Command::Numeric(n @ (730 | 731 | 710)) = msg.command {
+            let text = match n {
+                730 => format!("Online: {}", monitored(params.get(1))),
+                731 => format!(
+                    "Offline: {}",
+                    params.get(1).map_or("", |s| s).replace(',', ", ")
+                ),
+                _ => {
+                    let who = params.get(2).map_or("someone", |s| s);
+                    let what = params.get(3).map_or("has asked for an invite", |s| s);
+                    format!("{who} {what}")
+                }
+            };
+            let bi = match (n, &reply_to) {
+                (_, Some(origin)) => self.reply_buffer(origin.as_deref()),
+                (710, None) => msg
+                    .params
+                    .get(1)
+                    .and_then(|chan| self.net.find(chan))
+                    .unwrap_or(0),
+                _ => 0,
+            };
+            let line = self.line(TextEvent::ServerText { text });
+            let level = if n == 710 {
+                Activity::Messages
+            } else {
+                Activity::Events
+            };
+            self.push(bi, line, level);
+            return;
+        }
         let (text, error) = match &msg.command {
             // Numerics start with our own nick.
             Command::Numeric(n) => (
@@ -869,6 +902,19 @@ impl Router<'_> {
         };
         self.push(bi, line, level);
     }
+}
+
+/// `730`'s list (`nick!user@host,…`) as `nick (user@host), …`.
+fn monitored(list: Option<&String>) -> String {
+    list.map_or("", |s| s)
+        .split(',')
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.split_once('!') {
+            Some((nick, userhost)) => format!("{nick} ({userhost})"),
+            None => e.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A policy duration for people: "30 days", "2 hours", "90 seconds".
@@ -1365,6 +1411,39 @@ mod tests {
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert!(matches!(line.event, Some(TextEvent::ServerText { .. })));
+    }
+
+    #[test]
+    fn monitor_and_knock_read_well() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        let actions = h.feed(Some(bi), ":srv 730 me :bob!~b@h1,carol!~c@h2");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(buffer, 0);
+        assert_eq!(
+            line.event,
+            Some(TextEvent::ServerText {
+                text: s("Online: bob (~b@h1), carol (~c@h2)"),
+            })
+        );
+        let actions = h.feed(Some(bi), ":srv 731 me :bob,carol");
+        let (_, line, _) = only_push(&actions);
+        assert_eq!(
+            line.event,
+            Some(TextEvent::ServerText {
+                text: s("Offline: bob, carol"),
+            })
+        );
+        // A knock goes to the channel it is about.
+        let actions = h.feed(None, ":srv 710 me #chan kim!~k@h :has asked for an invite");
+        let (buffer, line, level) = only_push(&actions);
+        assert_eq!((buffer, level), (bi, Activity::Messages));
+        assert_eq!(
+            line.event,
+            Some(TextEvent::ServerText {
+                text: s("kim!~k@h has asked for an invite"),
+            })
+        );
     }
 
     #[test]

@@ -109,7 +109,12 @@ const INFO: ReplyKind = ReplyKind {
 
 const ADMIN: ReplyKind = ReplyKind {
     replies: &[one(256), one(257), one(258)],
-    end: &[259],
+    end: &[259, 423], // RPL_ADMINEMAIL, ERR_NOADMININFO
+};
+
+const MONITOR_LIST: ReplyKind = ReplyKind {
+    replies: &[one(732)], // RPL_MONLIST
+    end: &[733],          // RPL_ENDOFMONLIST
 };
 
 const HELP: ReplyKind = ReplyKind {
@@ -150,6 +155,10 @@ const USERHOST: ReplyKind = single(&[302]);
 const ISON: ReplyKind = single(&[303]);
 const AWAY: ReplyKind = single(&[305, 306]); // RPL_UNAWAY, RPL_NOWAWAY
 const OPER: ReplyKind = single(&[381, 464, 491]); // RPL_YOUREOPER, ERR_PASSWDMISMATCH, ERR_NOOPERHOST
+const REHASH: ReplyKind = single(&[382, 481]); // RPL_REHASHING, ERR_NOPRIVILEGES
+// RPL_KNOCKDLVR, ERR_TOOMANYKNOCK, ERR_CHANOPEN, ERR_KNOCKONCHAN,
+// ERR_BANNEDFROMCHAN, ERR_NOSUCHCHANNEL
+const KNOCK: ReplyKind = single(&[711, 712, 713, 714, 474, 403]);
 
 /// The replies expected for a command line, if it has any.
 fn kind_of(verb: &str, args: &[&str]) -> Option<&'static ReplyKind> {
@@ -173,6 +182,13 @@ fn kind_of(verb: &str, args: &[&str]) -> Option<&'static ReplyKind> {
         "ISON" => &ISON,
         "AWAY" => &AWAY,
         "OPER" => &OPER,
+        "REHASH" => &REHASH,
+        "KNOCK" => &KNOCK,
+        // MONITOR L ends with 733; +/S answers come as online/offline lines.
+        "MONITOR" => match args {
+            [sub] if sub.eq_ignore_ascii_case("L") => &MONITOR_LIST,
+            _ => return None,
+        },
         // Only list queries (`MODE #chan b`) have replies of their own; mode
         // changes show up as MODE messages wherever those go.
         "MODE" => match args {
