@@ -1,21 +1,45 @@
 # Default throttle: burst of 5, then one line per 2s. PONG bypasses it.
-config nick=alice
+# Registration (here with SASL: CAP, NICK, USER, CAP REQ, AUTHENTICATE ×2,
+# CAP END) goes out at once and doesn't use up the burst.
+config nick=alice sasl=plain:alice:pw
 connect
 C: CAP LS 302
 C: NICK alice
 C: USER alice 0 * alice
+S: :srv CAP * LS :sasl
+C: CAP REQ sasl
+S: :srv CAP alice ACK :sasl
+C: AUTHENTICATE PLAIN
+S: AUTHENTICATE +
+C: AUTHENTICATE YWxpY2UAYWxpY2UAcHc=
+C!
+S: :srv 900 alice alice!a@h alice :You are now logged in as alice
+S: :srv 903 alice :SASL authentication successful
+C: CAP END
+C!
 S: :srv 001 alice :hi
 S: :srv 376 alice :end
+# After the welcome: the whole burst of five, then one line every 2 s.
 X: msg #c one
 X: msg #c two
 X: msg #c three
+X: msg #c four
+X: msg #c five
+X: msg #c six
+X: msg #c seven
 C: PRIVMSG #c one
 C: PRIVMSG #c two
+C: PRIVMSG #c three
+C: PRIVMSG #c four
+C: PRIVMSG #c five
 C!
 S: PING :x
 C: PONG x
 T: +2s
 C!
 T: +2s
-C: PRIVMSG #c three
+C: PRIVMSG #c six
+C!
+T: +2s
+C: PRIVMSG #c seven
 C!

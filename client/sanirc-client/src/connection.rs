@@ -348,7 +348,11 @@ impl Connection {
         } else {
             return None;
         };
-        if let Some(t) = &mut self.throttle {
+        // Registration (CAP, NICK, USER, AUTHENTICATE, …) doesn't count: the
+        // burst is still there for the autojoin after the welcome.
+        if self.welcomed
+            && let Some(t) = &mut self.throttle
+        {
             t.consume(now);
         }
         let shown = self.redactor.outgoing(&bytes);
@@ -382,7 +386,12 @@ impl Connection {
 
     // ------------------------------------------------------------- internals
 
+    /// Queue a line. `priority` lines (PONG, QUIT) skip the throttle; so does
+    /// everything before the welcome: registration is a handful of lines that
+    /// servers expect at once, and waiting on them (SASL takes several round
+    /// trips) only delays the connection.
     fn enqueue(&mut self, msg: Message, priority: bool) {
+        let priority = priority || !self.welcomed;
         match msg.encode() {
             Ok(bytes) if priority => self.priority.push_back(bytes),
             Ok(bytes) => self.queue.push_back(bytes),

@@ -87,6 +87,9 @@ Servers disconnect clients that send too fast, so outgoing lines go through a **
 
 - A token-bucket limiter. The defaults should match common ircd tolerances (a burst of ~5 lines, then about one line every 2 s, with byte-based weighting). **P0**
 - `PONG` and `QUIT` bypass the queue. **P0**
+- Registration (everything before `001`: CAP, PASS, NICK, USER, AUTHENTICATE) bypasses the queue and doesn't
+  use up the burst. It is a handful of lines servers expect at once, and SASL needs several round trips that
+  pacing would only slow down; the full burst is left for the autojoin. **P0**
 - The user can turn throttling off per network, e.g. for a bouncer on localhost. **P1**
 - Show the queue length in the UI when it is non-empty. **P2**
 - A command flushes (discards) the pending queue. **P1**
