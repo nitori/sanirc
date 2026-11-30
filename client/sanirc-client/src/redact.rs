@@ -2,7 +2,7 @@
 //! (`docs/client/protocol/registration-and-auth.md`).
 //!
 //! Two layers:
-//! - [`redact`] recognises commands that carry a password (`PASS`,
+//! - [`redact`] recognises commands that carry a password (`PASS`, `OPER`,
 //!   `AUTHENTICATE` payloads, NickServ `IDENTIFY`/`REGISTER`/…) and hides
 //!   their arguments; it needs no state.
 //! - A [`Redactor`] also knows the secrets themselves: the configured
@@ -84,7 +84,8 @@ fn nickserv_text(msg: &Message) -> Option<Vec<u8>> {
 }
 
 /// Strip CRLF and hide the arguments of commands that carry secrets (`PASS`,
-/// `AUTHENTICATE` payloads, NickServ commands with passwords). Works on sent
+/// `OPER`'s password, `AUTHENTICATE` payloads, NickServ commands with
+/// passwords). Works on sent
 /// and received lines (`echo-message` sends our own back); tags and the
 /// source are kept.
 pub fn redact(bytes: &[u8]) -> Vec<u8> {
@@ -94,6 +95,9 @@ pub fn redact(bytes: &[u8]) -> Vec<u8> {
     };
     let params = if msg.command.is("PASS") {
         vec![HIDDEN.to_vec()]
+    } else if msg.command.is("OPER") && msg.params.len() >= 2 {
+        // OPER <name> <password>: the name isn't secret.
+        vec![msg.params[0].clone(), HIDDEN.to_vec()]
     } else if msg.command.is("AUTHENTICATE") {
         const MECHANISMS: &[&[u8]] = &[
             b"PLAIN",
@@ -166,6 +170,9 @@ impl Redactor {
         if let Ok(msg) = Message::parse(line) {
             if msg.command.is("PASS") {
                 let pass = msg.param(0).unwrap_or_default().to_vec();
+                self.learn(&pass);
+            } else if msg.command.is("OPER") {
+                let pass = msg.param(1).unwrap_or_default().to_vec();
                 self.learn(&pass);
             } else if let Some(text) = nickserv_text(&msg) {
                 let words = words(&text);
@@ -249,6 +256,12 @@ mod tests {
     fn commands_with_secrets() {
         assert_eq!(redact(b"PASS hunter2\r\n"), b"PASS ****".to_vec());
         assert_eq!(
+            redact(b"OPER admin hunter2\r\n"),
+            b"OPER admin ****".to_vec()
+        );
+        // No password: nothing to hide.
+        assert_eq!(redact(b"OPER :admin\r\n"), b"OPER :admin".to_vec());
+        assert_eq!(
             redact(b"AUTHENTICATE PLAIN\r\n"),
             b"AUTHENTICATE PLAIN".to_vec()
         );
@@ -331,6 +344,8 @@ mod tests {
         assert_eq!(s(r.redact(b"PRIVMSG #c :other1")), "PRIVMSG #c :****");
         r.outgoing(b"PASS serverpw");
         assert_eq!(s(r.redact(b"PRIVMSG #c :serverpw")), "PRIVMSG #c :****");
+        assert_eq!(s(r.outgoing(b"OPER admin operpw1\r\n")), "OPER admin ****");
+        assert_eq!(s(r.redact(b"PRIVMSG #c :operpw1")), "PRIVMSG #c :****");
     }
 
     #[test]

@@ -96,9 +96,9 @@ The login method is set per network.
 - Passwords (server, SASL, NickServ, proxy) are stored in the OS keyring/credential store by default. **P1**
 - If no keyring is available, either store them in the config file with a clear warning, or prompt at
   connect. The user chooses. **P1**
-- Passwords never appear in logs, the raw log view (redact `PASS`, `AUTHENTICATE` and `IDENTIFY` payloads),
+- Passwords never appear in logs, the raw log view (redact `PASS`, `OPER`, `AUTHENTICATE` and `IDENTIFY` payloads),
   crash reports, or plugin-visible info, unless explicitly requested. **P0** Two layers: commands that
-  carry a password have their arguments hidden (`PASS`, `AUTHENTICATE`, NickServ `IDENTIFY`, `REGISTER`,
+  carry a password have their arguments hidden (`PASS`, `OPER`'s password, `AUTHENTICATE`, NickServ `IDENTIFY`, `REGISTER`,
   `SET PASSWORD`, `GHOST`, …, also to a misspelled `nickserver`); and each connection knows its secrets
   (configured passwords, passwords seen in such commands, passwords NickServ announces as "Your password
   is …") and hides them wherever they appear, e.g. typed into the wrong window.
