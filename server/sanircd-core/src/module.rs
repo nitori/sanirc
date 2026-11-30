@@ -406,18 +406,23 @@ impl<'a> Ctx<'a> {
         if !registered {
             return;
         }
-        let to: Vec<SessionId> = self
-            .core
-            .sessions_of(self.core.neighbours(user))
-            .into_iter()
-            .filter(|s| self.core.sessions[s].caps.has(ACCOUNT_NOTIFY))
-            .collect();
+        let to = self.core.with_cap(
+            self.core.sessions_of(self.core.neighbours(user)),
+            ACCOUNT_NOTIFY,
+        );
         if !to.is_empty() {
             let event = self
                 .core
                 .event_from(user, "ACCOUNT", [account.unwrap_or("*")]);
             self.core.deliver(&event, to);
         }
+    }
+
+    /// Change a user's user name (as shown, e.g. with `~`) and host, e.g.
+    /// for a vhost. Clients see `CHGHOST`, or a quit and rejoin without
+    /// `chghost`. `false` if either value can't be part of a hostmask.
+    pub fn set_userhost(&mut self, user: UserId, username: &str, host: &str) -> bool {
+        self.core.change_userhost(user, username, host)
     }
 
     /// Run [`Module::on_timer`] with `token` after `after`.

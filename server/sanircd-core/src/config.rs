@@ -39,6 +39,8 @@ pub struct Limits {
     pub topic_len: usize,
     pub kick_len: usize,
     pub away_len: usize,
+    /// The real name (`NAMELEN`).
+    pub realname_len: usize,
     /// Channels one client may be in.
     pub channels_per_client: usize,
     /// Entries in a channel's ban list.
@@ -64,6 +66,7 @@ impl Default for Limits {
             topic_len: 390,
             kick_len: 255,
             away_len: 200,
+            realname_len: 150,
             channels_per_client: 50,
             max_list: 100,
             modes_per_command: 4,

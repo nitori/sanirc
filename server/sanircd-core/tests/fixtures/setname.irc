@@ -1,0 +1,50 @@
+# setname: SETNAME changes the real name; the sender and those sharing a
+# channel with the cap are told. NAMELEN limits it: SETNAME refuses a longer
+# one, USER cuts it.
+config
+connect a 192.0.2.1
+a: CAP REQ setname
+a: NICK alice
+a: USER alice 0 * :Alice
+a: CAP END
+connect b 192.0.2.2
+b: CAP REQ setname
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+register c carol
+a: JOIN #t
+b: JOIN #t
+c: JOIN #t
+a*
+b*
+c*
+
+a: SETNAME :Alice Liddell
+a< :alice!~alice@192.0.2.1 SETNAME :Alice Liddell
+b< :alice!~alice@192.0.2.1 SETNAME :Alice Liddell
+c!
+c: WHOIS alice
+c< :irc.test 311 carol alice ~alice 192.0.2.1 * :Alice Liddell
+c*
+
+# Without the cap, SETNAME doesn't exist.
+c: SETNAME :Carol
+c< :irc.test 421 carol SETNAME :Unknown command
+# Empty, or longer than NAMELEN (150).
+a: SETNAME :
+a< :irc.test FAIL SETNAME INVALID_REALNAME :Realname is not valid
+a: SETNAME :xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+a< :irc.test FAIL SETNAME INVALID_REALNAME :Realname is not valid
+a: SETNAME 1
+a< :alice!~alice@192.0.2.1 SETNAME :1
+b*
+
+# At registration, a long real name is cut to NAMELEN.
+connect d 192.0.2.4
+d: NICK dave
+d: USER dave 0 * :yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+d*
+c: WHOIS dave
+c< :irc.test 311 carol dave ~dave 192.0.2.4 * :yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy

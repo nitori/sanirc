@@ -1,0 +1,73 @@
+# Client-only tags (message-tags): relayed as they are on PRIVMSG, NOTICE
+# and TAGMSG to clients with message-tags; others get the line without
+# them, and never a TAGMSG. Tags without `+` from clients are not relayed.
+config
+connect a 192.0.2.1
+a: CAP REQ :message-tags echo-message
+a: NICK alice
+a: USER alice 0 * :Alice
+a: CAP END
+connect b 192.0.2.2
+b: CAP REQ message-tags
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+register c carol
+a: JOIN #t
+b: JOIN #t
+c: JOIN #t
+a*
+b*
+c*
+
+# Typing in a channel: bob gets it, carol (no message-tags) doesn't, alice
+# gets her echo.
+a: @+typing=active TAGMSG #t
+a< @msgid=6b49d200-4;+typing=active :alice!~alice@192.0.2.1 TAGMSG #t
+b< @msgid=6b49d200-4;+typing=active :alice!~alice@192.0.2.1 TAGMSG #t
+c!
+
+# To a user; values are escaped again on the way out. `msgid` from the client
+# is dropped (the server sets its own), and so is a vendor tag without `+`.
+b: @+example.org/data=a\sb\:c;msgid=fake;example.org/x=1 TAGMSG alice
+a< @msgid=6b49d200-5;+example.org/data=a\sb\:c :bob!~bob@192.0.2.2 TAGMSG alice
+b!
+
+# A reply on PRIVMSG: tagged for bob and alice's echo, plain for carol.
+a: @+draft/reply=6b49d200-4 PRIVMSG #t :hi
+a< @msgid=6b49d200-6;+draft/reply=6b49d200-4 :alice!~alice@192.0.2.1 PRIVMSG #t :hi
+b< @msgid=6b49d200-6;+draft/reply=6b49d200-4 :alice!~alice@192.0.2.1 PRIVMSG #t :hi
+c< :alice!~alice@192.0.2.1 PRIVMSG #t :hi
+a: @+tag NOTICE bob :tagged notice
+b< @msgid=6b49d200-7;+tag :alice!~alice@192.0.2.1 NOTICE bob :tagged notice
+a< @msgid=6b49d200-7;+tag :alice!~alice@192.0.2.1 NOTICE bob :tagged notice
+
+# Tags from carol, who has no message-tags, still reach those who have it.
+c: @+typing=active PRIVMSG #t :plain client
+a< @msgid=6b49d200-8;+typing=active :carol!~carol@192.0.2.3 PRIVMSG #t :plain client
+b< @msgid=6b49d200-8;+typing=active :carol!~carol@192.0.2.3 PRIVMSG #t :plain client
+
+# TAGMSG needs message-tags.
+c: @+typing=active TAGMSG #t
+c< :irc.test 421 carol TAGMSG :Unknown command
+
+# Channel rules apply as for PRIVMSG.
+a: MODE #t +m
+a*
+b*
+c*
+b: @+typing=active TAGMSG #t
+b< :irc.test 404 bob #t :Cannot send to channel
+b: TAGMSG nobody
+b< :irc.test 401 bob nobody :No such nick/channel
+b: TAGMSG
+b< :irc.test 411 bob :No recipient given (TAGMSG)
+a!
+
+# No away reply for a TAGMSG, unlike PRIVMSG.
+a: AWAY :gone
+a*
+b: @+typing=active TAGMSG alice
+a< @msgid=6b49d200-a;+typing=active :bob!~bob@192.0.2.2 TAGMSG alice
+b!

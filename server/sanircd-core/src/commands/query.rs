@@ -1,9 +1,9 @@
-//! AWAY, WHO, WHOIS, ISON, USERHOST, MOTD, LUSERS.
+//! AWAY, SETNAME, WHO, WHOIS, ISON, USERHOST, MOTD, LUSERS.
 
 use sanirc_proto::numeric::*;
 
 use super::items;
-use crate::caps::MULTI_PREFIX;
+use crate::caps::{AWAY_NOTIFY, MULTI_PREFIX, SETNAME};
 use crate::core::key;
 use crate::mask;
 use crate::modes;
@@ -16,17 +16,40 @@ use crate::user::User;
 pub fn away(srv: &mut Server, id: SessionId, p: &[String]) {
     let s = &mut srv.core;
     let uid = s.session(id).user;
-    match p.first().filter(|t| !t.is_empty()) {
+    let params = match p.first().filter(|t| !t.is_empty()) {
         Some(text) => {
             let text = truncate(text, s.config.limits.away_len).to_string();
-            s.user_mut(uid).away = Some(text);
+            s.user_mut(uid).away = Some(text.clone());
             s.numeric(id, RPL_NOWAWAY, ["You have been marked as being away"]);
+            vec![text]
         }
         None => {
             s.user_mut(uid).away = None;
             s.numeric(id, RPL_UNAWAY, ["You are no longer marked as being away"]);
+            Vec::new()
         }
+    };
+    // away-notify: the sender has its 305/306.
+    s.notify(uid, Some(id), AWAY_NOTIFY, "AWAY", params);
+}
+
+/// `SETNAME :<realname>` (`setname`): everyone with the capability who
+/// sees the user, the sender included, is told.
+pub fn setname(srv: &mut Server, id: SessionId, p: &[String]) {
+    let s = &mut srv.core;
+    let name = &p[0];
+    if name.is_empty() || name.len() > s.config.limits.realname_len {
+        s.reply(
+            id,
+            None,
+            "FAIL",
+            ["SETNAME", "INVALID_REALNAME", "Realname is not valid"],
+        );
+        return;
     }
+    let uid = s.session(id).user;
+    s.user_mut(uid).realname = name.clone();
+    s.notify(uid, None, SETNAME, "SETNAME", vec![name.clone()]);
 }
 
 /// `H` (here) or `G` (gone), plus the channel rank's symbol(s).

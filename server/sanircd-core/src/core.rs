@@ -7,9 +7,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
 
-use sanirc_proto::{Casemapping, ChanModes, IrcKey, Prefix};
+use sanirc_proto::{Casemapping, ChanModes, IrcKey, Prefix, Tags};
 
-use crate::caps::{CapRegistry, CapSet, ECHO_MESSAGE, RENDER_CAPS};
+use crate::caps::{CapId, CapRegistry, CapSet, ECHO_MESSAGE, RENDER_CAPS};
 use crate::channel::Channel;
 use crate::config::ServerConfig;
 use crate::modes;
@@ -80,6 +80,9 @@ pub struct Core {
     pub counts: Counts,
     /// The time of the input being handled.
     pub now: Time,
+    /// The client-only tags (`+…`) of the message being handled, for
+    /// commands that relay them (PRIVMSG, NOTICE, TAGMSG).
+    pub input_tags: Tags,
     pub out: VecDeque<Output>,
     /// Module notifications, run after the current input (so nothing
     /// re-enters a module while it is running).
@@ -113,6 +116,7 @@ impl Core {
             module_isupport: Vec::new(),
             counts: Counts::default(),
             now,
+            input_tags: Tags::new(),
             out: VecDeque::new(),
             hooks: VecDeque::new(),
             jobs: HashMap::new(),
@@ -187,6 +191,13 @@ impl Core {
             .filter_map(|u| self.users.get(&u))
             .flat_map(|u| u.sessions.iter().copied())
             .collect()
+    }
+
+    /// Only the sessions that enabled `cap`.
+    pub fn with_cap(&self, sessions: Vec<SessionId>, cap: CapId) -> Vec<SessionId> {
+        let mut sessions = sessions;
+        sessions.retain(|s| self.sessions.get(s).is_some_and(|s| s.caps.has(cap)));
+        sessions
     }
 
     /// The sessions of a channel's members, except those of `except`.

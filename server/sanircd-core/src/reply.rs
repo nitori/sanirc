@@ -7,7 +7,10 @@ use std::sync::Arc;
 use sanirc_proto::numeric::*;
 use sanirc_proto::{Command, Message, Source, Tags};
 
-use crate::caps::{ACCOUNT_TAG, CapId, CapSet, MESSAGE_TAGS, MULTI_PREFIX, SERVER_TIME};
+use crate::caps::{
+    ACCOUNT_TAG, AWAY_NOTIFY, CHGHOST, CapId, CapSet, EXTENDED_JOIN, MESSAGE_TAGS, MULTI_PREFIX,
+    SERVER_TIME, USERHOST_IN_NAMES,
+};
 use crate::core::Core;
 use crate::modes;
 use crate::rank;
@@ -34,6 +37,7 @@ const TEXT_VERBS: &[(&str, usize)] = &[
     ("PONG", 1),
     ("PRIVMSG", 1),
     ("QUIT", 0),
+    ("SETNAME", 0),
     ("TOPIC", 1),
 ];
 
@@ -81,6 +85,8 @@ pub struct Event {
     /// Other parameters for sessions with a capability, e.g. JOIN with
     /// account and real name for `extended-join`.
     pub alt: Option<(CapId, Vec<String>)>,
+    /// Client-only tags (`+…`) relayed from the sender (`message-tags`).
+    pub client_tags: Tags,
 }
 
 impl Event {
@@ -90,10 +96,13 @@ impl Event {
         if caps.has(SERVER_TIME) {
             tags.insert("time", Some(server_time(self.time_ms)));
         }
-        if caps.has(MESSAGE_TAGS)
-            && let Some(id) = &self.msgid
-        {
-            tags.insert("msgid", Some(id.clone()));
+        if caps.has(MESSAGE_TAGS) {
+            if let Some(id) = &self.msgid {
+                tags.insert("msgid", Some(id.clone()));
+            }
+            for tag in self.client_tags.iter() {
+                tags.insert(tag.key.clone(), tag.value.clone());
+            }
         }
         if caps.has(ACCOUNT_TAG)
             && let Some(account) = &self.account
@@ -201,6 +210,7 @@ impl Core {
             msgid: Some(msgid),
             account: None,
             alt: None,
+            client_tags: Tags::new(),
         }
     }
 
@@ -216,6 +226,122 @@ impl Core {
         let mut event = self.user_event(&prefix, verb, params);
         event.account = account;
         event
+    }
+
+    /// `:prefix JOIN #chan`, with account and real name for `extended-join`.
+    pub(crate) fn join_event(&mut self, user: UserId, channel: &str) -> Event {
+        let mut event = self.event_from(user, "JOIN", [channel]);
+        let u = self.user(user);
+        let account = u.account.clone().unwrap_or_else(|| "*".into());
+        event.alt = Some((
+            EXTENDED_JOIN,
+            vec![channel.to_string(), account, u.realname.clone()],
+        ));
+        event
+    }
+
+    /// Change a user's user name and host (`chghost`). Those with the
+    /// capability get `CHGHOST`; neighbours without it see the user quit and
+    /// rejoin (with their ranks and away state again), so their copy of the
+    /// hostmask stays right. `false` for values that can't be part of a
+    /// hostmask.
+    pub(crate) fn change_userhost(&mut self, uid: UserId, username: &str, host: &str) -> bool {
+        let valid = |s: &str| {
+            !s.is_empty()
+                && !s.starts_with(':')
+                && !s.contains([' ', '!', '@', ',', '*', '?', '\r', '\n', '\0'])
+        };
+        if !valid(username) || !valid(host) {
+            return false;
+        }
+        let Some(u) = self.users.get(&uid) else {
+            return false;
+        };
+        if u.user.as_deref() == Some(username) && u.host == host {
+            return true;
+        }
+        if !u.registered {
+            let u = self.user_mut(uid);
+            u.user = Some(username.to_string());
+            u.host = host.to_string();
+            return true;
+        }
+        let old = u.prefix();
+        let near = self.sessions_of(self.neighbours(uid));
+        let mut told = near.clone();
+        told.extend(u.sessions.iter().copied());
+        let told = self.with_cap(told, CHGHOST);
+        let mut rejoin = near;
+        rejoin.retain(|s| !self.sessions[s].caps.has(CHGHOST));
+        // Both from the old prefix, so built before the change.
+        let chghost = self.event_from(uid, "CHGHOST", [username, host]);
+        let quit = (!rejoin.is_empty()).then(|| self.event_from(uid, "QUIT", ["Changing host"]));
+        let u = self.user_mut(uid);
+        u.user = Some(username.to_string());
+        u.host = host.to_string();
+        let new = u.prefix();
+        self.deliver(&chghost, told);
+        if let Some(quit) = quit {
+            self.deliver(&quit, rejoin.clone());
+            let nick = self.user(uid).nick().to_string();
+            let away = self.user(uid).away.clone();
+            let server = self.config.name.clone();
+            for chan in self.user(uid).channels.clone() {
+                let Some(ch) = self.channels.get(&chan) else {
+                    continue;
+                };
+                let (name, ranks) = (ch.name.clone(), ch.ranks(uid).unwrap_or_default());
+                let mut to = self.channel_sessions(&chan, Some(uid));
+                to.retain(|s| rejoin.contains(s));
+                if to.is_empty() {
+                    continue;
+                }
+                let join = self.join_event(uid, &name);
+                self.deliver(&join, to.clone());
+                let letters = ranks.modes();
+                if !letters.is_empty() {
+                    let mut params = vec![name.clone(), format!("+{letters}")];
+                    params.extend(letters.chars().map(|_| nick.clone()));
+                    let mode = self.user_event(&server, "MODE", params);
+                    self.deliver(&mode, to.clone());
+                }
+                if let Some(away) = &away {
+                    let to = self.with_cap(to, AWAY_NOTIFY);
+                    if !to.is_empty() {
+                        let event = self.event_from(uid, "AWAY", [away]);
+                        self.deliver(&event, to);
+                    }
+                }
+            }
+        }
+        self.log(format!("{old} is now {new}"));
+        true
+    }
+
+    /// Tell those who enabled `cap` about a change to `user`: its
+    /// neighbours and its own sessions (but not `skip`) get
+    /// `:prefix <verb> <params>`. Nothing is built (no msgid used) when nobody
+    /// would get it.
+    pub(crate) fn notify(
+        &mut self,
+        user: UserId,
+        skip: Option<SessionId>,
+        cap: CapId,
+        verb: &str,
+        params: Vec<String>,
+    ) {
+        let mut to = self.sessions_of(self.neighbours(user));
+        to.extend(
+            self.user(user)
+                .sessions
+                .iter()
+                .filter(|&&s| Some(s) != skip),
+        );
+        let to = self.with_cap(to, cap);
+        if !to.is_empty() {
+            let event = self.event_from(user, verb, params);
+            self.deliver(&event, to);
+        }
     }
 
     /// Send a line with a verb to one session. Without a source, the server
@@ -238,6 +364,7 @@ impl Core {
             msgid: None,
             account: None,
             alt: None,
+            client_tags: Tags::new(),
         };
         self.deliver(&event, [to]);
     }
@@ -259,6 +386,7 @@ impl Core {
             msgid: None,
             account: None,
             alt: None,
+            client_tags: Tags::new(),
         };
         self.deliver(&event, [to]);
     }
@@ -275,6 +403,7 @@ impl Core {
             format!("KICKLEN={}", l.kick_len),
             format!("MAXLIST=b:{}", l.max_list),
             format!("MODES={}", l.modes_per_command),
+            format!("NAMELEN={}", l.realname_len),
             format!("NETWORK={}", self.config.network),
             format!("NICKLEN={}", l.nick_len),
             format!("PREFIX={}", rank::prefix_token()),
@@ -383,6 +512,7 @@ impl Core {
         let k = crate::core::key(name);
         let uid = self.session(id).user;
         let all_prefixes = self.session(id).caps.has(MULTI_PREFIX);
+        let masks = self.session(id).caps.has(USERHOST_IN_NAMES);
         let mut shown = name.to_string();
         if let Some(ch) = self.channels.get(&k) {
             shown = ch.name.clone();
@@ -398,7 +528,11 @@ impl Core {
                             return None;
                         }
                         let mut e = ranks.prefix(all_prefixes);
-                        e.push_str(u.nick());
+                        if masks {
+                            e.push_str(&u.prefix());
+                        } else {
+                            e.push_str(u.nick());
+                        }
                         Some(e)
                     })
                     .collect();
@@ -554,6 +688,7 @@ mod tests {
             msgid: Some("abc".into()),
             account: Some("acc".into()),
             alt: None,
+            client_tags: Tags::new(),
         };
         assert_eq!(
             text(&event.render(CapSet::default())),
@@ -591,6 +726,7 @@ mod tests {
                 crate::caps::EXTENDED_JOIN,
                 strings(["#c", "*", "Real Name"]),
             )),
+            client_tags: Tags::new(),
         };
         assert_eq!(text(&event.render(CapSet::default())), ":n!u@h JOIN #c\r\n");
         let mut caps = CapSet::default();

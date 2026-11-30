@@ -21,6 +21,11 @@ pub const SERVER_TIME: CapId = CapId(4);
 pub const ACCOUNT_NOTIFY: CapId = CapId(5);
 pub const ACCOUNT_TAG: CapId = CapId(6);
 pub const EXTENDED_JOIN: CapId = CapId(7);
+pub const AWAY_NOTIFY: CapId = CapId(8);
+pub const CHGHOST: CapId = CapId(9);
+pub const INVITE_NOTIFY: CapId = CapId(10);
+pub const SETNAME: CapId = CapId(11);
+pub const USERHOST_IN_NAMES: CapId = CapId(12);
 
 /// Capabilities that change how a line is rendered (tags, or another set
 /// of parameters). Recipients are grouped by these when one event goes to
@@ -104,6 +109,11 @@ impl CapRegistry {
             (ACCOUNT_NOTIFY, "account-notify"),
             (ACCOUNT_TAG, "account-tag"),
             (EXTENDED_JOIN, "extended-join"),
+            (AWAY_NOTIFY, "away-notify"),
+            (CHGHOST, "chghost"),
+            (INVITE_NOTIFY, "invite-notify"),
+            (SETNAME, "setname"),
+            (USERHOST_IN_NAMES, "userhost-in-names"),
         ] {
             let got = reg
                 .register(CapSpec::new(name))
@@ -294,13 +304,18 @@ mod tests {
             [
                 "account-notify",
                 "account-tag",
+                "away-notify",
                 "cap-notify",
+                "chghost",
                 "echo-message",
                 "extended-join",
+                "invite-notify",
                 "message-tags",
                 "multi-prefix",
                 "sasl=PLAIN",
                 "server-time",
+                "setname",
+                "userhost-in-names",
                 "x/dep"
             ]
         );

@@ -1,0 +1,61 @@
+# chghost: a module changes a user's user name and host (VHOST in the test
+# module). Clients with the cap get CHGHOST, the user itself included; others
+# sharing a channel see a quit and a rejoin per channel, with the user's ranks
+# (server MODE) and away state (with away-notify) again.
+config module=test
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: CAP REQ chghost
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+c: CAP REQ away-notify
+c: NICK carol
+c: USER carol 0 * :Carol
+c: CAP END
+a: JOIN #t
+b: JOIN #t
+c: JOIN #t
+a: JOIN #u
+c: JOIN #u
+a: MODE #t +v alice
+a: AWAY :brb
+a*
+b*
+c*
+
+a: VHOST alice.example
+b< :alice!~alice@192.0.2.1 CHGHOST vhost alice.example
+c< :alice!~alice@192.0.2.1 QUIT :Changing host
+c< :alice!vhost@alice.example JOIN #t
+c< :irc.test MODE #t +ov alice alice
+c< :alice!vhost@alice.example AWAY :brb
+c< :alice!vhost@alice.example JOIN #u
+c< :irc.test MODE #u +o alice
+c< :alice!vhost@alice.example AWAY :brb
+a!
+b!
+c!
+a: WHOIS alice
+a< :irc.test 311 alice alice vhost alice.example * :alice
+a*
+
+# With the cap, the user itself is told too.
+b: VHOST bob.example
+b< :bob!~bob@192.0.2.2 CHGHOST vhost bob.example
+a< :bob!~bob@192.0.2.2 QUIT :Changing host
+a< :bob!vhost@bob.example JOIN #t
+c< :bob!~bob@192.0.2.2 QUIT :Changing host
+c< :bob!vhost@bob.example JOIN #t
+a!
+c!
+
+# Values that can't be part of a hostmask are refused.
+a: VHOST bad@host
+a< :irc.test NOTICE * :refused
+a: VHOST :with space
+a< :irc.test NOTICE * :refused
+b!
+c!

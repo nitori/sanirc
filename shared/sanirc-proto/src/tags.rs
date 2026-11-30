@@ -126,7 +126,10 @@ impl FromIterator<Tag> for Tags {
     }
 }
 
-fn valid_key(key: &str) -> bool {
+/// Whether `key` can be encoded: not empty, and no space, `;`, `=`, CR, LF
+/// or NUL. (A parsed key can still hold a NUL, so a server relaying tags
+/// checks them with this.)
+pub fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key
             .bytes()

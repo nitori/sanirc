@@ -1,0 +1,41 @@
+# away-notify: AWAY changes reach those sharing a channel (and the user's
+# other sessions) with the cap; a user who is away and joins is announced
+# as away right after the JOIN.
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: CAP REQ away-notify
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+register c carol
+a: JOIN #t
+b: JOIN #t
+c: JOIN #t
+a*
+b*
+c*
+
+a: AWAY :lunch
+a< :irc.test 306 alice :You have been marked as being away
+b< :alice!~alice@192.0.2.1 AWAY :lunch
+c!
+a: AWAY
+a< :irc.test 305 alice :You are no longer marked as being away
+b< :alice!~alice@192.0.2.1 AWAY
+c!
+
+# Nobody shares a channel with dave: nobody hears about it.
+connect d 192.0.2.4
+register d dave
+d: AWAY :busy
+d< :irc.test 306 dave :You have been marked as being away
+b!
+# Dave arrives away.
+d: JOIN #t
+b< :dave!~dave@192.0.2.4 JOIN #t
+b< :dave!~dave@192.0.2.4 AWAY :busy
+c< :dave!~dave@192.0.2.4 JOIN #t
+c!

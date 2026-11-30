@@ -5,7 +5,7 @@ use sanirc_proto::numeric::*;
 
 use crate::core::{Core, key};
 use crate::module::HookCall;
-use crate::names::{user_name, valid_nick};
+use crate::names::{truncate, user_name, valid_nick};
 use crate::server::{Server, SessionId, UserId};
 
 pub fn nick(srv: &mut Server, id: SessionId, p: &[String]) {
@@ -83,10 +83,11 @@ pub fn user(srv: &mut Server, id: SessionId, p: &[String]) {
         return;
     }
     let name = user_name(&p[0], s.config.limits.user_len);
+    let realname_len = s.config.limits.realname_len;
     let uid = s.session(id).user;
     let u = s.user_mut(uid);
     u.user = Some(name);
-    u.realname = p[3].clone();
+    u.realname = truncate(&p[3], realname_len).to_string();
     try_register(srv, id);
 }
 

@@ -185,6 +185,7 @@ fn limits(config: &Config) -> Limits {
         topic_len: l.topic_len.unwrap_or(d.topic_len),
         kick_len: l.kick_len.unwrap_or(d.kick_len),
         away_len: l.away_len.unwrap_or(d.away_len),
+        realname_len: l.realname_len.unwrap_or(d.realname_len),
         channels_per_client: l.channels_per_client.unwrap_or(d.channels_per_client),
         max_list: l.max_list.unwrap_or(d.max_list),
         modes_per_command: l.modes_per_command.unwrap_or(d.modes_per_command),

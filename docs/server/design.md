@@ -485,9 +485,13 @@ Client certificates (CertFP, SASL EXTERNAL) come later.
 
 The core has been restructured for modules: users and sessions are separate, handlers build events that
 `deliver` renders per session, capabilities and commands live in registries, and modules plug in through
-`Module` and `Ctx`, with pseudo-users and jobs. M2 is partly done: `server-time`, `message-tags` with `msgid`
-(client tags aren't relayed yet), `echo-message`, `multi-prefix`, `cap-notify`, `extended-join`, plus
-`account-notify` and `account-tag`.
+`Module` and `Ctx`, with pseudo-users and jobs. M2 is mostly done: `server-time`, `message-tags` (`msgid`,
+client-only tags relayed as they are on PRIVMSG, NOTICE and `TAGMSG`; no `CLIENTTAGDENY`), `echo-message`,
+`multi-prefix`, `cap-notify`, `extended-join`, `away-notify`, `userhost-in-names`, `setname` (`NAMELEN`,
+default 150), `invite-notify` (to members who could have sent the invite: `%` and up in `+i` channels) and
+`chghost` (with the quit-and-rejoin fallback for clients without it; `Ctx::set_userhost`, unused until vhosts
+or cloaking exist), plus `account-notify` and `account-tag`. Still open: `batch`, `labeled-response` and the
+standard replies beyond the commands that use them already.
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
 PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel

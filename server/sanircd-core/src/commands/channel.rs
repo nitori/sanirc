@@ -4,7 +4,7 @@ use sanirc_proto::IrcKey;
 use sanirc_proto::numeric::*;
 
 use super::items;
-use crate::caps::EXTENDED_JOIN;
+use crate::caps::{AWAY_NOTIFY, INVITE_NOTIFY};
 use crate::channel::{Channel, Topic};
 use crate::core::{Core, key};
 use crate::modes;
@@ -112,15 +112,17 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
     s.user_mut(uid).channels.push(k.clone());
 
     let name = s.channels[&k].name.clone();
-    let mut event = s.event_from(uid, "JOIN", [&name]);
-    let u = s.user(uid);
-    let account = u.account.clone().unwrap_or_else(|| "*".into());
-    event.alt = Some((
-        EXTENDED_JOIN,
-        vec![name.clone(), account, u.realname.clone()],
-    ));
+    let event = s.join_event(uid, &name);
     let to = s.channel_sessions(&k, None);
     s.deliver(&event, to);
+    // away-notify: someone who is away arrives away.
+    if let Some(away) = s.user(uid).away.clone() {
+        let to = s.with_cap(s.channel_sessions(&k, Some(uid)), AWAY_NOTIFY);
+        if !to.is_empty() {
+            let event = s.event_from(uid, "AWAY", [away]);
+            s.deliver(&event, to);
+        }
+    }
     send_topic(s, id, &k, false);
     s.names(id, &name);
     s.hooks.push_back(HookCall::Join {
@@ -316,8 +318,19 @@ pub fn invite(srv: &mut Server, id: SessionId, p: &[String]) {
     if let Some(away) = s.user(target).away.clone() {
         s.numeric(id, RPL_AWAY, [target_nick.as_str(), away.as_str()]);
     }
+    // invite-notify: members who could have sent this invite themselves
+    // see it too (in a +i channel, % and up).
+    let ch = &s.channels[&k];
+    let invite_only = ch.has(modes::INVITE_ONLY);
+    let watchers: Vec<UserId> = ch
+        .members
+        .iter()
+        .filter(|&(&m, r)| m != uid && (!invite_only || r.at_least(MODERATOR)))
+        .map(|(&m, _)| m)
+        .collect();
+    let mut to = s.sessions_of([target]);
+    to.extend(s.with_cap(s.sessions_of(watchers), INVITE_NOTIFY));
     let event = s.event_from(uid, "INVITE", [target_nick, name]);
-    let to = s.sessions_of([target]);
     s.deliver(&event, to);
 }
 

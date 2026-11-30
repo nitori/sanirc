@@ -1,0 +1,49 @@
+# invite-notify: members with the cap see invites others send, if they
+# could have sent that invite themselves: in a +i channel only % and up.
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: CAP REQ invite-notify
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+c: CAP REQ invite-notify
+c: NICK carol
+c: USER carol 0 * :Carol
+c: CAP END
+connect d 192.0.2.4
+register d dave
+connect e 192.0.2.5
+register e eve
+a: JOIN #t
+b: JOIN #t
+c: JOIN #t
+d: JOIN #t
+a: MODE #t +h bob
+a*
+b*
+c*
+d*
+
+# Open channel: everyone with the cap sees it, the inviter doesn't get a
+# copy (it has 341), and dave has no cap.
+d: INVITE eve #t
+d< :irc.test 341 dave eve #t
+e< :dave!~dave@192.0.2.4 INVITE eve #t
+b< :dave!~dave@192.0.2.4 INVITE eve #t
+c< :dave!~dave@192.0.2.4 INVITE eve #t
+a!
+
+# Invite-only: only bob (%) is told, carol (unranked) isn't.
+a: MODE #t +i
+a*
+b*
+c*
+d*
+a: INVITE eve #t
+a< :irc.test 341 alice eve #t
+e< :alice!~alice@192.0.2.1 INVITE eve #t
+b< :alice!~alice@192.0.2.1 INVITE eve #t
+c!

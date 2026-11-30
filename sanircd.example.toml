@@ -47,6 +47,8 @@ Be nice. Have fun.
 # topic_len = 390
 # kick_len = 255
 # away_len = 200
+# The real name (the USER command's last parameter, SETNAME).
+# realname_len = 150
 # Channels one client may be in.
 # channels_per_client = 50
 # Entries in a channel's ban list.

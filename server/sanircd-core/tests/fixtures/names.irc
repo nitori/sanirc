@@ -1,0 +1,35 @@
+# userhost-in-names: NAMES entries are nick!user@host, after the rank
+# prefix (all of them with multi-prefix).
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: CAP REQ userhost-in-names
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+connect c 192.0.2.3
+c: CAP REQ :userhost-in-names multi-prefix
+c: NICK carol
+c: USER carol 0 * :Carol
+c: CAP END
+a: JOIN #t
+a*
+b*
+c*
+b: JOIN #t
+b< :bob!~bob@192.0.2.2 JOIN #t
+b< :irc.test 353 bob = #t :@alice!~alice@192.0.2.1 bob!~bob@192.0.2.2
+b< :irc.test 366 bob #t :End of /NAMES list
+a: MODE #t +ov bob bob
+a*
+b*
+c: JOIN #t
+c< :carol!~carol@192.0.2.3 JOIN #t
+c< :irc.test 353 carol = #t :@alice!~alice@192.0.2.1 @+bob!~bob@192.0.2.2 carol!~carol@192.0.2.3
+c< :irc.test 366 carol #t :End of /NAMES list
+# Without the cap: nicks only.
+a*
+a: NAMES #t
+a< :irc.test 353 alice = #t :@alice @bob carol
+a< :irc.test 366 alice #t :End of /NAMES list

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use sanirc_proto::numeric::*;
-use sanirc_proto::{Command, Message};
+use sanirc_proto::{Command, Message, Tags};
 
 use crate::caps::CapId;
 use crate::commands;
@@ -109,13 +109,15 @@ impl Server {
     ) -> Result<Self, String> {
         let mut core = Core::new(config);
         let mut commands = HashMap::new();
-        for &(name, min_params, before_registration, handler) in commands::CORE_COMMANDS {
+        for &(name, min_params, before_registration, requires_cap, handler) in
+            commands::CORE_COMMANDS
+        {
             commands.insert(
                 name.to_string(),
                 CommandEntry {
                     min_params,
                     before_registration,
-                    requires_cap: None,
+                    requires_cap,
                     handler: Handler::Core(handler),
                 },
             );
@@ -365,6 +367,14 @@ impl Server {
                 .numeric(id, ERR_NEEDMOREPARAMS, [verb, "Not enough parameters"]);
             return;
         }
+        // Client-only tags, for the commands that relay them. Keys the
+        // encoder can't write (a NUL) are dropped.
+        self.core.input_tags = msg
+            .tags
+            .iter()
+            .filter(|t| t.is_client_tag() && sanirc_proto::tags::valid_key(&t.key))
+            .cloned()
+            .collect();
         match entry.handler {
             Handler::Core(handler) => handler(self, id, &params),
             Handler::Module(m) => {
@@ -372,6 +382,7 @@ impl Server {
                 self.modules[m].on_command(&mut ctx, id, verb, &params);
             }
         }
+        self.core.input_tags = Tags::new();
     }
 
     /// Ask every module whether `user` may join `channel`.

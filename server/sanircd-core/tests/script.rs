@@ -18,8 +18,9 @@ use sanircd_core::{
 ///   `rename <nick>` forces a nick, `remind <seconds> <text>` sets a timer;
 /// - capability `test/feature=v1`, which requires `message-tags`;
 /// - commands `SHOUT <text>` (answered through a job, upper-cased),
-///   `SECRET` (needs `test/feature`) and `EARLY` (allowed before
-///   registration);
+///   `SECRET` (needs `test/feature`), `EARLY` (allowed before
+///   registration) and `VHOST <host>` (sets the sender's host, user name
+///   `vhost`; `NOTICE … :refused` for an invalid one);
 /// - ISUPPORT token `TESTTOKEN=1`;
 /// - refuses joins to `#forbidden` with `477`; voices everyone joining
 ///   `#auto`; greets every user after registration.
@@ -48,6 +49,7 @@ impl Module for TestModule {
             CommandSpec::new("SHOUT", 1),
             CommandSpec::new("SECRET", 0).requires_cap("test/feature"),
             CommandSpec::new("EARLY", 0).before_registration(),
+            CommandSpec::new("VHOST", 1),
         ]
     }
 
@@ -70,6 +72,11 @@ impl Module for TestModule {
             }
             "SECRET" => ctx.notice("TestServ", user, "The secret is safe."),
             "EARLY" => ctx.send(session, None, "NOTICE", ["*", "early bird"]),
+            "VHOST" => {
+                if !ctx.set_userhost(user, "vhost", &params[0]) {
+                    ctx.send(session, None, "NOTICE", ["*", "refused"]);
+                }
+            }
             _ => unreachable!(),
         }
     }
@@ -296,9 +303,31 @@ fn long_cap_ls_is_split_for_302_clients() {
         .iter()
         .flat_map(|l| l.rsplit_once(" :").unwrap().1.split(' '))
         .collect();
-    assert_eq!(all.len(), 48);
+    assert_eq!(all.len(), 40 + 13); // 13 built-in
     // A client that never sent 302: one line, however long.
     h.step("connect b 192.0.2.2").unwrap();
     h.send("b", "CAP LS").unwrap();
     assert_eq!(h.queue("b").unwrap().len(), 1);
+}
+
+#[test]
+fn tags_the_encoder_cant_write_are_dropped() {
+    let mut h = Harness::with_server(Server::new(ServerConfig::new(
+        "irc.test", "Test", START_UNIX,
+    )));
+    for (c, ip, nick) in [("a", "192.0.2.1", "alice"), ("b", "192.0.2.2", "bob")] {
+        h.step(&format!("connect {c} {ip}")).unwrap();
+        h.send(c, "CAP REQ message-tags").unwrap();
+        h.send(c, &format!("NICK {nick}")).unwrap();
+        h.send(c, &format!("USER {nick} 0 * :{nick}")).unwrap();
+        h.send(c, "CAP END").unwrap();
+        h.queue(c).unwrap().clear();
+    }
+    // A NUL in a key parses, but could not be written out again.
+    h.send("a", "@+bad\0key=1;+ok=2 TAGMSG bob").unwrap();
+    let got: Vec<String> = h.queue("b").unwrap().drain(..).collect();
+    assert_eq!(
+        got,
+        ["@msgid=6b49d200-1;+ok=2 :alice!~alice@192.0.2.1 TAGMSG bob"]
+    );
 }
