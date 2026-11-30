@@ -1,0 +1,498 @@
+//! The tokio driver for `sanircd-core`.
+//!
+//! One task per connection does everything that needs no shared state:
+//! framing, the UTF-8 check, length limits, parsing, a read rate limit
+//! (fakelag) and writing. A single core task owns the [`Server`], feeds it
+//! inputs one at a time and carries out its outputs. See
+//! `docs/server/design.md`.
+
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
+
+use sanircd_core::proto::{LineBuffer, Message, ParseError};
+use sanircd_core::{ClientId, Output, Server, Time};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, mpsc};
+
+/// Lines queued for one client before it counts as not keeping up.
+const SENDQ_LINES: usize = 1024;
+/// The framer's hard cap: tags (8191) plus a message (512). Longer lines are
+/// dropped by the framer.
+const FRAME_MAX: usize = 8191 + 512;
+/// The message without tags, CRLF excluded.
+const MAX_BODY: usize = 510;
+/// Tags from a client, `@` and the space after them included.
+const MAX_CLIENT_TAGS: usize = 4096;
+/// Fakelag: a burst of this many lines…
+const FAKELAG_BURST: f64 = 10.0;
+/// …then this many per second.
+const FAKELAG_RATE: f64 = 2.0;
+/// Stop reading while this many lines wait for fakelag.
+const PENDING_MAX: usize = 32;
+/// How long shutdown waits for connections to write their last lines.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+fn now() -> Time {
+    let unix = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    Time {
+        instant: Instant::now(),
+        unix,
+    }
+}
+
+/// Bound listening sockets, ready to [`serve`](Listeners::serve).
+pub struct Listeners(Vec<TcpListener>);
+
+/// Bind every address (port 0 picks a free port; see
+/// [`Listeners::local_addrs`]).
+pub async fn bind(addrs: &[SocketAddr]) -> io::Result<Listeners> {
+    let mut listeners = Vec::new();
+    for addr in addrs {
+        listeners.push(TcpListener::bind(addr).await?);
+    }
+    Ok(Listeners(listeners))
+}
+
+impl Listeners {
+    pub fn local_addrs(&self) -> io::Result<Vec<SocketAddr>> {
+        self.0.iter().map(TcpListener::local_addr).collect()
+    }
+
+    /// Accept connections and run `server` until `shutdown` completes. Then
+    /// every client gets `ERROR` and a moment to receive it.
+    pub async fn serve(self, server: Server, shutdown: impl Future<Output = ()>) {
+        let (tx, rx) = mpsc::channel::<Input>(4096);
+        let (alive_tx, mut alive_rx) = mpsc::channel::<()>(1);
+        let next_id = Arc::new(AtomicU64::new(1));
+        let accepting: Vec<_> = self
+            .0
+            .into_iter()
+            .map(|l| {
+                tokio::spawn(accept_loop(
+                    l,
+                    tx.clone(),
+                    Arc::clone(&next_id),
+                    alive_tx.clone(),
+                ))
+            })
+            .collect();
+        drop(tx);
+
+        core_loop(server, rx, shutdown).await;
+
+        for task in accepting {
+            task.abort();
+        }
+        drop(alive_tx);
+        // Every connection task holds a sender: `None` once all have ended.
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, alive_rx.recv()).await;
+    }
+}
+
+/// The core task's view of a connection.
+struct Conn {
+    out: mpsc::Sender<Out>,
+    /// Ends the connection at once, without writing what is queued.
+    kill: Arc<Notify>,
+}
+
+/// From the core task to a connection task.
+enum Out {
+    Line(Arc<[u8]>),
+    /// Close after writing everything before this.
+    Close,
+}
+
+/// From the connection tasks to the core task.
+enum Input {
+    Connected {
+        id: ClientId,
+        addr: SocketAddr,
+        conn: Conn,
+    },
+    Line {
+        id: ClientId,
+        line: Line,
+    },
+    Disconnected {
+        id: ClientId,
+        reason: String,
+    },
+}
+
+/// One received line, checked and parsed.
+enum Line {
+    Message(Message),
+    TooLong,
+    UnknownCommand(String),
+}
+
+async fn accept_loop(
+    listener: TcpListener,
+    tx: mpsc::Sender<Input>,
+    next_id: Arc<AtomicU64>,
+    alive: mpsc::Sender<()>,
+) {
+    loop {
+        let (stream, addr) = match listener.accept().await {
+            Ok(accepted) => accepted,
+            Err(e) => {
+                // Usually out of file descriptors: don't spin.
+                log::warn!("accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let id = ClientId(next_id.fetch_add(1, Ordering::Relaxed));
+        let (out_tx, out_rx) = mpsc::channel(SENDQ_LINES);
+        let kill = Arc::new(Notify::new());
+        let conn = Conn {
+            out: out_tx,
+            kill: Arc::clone(&kill),
+        };
+        // Sent before the connection task starts, so it is the first input
+        // for this id.
+        if tx.send(Input::Connected { id, addr, conn }).await.is_err() {
+            return;
+        }
+        tokio::spawn(connection(
+            stream,
+            id,
+            tx.clone(),
+            out_rx,
+            kill,
+            alive.clone(),
+        ));
+    }
+}
+
+async fn core_loop(
+    mut server: Server,
+    mut rx: mpsc::Receiver<Input>,
+    shutdown: impl Future<Output = ()>,
+) {
+    let mut conns: HashMap<ClientId, Conn> = HashMap::new();
+    let mut shutdown = std::pin::pin!(shutdown);
+    loop {
+        let deadline = server.next_deadline();
+        let timer = async {
+            match deadline {
+                Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = &mut shutdown => {
+                log::info!("shutting down");
+                server.shutdown("Server shutting down");
+                flush(&mut server, &mut conns);
+                return;
+            }
+            input = rx.recv() => match input {
+                Some(input) => handle(&mut server, &mut conns, input),
+                None => return,
+            },
+            () = timer => server.timeout(now()),
+        }
+        flush(&mut server, &mut conns);
+    }
+}
+
+fn handle(server: &mut Server, conns: &mut HashMap<ClientId, Conn>, input: Input) {
+    match input {
+        Input::Connected { id, addr, conn } => {
+            log::info!("#{}: connection from {addr}", id.0);
+            conns.insert(id, conn);
+            server.connected(id, addr.ip(), now());
+        }
+        Input::Line { id, line } => match line {
+            Line::Message(msg) => server.message(id, msg, now()),
+            Line::TooLong => server.input_too_long(id, now()),
+            Line::UnknownCommand(token) => server.unknown_command(id, &token, now()),
+        },
+        Input::Disconnected { id, reason } => {
+            // Not in `conns` when the server closed it first.
+            if conns.remove(&id).is_some() {
+                log::info!("#{}: closed: {reason}", id.0);
+                server.disconnected(id, &reason, now());
+            }
+        }
+    }
+}
+
+/// Carry out the server's outputs. A client whose queue is full is cut off
+/// at once ("SendQ exceeded").
+fn flush(server: &mut Server, conns: &mut HashMap<ClientId, Conn>) {
+    while let Some(out) = server.poll_output() {
+        match out {
+            Output::Send { to, line } => {
+                let Some(conn) = conns.get(&to) else {
+                    continue;
+                };
+                if let Err(mpsc::error::TrySendError::Full(_)) = conn.out.try_send(Out::Line(line))
+                {
+                    let conn = conns.remove(&to).expect("present");
+                    conn.kill.notify_one();
+                    log::info!("#{}: SendQ exceeded", to.0);
+                    server.disconnected(to, "SendQ exceeded", now());
+                }
+            }
+            Output::Close { client } => {
+                if let Some(conn) = conns.remove(&client)
+                    && conn.out.try_send(Out::Close).is_err()
+                {
+                    conn.kill.notify_one();
+                }
+            }
+            Output::Log(text) => log::info!("{text}"),
+        }
+    }
+}
+
+/// Fakelag: a token bucket. Lines beyond the burst wait instead of being
+/// refused, so a flooding client only slows itself down.
+struct Fakelag {
+    tokens: f64,
+    last: Instant,
+}
+
+impl Fakelag {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: FAKELAG_BURST,
+            last: now,
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.tokens = (self.tokens + elapsed * FAKELAG_RATE).min(FAKELAG_BURST);
+        self.last = now;
+    }
+
+    fn take(&mut self, now: Instant) -> bool {
+        self.refill(now);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// When the next line may go.
+    fn ready_at(&self) -> Instant {
+        if self.tokens >= 1.0 {
+            self.last
+        } else {
+            self.last + Duration::from_secs_f64((1.0 - self.tokens) / FAKELAG_RATE)
+        }
+    }
+}
+
+/// Check one framed line: `Err(position)` of the first invalid UTF-8 byte
+/// (1-based), `Ok(None)` for a line to drop silently.
+fn classify(line: &[u8]) -> Result<Option<Line>, usize> {
+    let text = std::str::from_utf8(line).map_err(|e| e.valid_up_to() + 1)?;
+    let (tags_len, body) = match text.strip_prefix('@') {
+        Some(rest) => match rest.split_once(' ') {
+            Some((tags, body)) => (tags.len() + 2, body.trim_start_matches(' ')),
+            None => (text.len(), ""),
+        },
+        None => (0, text),
+    };
+    if tags_len > MAX_CLIENT_TAGS || body.len() > MAX_BODY {
+        return Ok(Some(Line::TooLong));
+    }
+    match Message::parse(line) {
+        Ok(mut msg) => {
+            // The server always uses the client's real source.
+            msg.source = None;
+            Ok(Some(Line::Message(msg)))
+        }
+        Err(ParseError::InvalidCommand) => {
+            let mut words = body.split(' ').filter(|w| !w.is_empty());
+            let mut token = words.next().unwrap_or_default();
+            if token.starts_with(':') {
+                token = words.next().unwrap_or_default();
+            }
+            Ok(Some(Line::UnknownCommand(token.to_string())))
+        }
+        Err(ParseError::Empty | ParseError::MissingCommand) => Ok(None),
+    }
+}
+
+async fn write_line(w: &mut BufWriter<OwnedWriteHalf>, line: &[u8]) -> io::Result<()> {
+    w.write_all(line).await
+}
+
+async fn connection(
+    stream: TcpStream,
+    id: ClientId,
+    tx: mpsc::Sender<Input>,
+    mut out: mpsc::Receiver<Out>,
+    kill: Arc<Notify>,
+    _alive: mpsc::Sender<()>,
+) {
+    let (mut rd, wr) = stream.into_split();
+    let mut wr = BufWriter::new(wr);
+    let mut frames = LineBuffer::with_max_len(FRAME_MAX);
+    let mut overflows = 0;
+    let mut pending: VecDeque<Line> = VecDeque::new();
+    let mut lag = Fakelag::new(Instant::now());
+    let mut buf = vec![0u8; 4096];
+
+    let reason: String = loop {
+        let wake = (!pending.is_empty()).then(|| lag.ready_at());
+        let fakelag = async {
+            match wake {
+                Some(t) => tokio::time::sleep_until(tokio::time::Instant::from_std(t)).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            () = kill.notified() => break "Killed".into(),
+            read = rd.read(&mut buf), if pending.len() < PENDING_MAX => {
+                let n = match read {
+                    Ok(0) => break "Connection closed".into(),
+                    Ok(n) => n,
+                    Err(e) => break format!("Read error: {e}"),
+                };
+                frames.push(&buf[..n]);
+                let mut bad_utf8 = None;
+                while let Some(line) = frames.next_line() {
+                    match classify(&line) {
+                        Ok(Some(l)) => pending.push_back(l),
+                        Ok(None) => {}
+                        Err(at) => {
+                            bad_utf8 = Some(at);
+                            break;
+                        }
+                    }
+                }
+                while overflows < frames.overflows() {
+                    overflows += 1;
+                    pending.push_back(Line::TooLong);
+                }
+                if let Some(at) = bad_utf8 {
+                    // What came before the bad line still counts.
+                    for line in pending.drain(..) {
+                        let _ = tx.send(Input::Line { id, line }).await;
+                    }
+                    let error = format!("ERROR :Invalid UTF-8 at byte {at}\r\n");
+                    let _ = write_line(&mut wr, error.as_bytes()).await;
+                    let _ = wr.flush().await;
+                    let _ = wr.shutdown().await;
+                    break "Invalid UTF-8".into();
+                }
+                deliver(&mut pending, &mut lag, &tx, id).await;
+            }
+            () = fakelag => deliver(&mut pending, &mut lag, &tx, id).await,
+            first = out.recv() => {
+                let mut next = first;
+                let mut close = false;
+                let mut result = Ok(());
+                // Write everything queued, then flush once.
+                while let Some(item) = next {
+                    match item {
+                        Out::Line(line) => {
+                            if let Err(e) = write_line(&mut wr, &line).await {
+                                result = Err(e);
+                                break;
+                            }
+                        }
+                        Out::Close => {
+                            close = true;
+                            break;
+                        }
+                    }
+                    next = out.try_recv().ok();
+                }
+                if result.is_ok() {
+                    result = wr.flush().await;
+                }
+                if let Err(e) = result {
+                    break format!("Write error: {e}");
+                }
+                // A closed queue means the core task is gone.
+                if close || (out.is_closed() && out.is_empty()) {
+                    let _ = wr.shutdown().await;
+                    break "Closed by server".into();
+                }
+            }
+        }
+    };
+    // Ignored by the core when it closed the connection itself.
+    let _ = tx.send(Input::Disconnected { id, reason }).await;
+}
+
+/// Pass on the lines fakelag allows now.
+async fn deliver(
+    pending: &mut VecDeque<Line>,
+    lag: &mut Fakelag,
+    tx: &mpsc::Sender<Input>,
+    id: ClientId,
+) {
+    let now = Instant::now();
+    while !pending.is_empty() && lag.take(now) {
+        let line = pending.pop_front().expect("not empty");
+        if tx.send(Input::Line { id, line }).await.is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(line: &[u8]) -> String {
+        match classify(line) {
+            Ok(Some(Line::Message(m))) => format!("msg {}", m.command),
+            Ok(Some(Line::TooLong)) => "too long".into(),
+            Ok(Some(Line::UnknownCommand(t))) => format!("unknown {t}"),
+            Ok(None) => "dropped".into(),
+            Err(at) => format!("utf8 {at}"),
+        }
+    }
+
+    #[test]
+    fn classifying() {
+        assert_eq!(kind(b"PRIVMSG #a :hi"), "msg PRIVMSG");
+        assert_eq!(kind(b":fake!x@y PRIVMSG #a :hi"), "msg PRIVMSG");
+        assert_eq!(kind(b"PRIVMSG #a :h\xffi"), "utf8 14");
+        assert_eq!(kind(b"@a=b"), "dropped");
+        assert_eq!(kind(b":src"), "dropped");
+        assert_eq!(kind(b"FO-O bar"), "unknown FO-O");
+        assert_eq!(kind(b":src FO-O bar"), "unknown FO-O");
+        let long = format!("PRIVMSG #a :{}", "x".repeat(500));
+        assert_eq!(kind(long.as_bytes()), "too long");
+        let tagged = format!("@t={} PRIVMSG #a :hi", "x".repeat(3000));
+        assert_eq!(kind(tagged.as_bytes()), "msg PRIVMSG");
+        let tagged = format!("@t={} PRIVMSG #a :hi", "x".repeat(5000));
+        assert_eq!(kind(tagged.as_bytes()), "too long");
+    }
+
+    #[test]
+    fn fakelag() {
+        let t0 = Instant::now();
+        let mut lag = Fakelag::new(t0);
+        for _ in 0..10 {
+            assert!(lag.take(t0));
+        }
+        assert!(!lag.take(t0));
+        assert_eq!(lag.ready_at(), t0 + Duration::from_millis(500));
+        assert!(lag.take(t0 + Duration::from_millis(500)));
+        assert!(!lag.take(t0 + Duration::from_millis(500)));
+    }
+}

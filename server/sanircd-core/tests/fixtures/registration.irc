@@ -1,0 +1,120 @@
+# CAP LS holds registration until CAP END. No capabilities are offered yet,
+# so every request is refused.
+config
+connect a 192.0.2.1
+a: CAP LS 302
+a< :irc.test CAP * LS :
+a: NICK alice
+a: USER alice 0 * :Alice Liddell
+a!
+a: CAP REQ :multi-prefix server-time
+a< :irc.test CAP alice NAK :multi-prefix server-time
+a: CAP LIST
+a< :irc.test CAP alice LIST :
+a: CAP END
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
+a< :irc.test 002 alice :Your host is irc.test, running version sanircd-test
+a< :irc.test 003 alice :This server was created 2027-01-15 08:00:00 UTC
+a< :irc.test 004 alice irc.test sanircd-test i bhiklmnostv bhklov
+a< :irc.test 005 alice AWAYLEN=200 CASEMAPPING=ascii CHANLIMIT=#:50 CHANMODES=b,k,l,imnst CHANNELLEN=50 CHANTYPES=# KICKLEN=255 MAXLIST=b:100 MODES=4 NETWORK=Test NICKLEN=30 PREFIX=(ohv)@%+ TARGMAX=JOIN:,KICK:,NAMES:,NOTICE:4,PART:,PRIVMSG:4,WHOIS:1 :are supported by this server
+a< :irc.test 005 alice TOPICLEN=390 USERLEN=10 UTF8ONLY :are supported by this server
+a< :irc.test 251 alice :There are 1 users and 0 invisible on 1 servers
+a< :irc.test 254 alice 0 :channels formed
+a< :irc.test 255 alice :I have 1 clients and 0 servers
+a< :irc.test 422 alice :MOTD File is missing
+a!
+a: CAP FOO
+a< :irc.test 410 alice FOO :Invalid CAP command
+# CAP after registration doesn't hold anything up.
+a: CAP LS
+a< :irc.test CAP alice LS :
+a: PING :are you there
+a< :irc.test PONG irc.test :are you there
+a: USER again 0 * :Again
+a< :irc.test 462 alice :You may not reregister
+a: PASS secret
+a< :irc.test 462 alice :You may not reregister
+a!
+
+# Without CAP: NICK and USER in either order. A MOTD and an untidy USER name.
+config motd=Hello there|Second line
+connect a 192.0.2.1
+a: USER b@d!user 0 * :Some One
+a!
+a: NICK Alice
+a< :irc.test 001 Alice :Welcome to the Test IRC Network Alice!~bduser@192.0.2.1
+a< :irc.test 002 Alice :Your host is irc.test, running version sanircd-test
+a< :irc.test 003 Alice :This server was created 2027-01-15 08:00:00 UTC
+a< :irc.test 004 Alice irc.test sanircd-test i bhiklmnostv bhklov
+a*
+a: MOTD
+a< :irc.test 375 Alice :- irc.test Message of the day -
+a< :irc.test 372 Alice :- Hello there
+a< :irc.test 372 Alice :- Second line
+a< :irc.test 376 Alice :End of /MOTD command.
+a!
+
+# Errors before registration.
+config
+connect a 192.0.2.1
+a: PRIVMSG bob :hi
+a< :irc.test 451 * :You have not registered
+a: JOIN #x
+a< :irc.test 451 * :You have not registered
+a: FOO bar
+a< :irc.test 421 * FOO :Unknown command
+a: USER alice
+a< :irc.test 461 * USER :Not enough parameters
+a: NICK
+a< :irc.test 431 * :No nickname given
+a: NICK 1alice
+a< :irc.test 432 * 1alice :Erroneous nickname
+a: NICK al!ce
+a< :irc.test 432 * al!ce :Erroneous nickname
+a: PING x
+a< :irc.test PONG irc.test :x
+a: PASS whatever
+a!
+a: NICK alice
+a: USER alice 0 * :Alice
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
+a*
+# Numerics from a client are unknown commands.
+a: 001 x
+a< :irc.test 421 alice 001 :Unknown command
+
+# A nick in use, compared case-insensitively; and too long for NICKLEN.
+config nicklen=9
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: NICK ALICE
+b< :irc.test 433 * ALICE :Nickname is already in use
+b: NICK abcdefghij
+b< :irc.test 432 * abcdefghij :Erroneous nickname
+b: NICK abcdefghi
+b: USER b 0 * :b
+b< :irc.test 001 abcdefghi :Welcome to the Test IRC Network abcdefghi!~b@192.0.2.2
+b*
+b: NICK alice
+b< :irc.test 433 abcdefghi alice :Nickname is already in use
+b!
+
+# QUIT: ERROR to the client, then the connection closes.
+config
+connect a 192.0.2.1
+register a alice
+a: QUIT :see you
+a< ERROR :Closing Link: 192.0.2.1 (Quit: see you)
+a!
+A: closed a
+# The nick is free again.
+connect b 192.0.2.2
+register b alice
+
+# QUIT before registration, without a reason.
+config
+connect a 192.0.2.1
+a: QUIT
+a< ERROR :Closing Link: 192.0.2.1 (Client Quit)
+A: closed a

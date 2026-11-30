@@ -1,0 +1,133 @@
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a: JOIN #pub
+a*
+b: JOIN #pub
+a*
+b*
+a: TOPIC #pub :public things
+a*
+b*
+b: JOIN #sec
+b*
+b: MODE #sec +s
+b*
+# carol is invisible.
+c: MODE carol +i
+c*
+
+# NAMES: secret channels and invisible users are hidden from outsiders.
+c: JOIN #pub
+a*
+b*
+c*
+a: NAMES #pub,#sec,#none
+a< :irc.test 353 alice = #pub :@alice bob carol
+a< :irc.test 366 alice #pub :End of /NAMES list
+a< :irc.test 366 alice #sec :End of /NAMES list
+a< :irc.test 366 alice #none :End of /NAMES list
+a!
+b: NAMES #sec
+b< :irc.test 353 bob @ #sec :@bob
+b< :irc.test 366 bob #sec :End of /NAMES list
+c: PART #pub
+a*
+b*
+c*
+connect d 192.0.2.4
+register d dave
+d: NAMES #pub
+d< :irc.test 353 dave = #pub :@alice bob
+d< :irc.test 366 dave #pub :End of /NAMES list
+d: NAMES
+d< :irc.test 366 dave * :End of /NAMES list
+
+# LIST skips secret channels you're not in.
+d: LIST
+d< :irc.test 321 dave Channel :Users  Name
+d< :irc.test 322 dave #pub 2 :public things
+d< :irc.test 323 dave :End of /LIST
+b: LIST #SEC,#nothing
+b< :irc.test 321 bob Channel :Users  Name
+b< :irc.test 322 bob #sec 1 :
+b< :irc.test 323 bob :End of /LIST
+
+# WHO on a channel: flags H (here) or G (gone), plus the rank.
+b: AWAY :away for a bit
+b*
+d: WHO #pub
+d< :irc.test 352 dave #pub ~alice 192.0.2.1 irc.test alice H@ :0 alice
+d< :irc.test 352 dave #pub ~bob 192.0.2.2 irc.test bob G :0 bob
+d< :irc.test 315 dave #pub :End of WHO list
+d: WHO #sec
+d< :irc.test 315 dave #sec :End of WHO list
+# WHO with a mask skips invisible users you share no channel with...
+d: WHO *
+d< :irc.test 352 dave * ~alice 192.0.2.1 irc.test alice H :0 alice
+d< :irc.test 352 dave * ~bob 192.0.2.2 irc.test bob G :0 bob
+d< :irc.test 352 dave * ~dave 192.0.2.4 irc.test dave H :0 dave
+d< :irc.test 315 dave * :End of WHO list
+d: WHO *!*@192.0.2.?
+d< :irc.test 352 dave * ~alice 192.0.2.1 irc.test alice H :0 alice
+d< :irc.test 352 dave * ~bob 192.0.2.2 irc.test bob G :0 bob
+d< :irc.test 352 dave * ~dave 192.0.2.4 irc.test dave H :0 dave
+d< :irc.test 315 dave *!*@192.0.2.? :End of WHO list
+# ...but an exact nick finds them.
+d: WHO CAROL
+d< :irc.test 352 dave * ~carol 192.0.2.3 irc.test carol H :0 carol
+d< :irc.test 315 dave CAROL :End of WHO list
+d: WHO
+d< :irc.test 315 dave * :End of WHO list
+
+# WHOIS.
+T: +42s
+d: WHOIS bob
+d< :irc.test 311 dave bob ~bob 192.0.2.2 * :bob
+d< :irc.test 319 dave bob :#pub
+d< :irc.test 312 dave bob irc.test :sanircd-test
+d< :irc.test 301 dave bob :away for a bit
+d< :irc.test 317 dave bob 42 1800000000 :seconds idle, signon time
+d< :irc.test 318 dave bob :End of /WHOIS list
+b: WHOIS irc.test ALICE
+b< :irc.test 311 bob alice ~alice 192.0.2.1 * :alice
+b< :irc.test 319 bob alice :@#pub
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b< :irc.test 317 bob alice 42 1800000000 :seconds idle, signon time
+b< :irc.test 318 bob alice :End of /WHOIS list
+b: WHOIS bob
+b< :irc.test 311 bob bob ~bob 192.0.2.2 * :bob
+b< :irc.test 319 bob bob :#pub @#sec
+b*
+d: WHOIS nobody
+d< :irc.test 401 dave nobody :No such nick/channel
+d< :irc.test 318 dave nobody :End of /WHOIS list
+# Sending a message resets the idle time.
+d: PRIVMSG bob :hi
+d*
+b*
+T: +3s
+a: WHOIS dave
+a< :irc.test 311 alice dave ~dave 192.0.2.4 * :dave
+a< :irc.test 312 alice dave irc.test :sanircd-test
+a< :irc.test 317 alice dave 3 1800000000 :seconds idle, signon time
+a< :irc.test 318 alice dave :End of /WHOIS list
+
+# ISON and USERHOST.
+d: ISON alice NOBODY Bob
+d< :irc.test 303 dave :alice bob
+d: ISON nobody
+d< :irc.test 303 dave :
+d: USERHOST alice bob nobody
+d< :irc.test 302 dave :alice=+~alice@192.0.2.1 bob=-~bob@192.0.2.2
+
+# LUSERS counts invisible users apart.
+d: LUSERS
+d< :irc.test 251 dave :There are 3 users and 1 invisible on 1 servers
+d< :irc.test 254 dave 2 :channels formed
+d< :irc.test 255 dave :I have 4 clients and 0 servers
+d!

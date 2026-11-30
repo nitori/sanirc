@@ -1,0 +1,116 @@
+config modes=3 maxlist=2
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a: JOIN #m
+a*
+b: JOIN #m
+c: JOIN #m
+a*
+b*
+c*
+
+# Unranked members change nothing; one 482 per command.
+c: MODE #m +mv carol
+c< :irc.test 482 carol #m :You're not channel operator
+c!
+# Moderators give voice and ban, but don't grant moderator or set flags.
+a: MODE #m +h bob
+a< :alice!~alice@192.0.2.1 MODE #m +h bob
+b< :alice!~alice@192.0.2.1 MODE #m +h bob
+c< :alice!~alice@192.0.2.1 MODE #m +h bob
+b: MODE #m +vhm carol carol
+b< :irc.test 482 bob #m :You're not channel operator
+a< :bob!~bob@192.0.2.2 MODE #m +v carol
+b< :bob!~bob@192.0.2.2 MODE #m +v carol
+c< :bob!~bob@192.0.2.2 MODE #m +v carol
+# Ranks stack; NAMES shows the highest.
+a: MODE #m +v bob
+a*
+b*
+c*
+a: NAMES #m
+a< :irc.test 353 alice = #m :@alice %bob +carol
+a< :irc.test 366 alice #m :End of /NAMES list
+# Setting what is already set is not repeated.
+a: MODE #m +v carol
+a!
+
+# Operators can take operator from each other.
+a: MODE #m +o carol
+a*
+b*
+c*
+c: MODE #m -o alice
+a< :carol!~carol@192.0.2.3 MODE #m -o alice
+b< :carol!~carol@192.0.2.3 MODE #m -o alice
+c< :carol!~carol@192.0.2.3 MODE #m -o alice
+
+# Targets that aren't there.
+c: MODE #m +o nobody
+c< :irc.test 401 carol nobody :No such nick/channel
+connect d 192.0.2.4
+register d dave
+c: MODE #m +v dave
+c< :irc.test 441 carol dave #m :They aren't on that channel
+c: MODE #m +x
+c< :irc.test 472 carol x :is unknown mode char to me
+c!
+
+# At most MODES (3 here) changes with a parameter per command; flags don't count.
+c: MODE #m -vv+vvm bob carol alice bob
+a< :carol!~carol@192.0.2.3 MODE #m -vv+vm bob carol alice
+b< :carol!~carol@192.0.2.3 MODE #m -vv+vm bob carol alice
+c< :carol!~carol@192.0.2.3 MODE #m -vv+vm bob carol alice
+c!
+
+# Ban list, MAXLIST (2 here). Removing what isn't there does nothing.
+c: MODE #m +bbb x y z
+c< :irc.test 478 carol #m b :Channel list is full
+c< :carol!~carol@192.0.2.3 MODE #m +bb x!*@* y!*@*
+c!
+a< :carol!~carol@192.0.2.3 MODE #m +bb x!*@* y!*@*
+b*
+d: MODE #m b
+d< :irc.test 367 dave #m x!*@* carol!~carol@192.0.2.3 1800000000
+d< :irc.test 367 dave #m y!*@* carol!~carol@192.0.2.3 1800000000
+d< :irc.test 368 dave #m :End of channel ban list
+c: MODE #m -bb+b nothere x *@192.0.2.4
+c< :carol!~carol@192.0.2.3 MODE #m -b+b x!*@* *!*@192.0.2.4
+a*
+b*
+
+# The key is only shown to members.
+c: MODE #m -mb+kl y!*@* sesame 10
+c< :carol!~carol@192.0.2.3 MODE #m -mb+kl y!*@* sesame 10
+a*
+b*
+c: MODE #m
+c< :irc.test 324 carol #m +ntkl sesame 10
+c< :irc.test 329 carol #m 1800000000
+d: MODE #m
+d< :irc.test 324 dave #m +ntkl * 10
+d< :irc.test 329 dave #m 1800000000
+d: MODE #nowhere
+d< :irc.test 403 dave #nowhere :No such channel
+
+# User modes: only your own, only +i.
+d: MODE dave
+d< :irc.test 221 dave :+
+d: MODE dave +i
+d< :dave!~dave@192.0.2.4 MODE dave +i
+d: MODE dave +i
+d!
+d: MODE dave
+d< :irc.test 221 dave :+i
+d: MODE dave -i+x
+d< :irc.test 501 dave :Unknown MODE flag
+d< :dave!~dave@192.0.2.4 MODE dave -i
+d: MODE alice +i
+d< :irc.test 502 dave :Cant change mode for other users
+d: MODE nobody +i
+d< :irc.test 401 dave nobody :No such nick/channel
+d!

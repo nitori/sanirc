@@ -1,0 +1,160 @@
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+
+# The first to join creates the channel and becomes its operator.
+a: JOIN #Rust
+a< :alice!~alice@192.0.2.1 JOIN #Rust
+a< :irc.test 353 alice = #Rust :@alice
+a< :irc.test 366 alice #Rust :End of /NAMES list
+a!
+
+# Later joiners get no rank and everyone sees the JOIN. Names compare
+# case-insensitively; the first spelling is kept.
+b: JOIN #rust
+a< :bob!~bob@192.0.2.2 JOIN #Rust
+a!
+b< :bob!~bob@192.0.2.2 JOIN #Rust
+b< :irc.test 353 bob = #Rust :@alice bob
+b< :irc.test 366 bob #Rust :End of /NAMES list
+b!
+# Joining again does nothing.
+b: JOIN #RUST
+b!
+# New channels are +nt.
+b: MODE #rust
+b< :irc.test 324 bob #Rust +nt
+b< :irc.test 329 bob #Rust 1800000000
+
+# Not channel names.
+b: JOIN rust
+b< :irc.test 403 bob rust :No such channel
+b: JOIN #
+b< :irc.test 476 bob # :Bad Channel Mask
+b!
+
+# The topic is shown on join.
+a: TOPIC #rust :Welcome to Rust
+a< :alice!~alice@192.0.2.1 TOPIC #Rust :Welcome to Rust
+b< :alice!~alice@192.0.2.1 TOPIC #Rust :Welcome to Rust
+c: JOIN #rust
+a< :carol!~carol@192.0.2.3 JOIN #Rust
+b< :carol!~carol@192.0.2.3 JOIN #Rust
+c< :carol!~carol@192.0.2.3 JOIN #Rust
+c< :irc.test 332 carol #Rust :Welcome to Rust
+c< :irc.test 333 carol #Rust alice!~alice@192.0.2.1 1800000000
+c< :irc.test 353 carol = #Rust :@alice bob carol
+c< :irc.test 366 carol #Rust :End of /NAMES list
+c!
+c: PART #rust :off to lunch
+a< :carol!~carol@192.0.2.3 PART #Rust :off to lunch
+b< :carol!~carol@192.0.2.3 PART #Rust :off to lunch
+c< :carol!~carol@192.0.2.3 PART #Rust :off to lunch
+c: PART #rust
+c< :irc.test 442 carol #Rust :You're not on that channel
+c: PART #nowhere
+c< :irc.test 403 carol #nowhere :No such channel
+
+# Key.
+a: MODE #rust +k sesame
+a< :alice!~alice@192.0.2.1 MODE #Rust +k sesame
+b< :alice!~alice@192.0.2.1 MODE #Rust +k sesame
+c: JOIN #rust
+c< :irc.test 475 carol #Rust :Cannot join channel (+k)
+c: JOIN #rust wrong
+c< :irc.test 475 carol #Rust :Cannot join channel (+k)
+c: JOIN #rust sesame
+c< :carol!~carol@192.0.2.3 JOIN #Rust
+c*
+a< :carol!~carol@192.0.2.3 JOIN #Rust
+b< :carol!~carol@192.0.2.3 JOIN #Rust
+c: PART #rust
+a< :carol!~carol@192.0.2.3 PART #Rust
+b< :carol!~carol@192.0.2.3 PART #Rust
+c< :carol!~carol@192.0.2.3 PART #Rust
+
+# Limit.
+a: MODE #rust -k+l * 2
+a< :alice!~alice@192.0.2.1 MODE #Rust -k+l * 2
+b< :alice!~alice@192.0.2.1 MODE #Rust -k+l * 2
+c: JOIN #rust
+c< :irc.test 471 carol #Rust :Cannot join channel (+l)
+a: MODE #rust -l
+a< :alice!~alice@192.0.2.1 MODE #Rust -l
+b< :alice!~alice@192.0.2.1 MODE #Rust -l
+
+# Invite only: an invite gets in once.
+a: MODE #rust +i
+a< :alice!~alice@192.0.2.1 MODE #Rust +i
+b< :alice!~alice@192.0.2.1 MODE #Rust +i
+c: JOIN #rust
+c< :irc.test 473 carol #Rust :Cannot join channel (+i)
+b: INVITE carol #rust
+b< :irc.test 482 bob #Rust :You're not channel operator
+a: INVITE carol #rust
+a< :irc.test 341 alice carol #Rust
+c< :alice!~alice@192.0.2.1 INVITE carol #Rust
+c: JOIN #rust
+c< :carol!~carol@192.0.2.3 JOIN #Rust
+c*
+a< :carol!~carol@192.0.2.3 JOIN #Rust
+b< :carol!~carol@192.0.2.3 JOIN #Rust
+c: PART #rust
+a*
+b*
+c*
+c: JOIN #rust
+c< :irc.test 473 carol #Rust :Cannot join channel (+i)
+
+# Ban, as a nick that is completed to a mask; unbanned with any case.
+a: MODE #rust -i+b carol
+a< :alice!~alice@192.0.2.1 MODE #Rust -i+b carol!*@*
+b< :alice!~alice@192.0.2.1 MODE #Rust -i+b carol!*@*
+c: JOIN #rust
+c< :irc.test 474 carol #Rust :Cannot join channel (+b)
+a: MODE #rust -b CAROL!*@*
+a< :alice!~alice@192.0.2.1 MODE #Rust -b carol!*@*
+b< :alice!~alice@192.0.2.1 MODE #Rust -b carol!*@*
+c: JOIN #rust
+c< :carol!~carol@192.0.2.3 JOIN #Rust
+a*
+b*
+c*
+
+# JOIN 0 leaves every channel; an emptied channel is gone.
+c: JOIN #other
+c< :carol!~carol@192.0.2.3 JOIN #other
+c< :irc.test 353 carol = #other :@carol
+c< :irc.test 366 carol #other :End of /NAMES list
+c: JOIN 0
+c< :carol!~carol@192.0.2.3 PART #Rust
+c< :carol!~carol@192.0.2.3 PART #other
+c!
+a< :carol!~carol@192.0.2.3 PART #Rust
+b< :carol!~carol@192.0.2.3 PART #Rust
+c: MODE #other
+c< :irc.test 403 carol #other :No such channel
+
+# Several channels with keys; CHANLIMIT.
+config chanlimit=2
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+a: JOIN #a
+a*
+a: MODE #a +k one
+a*
+b: JOIN #a,#b,#c one
+b< :bob!~bob@192.0.2.2 JOIN #a
+b< :irc.test 353 bob = #a :@alice bob
+b< :irc.test 366 bob #a :End of /NAMES list
+b< :bob!~bob@192.0.2.2 JOIN #b
+b< :irc.test 353 bob = #b :@bob
+b< :irc.test 366 bob #b :End of /NAMES list
+b< :irc.test 405 bob #c :You have joined too many channels
+b!

@@ -69,7 +69,7 @@ privileges are ranked; each rank can do everything the ranks below it can:
 
 | Rank | Prefix | Mode | Can |
 |---|---|---|---|
-| Operator | `@` | `o` | Everything: all channel modes, grant or remove any rank, kick anyone below operator. |
+| Operator | `@` | `o` | Everything: all channel modes, grant or remove any rank, kick anyone (other operators included). |
 | Moderator (half-op) | `%` | `h` | Kick and ban users without a rank or with voice, give and take voice, set the topic when it is locked, invite. |
 | Voice | `+` | `v` | Speak when the channel is moderated. |
 
@@ -251,8 +251,9 @@ Not implemented in the first milestones, but the design keeps these doors open:
 ## Code layout
 
 The server's crates live in `server/` of the shared workspace, next to `client/` and `shared/`, with the same
-conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). So far only the
-`sanircd` binary exists, as a placeholder.
+conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). `sanircd-core`,
+`sanircd-net` and `sanircd` exist. `sanircd-config` doesn't yet: until it does, the binary takes
+command-line flags (`--listen`, `--name`, `--network`, `--motd`).
 
 | Crate | Folder | Role |
 |---|---|---|
@@ -292,6 +293,10 @@ swappable.
 | M3 | First custom capability | One small custom capability specified, implemented in sanircd and sanirc, to prove the extension path end to end. |
 | M4 | Operators | OPER, KILL, server notices, config reload (including `CAP NEW`/`DEL`), connection and flood limits tuned. |
 | Later | | Accounts, SASL, built-in services, persistence, `chathistory`, `draft/multiline`, `draft/read-marker`, `MONITOR`, WHOX, ban and invite exceptions, owner and admin ranks. |
+
+**Status:** M1 is done. M0 is done except TLS and the config file (command-line flags for now). Per-IP
+connection limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines,
+then 2 per second).
 
 ## Open questions
 

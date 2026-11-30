@@ -1,0 +1,10 @@
+[package]
+name = "sanircd-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sanirc-proto = { version = "0.1.0", path = "../../shared/sanirc-proto" }
+
+[lints]
+workspace = true

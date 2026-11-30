@@ -1,0 +1,15 @@
+[package]
+name = "sanircd-net"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+log = "0.4.35"
+sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

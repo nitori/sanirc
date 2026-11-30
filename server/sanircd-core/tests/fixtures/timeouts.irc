@@ -1,0 +1,55 @@
+# Registration must complete within 60 s.
+config
+connect a 192.0.2.1
+a: NICK alice
+T: +59s
+A: open a
+T: +1s
+a< ERROR :Closing Link: 192.0.2.1 (Registration timed out)
+a!
+A: closed a
+
+# After 120 s of silence the server pings; an answer resets the timer.
+config
+connect a 192.0.2.1
+register a alice
+T: +119s
+a!
+T: +1s
+a< :irc.test PING irc.test
+a!
+a: PONG :irc.test
+T: +119s
+a!
+T: +1s
+a< :irc.test PING irc.test
+# Anything received counts as an answer.
+a: PRIVMSG nobody :x
+a*
+T: +120s
+a< :irc.test PING irc.test
+
+# No answer within another 120 s: ping timeout, with a QUIT to the channels.
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+a: JOIN #x
+b: JOIN #x
+a*
+b*
+T: +100s
+b: PING :keepalive
+b*
+T: +20s
+a< :irc.test PING irc.test
+T: +100s
+b< :irc.test PING irc.test
+b: PONG irc.test
+T: +20s
+a< ERROR :Closing Link: 192.0.2.1 (Ping timeout: 240 seconds)
+A: closed a
+b< :alice!~alice@192.0.2.1 QUIT :Ping timeout: 240 seconds
+b!
+A: open b

@@ -3,7 +3,8 @@
 One repository and one Cargo workspace for two programs that share code:
 
 - **sanirc**, a desktop IRC client with a [GPUI](https://gpui.rs/) user interface.
-- **sanircd**, an IRC server (early stage: so far only a placeholder binary).
+- **sanircd**, an IRC server (early stage: channels and messages work; plaintext only, command-line flags
+  instead of a config file, no IRCv3 capabilities yet).
 
 Both keep their protocol logic in a sans-IO core that never touches sockets, clocks or runtimes, so it can be
 tested on its own.
@@ -84,7 +85,12 @@ Main modules in the GUI app (`client/sanirc/src/`):
 
 | Crate | Role |
 |---|---|
-| `sanircd` | The server binary. For now it only prints a greeting. The planned crates are listed in `docs/server/design.md`. |
+| `sanircd-core` | Sans-IO server (`Server`): clients, nicks, channels, the command, rank and mode tables, replies, timers. Tested with scripts in `tests/fixtures/*.irc`. |
+| `sanircd-net` | Tokio driver: listeners, one task per connection (framing, UTF-8 check, length limits, fakelag, send queue), the core task, shutdown. |
+| `sanircd` | The server binary: command-line flags, logging to stderr (`$SANIRCD_LOG`), Ctrl-C shuts down. `sanircd-config` is still to come (see `docs/server/design.md`). |
+
+Run it locally with `cargo run -p sanircd -- --listen 127.0.0.1:6667` and connect with
+`cargo run -p sanirc-cli -- 127.0.0.1 --plain --nick alice --join '#test'`.
 
 ## Rules
 

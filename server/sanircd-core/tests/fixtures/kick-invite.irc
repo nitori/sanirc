@@ -1,0 +1,117 @@
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+connect d 192.0.2.4
+register d dave
+a: JOIN #k
+a*
+b: JOIN #k
+c: JOIN #k
+a*
+b*
+c*
+a: MODE #k +hv bob carol
+a*
+b*
+c*
+
+# Unranked and voiced members can't kick.
+c: KICK #k bob
+c< :irc.test 482 carol #k :You're not channel operator
+# Moderators kick unranked and voiced members, not their equals or operators.
+b: KICK #k carol :behave
+a< :bob!~bob@192.0.2.2 KICK #k carol :behave
+b< :bob!~bob@192.0.2.2 KICK #k carol :behave
+c< :bob!~bob@192.0.2.2 KICK #k carol :behave
+b: KICK #k alice
+b< :irc.test 482 bob #k :You're not channel operator
+c: JOIN #k
+a*
+b*
+c*
+a: MODE #k +h carol
+a*
+b*
+c*
+b: KICK #k carol
+b< :irc.test 482 bob #k :You're not channel operator
+# Operators kick anyone, operators included. Without a reason, the
+# kicker's nick is the reason. Several targets at once.
+a: MODE #k +o carol
+a*
+b*
+c*
+a: KICK #k carol,bob,dave,nobody
+a< :alice!~alice@192.0.2.1 KICK #k carol :alice
+a< :alice!~alice@192.0.2.1 KICK #k bob :alice
+a< :irc.test 441 alice dave #k :They aren't on that channel
+a< :irc.test 441 alice nobody #k :They aren't on that channel
+a!
+b< :alice!~alice@192.0.2.1 KICK #k carol :alice
+b< :alice!~alice@192.0.2.1 KICK #k bob :alice
+b!
+c< :alice!~alice@192.0.2.1 KICK #k carol :alice
+c!
+d!
+a: NAMES #k
+a< :irc.test 353 alice = #k :@alice
+a< :irc.test 366 alice #k :End of /NAMES list
+d: KICK #k alice
+d< :irc.test 442 dave #k :You're not on that channel
+d: KICK #none alice
+d< :irc.test 403 dave #none :No such channel
+d: KICK #k
+d< :irc.test 461 dave KICK :Not enough parameters
+# Kicking yourself out of an otherwise empty channel removes it.
+a: KICK #k alice
+a< :alice!~alice@192.0.2.1 KICK #k alice :alice
+a: MODE #k
+a< :irc.test 403 alice #k :No such channel
+
+# INVITE without +i: any member may invite.
+b: JOIN #i
+b*
+b: INVITE carol #i
+b< :irc.test 341 bob carol #i
+c< :bob!~bob@192.0.2.2 INVITE carol #i
+c: JOIN #i
+b*
+c*
+b: INVITE carol #i
+b< :irc.test 443 bob carol #i :is already on channel
+b: INVITE nobody #i
+b< :irc.test 401 bob nobody :No such nick/channel
+b: INVITE dave #none
+b< :irc.test 403 bob #none :No such channel
+d: INVITE alice #i
+d< :irc.test 442 dave #i :You're not on that channel
+# The invited user's away message goes back to the inviter.
+d: AWAY :brb
+d*
+b: INVITE dave #i
+b< :irc.test 341 bob dave #i
+b< :irc.test 301 bob dave :brb
+d< :bob!~bob@192.0.2.2 INVITE dave #i
+# An invite doesn't get past a ban.
+b: MODE #i +b dave
+b*
+c*
+d: JOIN #i
+d< :irc.test 474 dave #i :Cannot join channel (+b)
+# A quit drops pending invites.
+b: MODE #i -b+i dave
+b*
+c*
+b: INVITE alice #i
+b*
+a*
+a: QUIT
+a*
+connect e 192.0.2.5
+register e alice
+e: JOIN #i
+e< :irc.test 473 alice #i :Cannot join channel (+i)

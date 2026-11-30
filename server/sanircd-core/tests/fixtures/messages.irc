@@ -1,0 +1,117 @@
+config targets=2
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a: JOIN #m
+a*
+b: JOIN #m
+a*
+b*
+
+# To a channel: every member but the sender. Text is always trailing.
+a: PRIVMSG #M :hello everyone
+b< :alice!~alice@192.0.2.1 PRIVMSG #m :hello everyone
+a!
+a: NOTICE #m hi
+b< :alice!~alice@192.0.2.1 NOTICE #m :hi
+a!
+
+# To a user, by any case of their nick.
+c: PRIVMSG ALICE :psst
+a< :carol!~carol@192.0.2.3 PRIVMSG alice :psst
+c!
+
+# +n: outsiders can't send; -n: they can.
+c: PRIVMSG #m :let me in
+c< :irc.test 404 carol #m :Cannot send to channel
+a: MODE #m -n
+a*
+b*
+c: PRIVMSG #m :from outside
+a< :carol!~carol@192.0.2.3 PRIVMSG #m :from outside
+b< :carol!~carol@192.0.2.3 PRIVMSG #m :from outside
+
+# +m: only voice and up.
+a: MODE #m +m
+a*
+b*
+b: PRIVMSG #m :can I talk
+b< :irc.test 404 bob #m :Cannot send to channel
+a: MODE #m +v bob
+a*
+b*
+b: PRIVMSG #m :yes
+a< :bob!~bob@192.0.2.2 PRIVMSG #m :yes
+a: MODE #m -mv bob
+a*
+b*
+
+# Banned members can't speak unless voiced.
+a: MODE #m +b bob
+a*
+b*
+b: PRIVMSG #m :still here
+b< :irc.test 404 bob #m :Cannot send to channel
+a: MODE #m +v bob
+a*
+b*
+b: PRIVMSG #m :voiced
+a< :bob!~bob@192.0.2.2 PRIVMSG #m :voiced
+a: MODE #m -bv bob!*@* bob
+a*
+b*
+
+# Several targets, at most TARGMAX (2 here).
+c: PRIVMSG alice,#m,bob :to all
+c< :irc.test 407 carol bob :Too many recipients
+a< :carol!~carol@192.0.2.3 PRIVMSG alice :to all
+a< :carol!~carol@192.0.2.3 PRIVMSG #m :to all
+b< :carol!~carol@192.0.2.3 PRIVMSG #m :to all
+c!
+
+# Errors.
+c: PRIVMSG nobody :hi
+c< :irc.test 401 carol nobody :No such nick/channel
+c: PRIVMSG #nowhere :hi
+c< :irc.test 401 carol #nowhere :No such nick/channel
+c: PRIVMSG bob
+c< :irc.test 412 carol :No text to send
+c: PRIVMSG bob :
+c< :irc.test 412 carol :No text to send
+c: PRIVMSG
+c< :irc.test 411 carol :No recipient given (PRIVMSG)
+
+# NOTICE never gets an error reply.
+c: NOTICE nobody :hi
+c: NOTICE #nowhere :hi
+c: NOTICE bob
+c: NOTICE
+c: MODE #m +n
+c*
+a: MODE #m +n
+a*
+b*
+c: NOTICE #m :let me in
+c!
+
+# Away: PRIVMSG tells the sender, NOTICE doesn't.
+b: AWAY :gone fishing
+b< :irc.test 306 bob :You have been marked as being away
+c: PRIVMSG bob :are you there
+b< :carol!~carol@192.0.2.3 PRIVMSG bob :are you there
+c< :irc.test 301 carol bob :gone fishing
+c: NOTICE bob :are you there
+b< :carol!~carol@192.0.2.3 NOTICE bob :are you there
+c!
+b: AWAY
+b< :irc.test 305 bob :You are no longer marked as being away
+c: PRIVMSG bob :back?
+b< :carol!~carol@192.0.2.3 PRIVMSG bob :back?
+c!
+
+# Text too long for one line with the sender's prefix is cut to fit 512 bytes.
+c: PRIVMSG bob :0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789XYZ
+b< :carol!~carol@192.0.2.3 PRIVMSG bob :01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012

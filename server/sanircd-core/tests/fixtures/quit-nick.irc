@@ -1,0 +1,72 @@
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+connect d 192.0.2.4
+register d dave
+a: JOIN #one,#two
+b: JOIN #one,#two
+c: JOIN #two
+a*
+b*
+c*
+
+# A nick change goes to yourself and once to everyone sharing a channel.
+a: NICK Alicia
+a< :alice!~alice@192.0.2.1 NICK Alicia
+b< :alice!~alice@192.0.2.1 NICK Alicia
+c< :alice!~alice@192.0.2.1 NICK Alicia
+a!
+b!
+c!
+d!
+# Only the case changes: fine, it's your own nick.
+a: NICK ALICIA
+a< :Alicia!~alice@192.0.2.1 NICK ALICIA
+b*
+c*
+# The same nick again: nothing happens.
+a: NICK ALICIA
+a!
+# The old nick is free, the new one taken.
+d: NICK alice
+d< :dave!~dave@192.0.2.4 NICK alice
+d: NICK alicia
+d< :irc.test 433 alice alicia :Nickname is already in use
+b: PRIVMSG alicia :found you
+a< :bob!~bob@192.0.2.2 PRIVMSG ALICIA :found you
+
+# A QUIT goes once to everyone sharing a channel, not to others.
+a: QUIT :bye all
+a< ERROR :Closing Link: 192.0.2.1 (Quit: bye all)
+b< :ALICIA!~alice@192.0.2.1 QUIT :Quit: bye all
+c< :ALICIA!~alice@192.0.2.1 QUIT :Quit: bye all
+b!
+c!
+d!
+b: NAMES #two
+b< :irc.test 353 bob = #two :bob carol
+b< :irc.test 366 bob #two :End of /NAMES list
+
+# A lost connection: QUIT with the reason, no ERROR.
+closed c Connection reset by peer
+b< :carol!~carol@192.0.2.3 QUIT :Connection reset by peer
+c!
+b: NAMES #two
+b< :irc.test 353 bob = #two :bob
+b< :irc.test 366 bob #two :End of /NAMES list
+
+# Shutdown: ERROR to everyone.
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+b: NICK bob
+shutdown Server shutting down
+a< ERROR :Closing Link: 192.0.2.1 (Server shutting down)
+b< ERROR :Closing Link: 192.0.2.2 (Server shutting down)
+A: closed a
+A: closed b

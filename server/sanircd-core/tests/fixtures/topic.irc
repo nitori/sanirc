@@ -1,0 +1,57 @@
+config
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+connect c 192.0.2.3
+register c carol
+a: JOIN #t
+a*
+b: JOIN #t
+a*
+b*
+
+b: TOPIC #t
+b< :irc.test 331 bob #t :No topic is set
+# +t: only moderators and up set the topic.
+b: TOPIC #t :mine now
+b< :irc.test 482 bob #t :You're not channel operator
+a: MODE #t +h bob
+a< :alice!~alice@192.0.2.1 MODE #t +h bob
+b< :alice!~alice@192.0.2.1 MODE #t +h bob
+b: TOPIC #t :mine now
+a< :bob!~bob@192.0.2.2 TOPIC #t :mine now
+b< :bob!~bob@192.0.2.2 TOPIC #t :mine now
+# Outsiders can read it, but not set it.
+c: TOPIC #t
+c< :irc.test 332 carol #t :mine now
+c< :irc.test 333 carol #t bob!~bob@192.0.2.2 1800000000
+c: TOPIC #t :hijack
+c< :irc.test 442 carol #t :You're not on that channel
+c: TOPIC #none
+c< :irc.test 403 carol #none :No such channel
+
+# -t: anyone in the channel. An empty topic clears it.
+a: MODE #t -th bob
+a< :alice!~alice@192.0.2.1 MODE #t -th bob
+b< :alice!~alice@192.0.2.1 MODE #t -th bob
+T: +30s
+b: TOPIC #t :
+a< :bob!~bob@192.0.2.2 TOPIC #t :
+b< :bob!~bob@192.0.2.2 TOPIC #t :
+b: TOPIC #t
+b< :irc.test 331 bob #t :No topic is set
+b: TOPIC #t :a b c
+a< :bob!~bob@192.0.2.2 TOPIC #t :a b c
+b< :bob!~bob@192.0.2.2 TOPIC #t :a b c
+a: TOPIC #t
+a< :irc.test 332 alice #t :a b c
+a< :irc.test 333 alice #t bob!~bob@192.0.2.2 1800000030
+
+# Secret channels hide their topic from outsiders.
+a: MODE #t +s
+a*
+b*
+c: TOPIC #t
+c< :irc.test 442 carol #t :You're not on that channel
+c!
