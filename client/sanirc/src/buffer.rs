@@ -34,6 +34,29 @@ pub enum BufferKind {
 
 pub use sanirc_text::LineKind;
 
+/// Whether a message of ours reached the server (`echo-message`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Delivery {
+    /// Delivered (or not ours, or no echo to wait for).
+    #[default]
+    Sent,
+    /// Shown before the server confirmed it; looks like a sent line.
+    Pending,
+    /// Still no echo a few seconds after sending: dimmed.
+    Late,
+    /// The server refused it: red.
+    Failed,
+    /// No answer came (disconnected, or given up): dimmed.
+    Unconfirmed,
+}
+
+impl Delivery {
+    /// Still waiting for the echo: such lines stay below everything else.
+    pub fn waiting(self) -> bool {
+        matches!(self, Delivery::Pending | Delivery::Late)
+    }
+}
+
 /// One displayed line: time, left column and body.
 #[derive(Clone, Debug)]
 pub struct Line {
@@ -50,6 +73,10 @@ pub struct Line {
     /// What the line is about, if it came from a text event; kept so the line
     /// can be re-rendered with other templates.
     pub event: Option<TextEvent>,
+    /// A message of ours sent with `echo-message`: the connection's id for
+    /// it, to find the line when the echo (or its refusal) comes.
+    pub echo: Option<u64>,
+    pub delivery: Delivery,
 }
 
 impl Line {
@@ -71,6 +98,8 @@ impl Line {
             prefix_color: None,
             highlight: false,
             event: None,
+            echo: None,
+            delivery: Delivery::Sent,
         }
     }
 
@@ -104,6 +133,13 @@ impl Line {
 
     pub fn highlighted(mut self, highlight: bool) -> Self {
         self.highlight = highlight;
+        self
+    }
+
+    /// A message of ours waiting for echo `id`.
+    pub fn pending(mut self, id: u64) -> Self {
+        self.echo = Some(id);
+        self.delivery = Delivery::Pending;
         self
     }
 
@@ -176,18 +212,63 @@ impl Buffer {
     /// Append a line. `visible`: the buffer is selected, so no activity is
     /// recorded. `seen`: it is also on screen and scrolled to the bottom in the
     /// focused window; otherwise the line may start a marker.
+    ///
+    /// Our messages still waiting for their echo stay at the end: other lines
+    /// go above them, since the server had them first. That way the order
+    /// becomes the server's once the echoes arrive.
     pub fn push(&mut self, line: Line, level: Activity, visible: bool, seen: bool) {
+        let ix = if line.delivery.waiting() {
+            self.lines.len()
+        } else {
+            self.settled_end()
+        };
         // A marker above the very first line would tell nothing.
         if !seen && self.marker.is_none() && !self.lines.is_empty() {
-            self.marker = Some(self.line_id(self.lines.len()));
+            self.marker = Some(self.line_id(ix));
         }
-        self.lines.push_back(line);
-        let n = self.lines.len();
-        self.list.splice(n - 1..n - 1, 1);
+        self.lines.insert(ix, line);
+        self.list.splice(ix..ix, 1);
         self.trim();
         if !visible {
             self.activity = self.activity.max(level);
         }
+    }
+
+    /// Where the lines waiting for their echo start (the end if none are).
+    fn settled_end(&self) -> usize {
+        let waiting = self
+            .lines
+            .iter()
+            .rev()
+            .take_while(|l| l.delivery.waiting())
+            .count();
+        self.lines.len() - waiting
+    }
+
+    /// The answer for our message `echo` came: mark its line. A line that is
+    /// no longer waiting leaves the end and goes just above the lines still
+    /// waiting, which is where the server put it. `time`: the server's.
+    /// Whether the line is here.
+    pub fn settle(&mut self, echo: u64, delivery: Delivery, time: Option<Timestamp>) -> bool {
+        let Some(ix) = self.lines.iter().rposition(|l| l.echo == Some(echo)) else {
+            return false;
+        };
+        let line = &mut self.lines[ix];
+        let was_waiting = line.delivery.waiting();
+        line.delivery = delivery;
+        if let Some(t) = time {
+            line.time = t;
+        }
+        if was_waiting && !delivery.waiting() {
+            let line = self.lines.remove(ix).expect("found above");
+            self.list.splice(ix..ix + 1, 0);
+            let at = self.settled_end();
+            self.lines.insert(at, line);
+            self.list.splice(at..at, 1);
+        } else {
+            self.list.splice(ix..ix + 1, 1);
+        }
+        true
     }
 
     pub fn clear(&mut self) {
@@ -234,5 +315,43 @@ impl Buffer {
                 sel.start = first;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(b: &Buffer) -> Vec<&str> {
+        b.lines.iter().map(|l| l.body.text()).collect()
+    }
+
+    #[test]
+    fn our_waiting_messages_stay_below_until_settled() {
+        let mut b = Buffer::new(BufferKind::Channel, b"#c".to_vec(), "#c");
+        let push = |b: &mut Buffer, line: Line| b.push(line, Activity::None, true, true);
+        push(&mut b, Line::event("a"));
+        push(&mut b, Line::event("mine 1").pending(1));
+        push(&mut b, Line::event("mine 2").pending(2));
+        // The server had it before ours.
+        push(&mut b, Line::event("theirs"));
+        assert_eq!(texts(&b), ["a", "theirs", "mine 1", "mine 2"]);
+        // Late: still waiting, still at the end.
+        assert!(b.settle(1, Delivery::Late, None));
+        assert_eq!(texts(&b), ["a", "theirs", "mine 1", "mine 2"]);
+        // Confirmed while 1 still waits: above it.
+        assert!(b.settle(2, Delivery::Sent, None));
+        assert_eq!(texts(&b), ["a", "theirs", "mine 2", "mine 1"]);
+        push(&mut b, Line::event("later"));
+        assert_eq!(texts(&b), ["a", "theirs", "mine 2", "later", "mine 1"]);
+        // Refused: no longer waiting, so new lines go below it.
+        assert!(b.settle(1, Delivery::Failed, None));
+        push(&mut b, Line::event("last"));
+        assert_eq!(
+            texts(&b),
+            ["a", "theirs", "mine 2", "later", "mine 1", "last"]
+        );
+        assert_eq!(b.lines[4].delivery, Delivery::Failed);
+        assert!(!b.settle(99, Delivery::Sent, None));
     }
 }

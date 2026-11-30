@@ -108,6 +108,19 @@ pub struct Network {
     pub replies: PendingReplies,
     /// The received line whose events are being routed (see `router::route`).
     pub last_raw: Option<Vec<u8>>,
+    /// Our messages shown before their echo, by echo id: where they go in
+    /// the chat log and history once settled (see `router`).
+    pub unconfirmed: std::collections::HashMap<u64, Unconfirmed>,
+}
+
+/// A message of ours waiting for its echo, for its log entry.
+#[derive(Debug)]
+pub struct Unconfirmed {
+    /// The conversation it belongs to, and whether it's a private one.
+    pub target: Vec<u8>,
+    pub query: bool,
+    /// The line built locally; replaced by the echo when that comes.
+    pub raw: Vec<u8>,
 }
 
 impl Network {
@@ -144,6 +157,7 @@ impl Network {
             reconnect: None,
             replies: PendingReplies::default(),
             last_raw: None,
+            unconfirmed: Default::default(),
         }
     }
 

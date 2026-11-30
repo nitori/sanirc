@@ -9,6 +9,7 @@ mod command;
 mod config;
 mod connection;
 mod decode;
+mod echo;
 mod event;
 mod redact;
 mod sasl;
@@ -21,6 +22,7 @@ pub use config::{
 };
 pub use connection::Connection;
 pub use decode::Decoder;
+pub use echo::{ECHO_GIVE_UP, ECHO_LATE};
 pub use event::{Event, MessageEvent, MessageKind};
 pub use redact::{Redactor, redact};
 pub use state::{Channel, Member, State, User};

@@ -29,6 +29,10 @@ pub struct MessageEvent {
     pub time: Option<Timestamp>,
     /// Sent by us (e.g. echoed back by the server).
     pub from_self: bool,
+    /// Ours, shown before the server confirmed it (`echo-message`): its
+    /// echo, refusal or loss is reported with this id ([`Event::Echo`] and
+    /// the following ones).
+    pub pending: Option<u64>,
 }
 
 /// Everything the connection reports to the application.
@@ -149,5 +153,29 @@ pub enum Event {
         banned: Option<String>,
         /// Channels we were in, with their keys if known, for rejoining.
         channels: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    },
+    /// The server echoed our pending message `id`: it was delivered, at
+    /// `time` (server-time), as `msgid`. The echo's raw line is the
+    /// [`Event::RawIn`] before this.
+    Echo {
+        id: u64,
+        time: Option<Timestamp>,
+        msgid: Option<String>,
+    },
+    /// No echo yet [`ECHO_LATE`](crate::ECHO_LATE) after sending `id`.
+    EchoLate {
+        id: u64,
+    },
+    /// The server refused `id` (an error answering it, or `ACK` without an
+    /// echo): it was not delivered.
+    EchoFailed {
+        id: u64,
+        reason: String,
+    },
+    /// No answer for `id` is coming any more (disconnected, or
+    /// [`ECHO_GIVE_UP`](crate::ECHO_GIVE_UP) passed); it may or may not have
+    /// been delivered. A very late echo is still reported with [`Event::Echo`].
+    EchoAbandoned {
+        id: u64,
     },
 }

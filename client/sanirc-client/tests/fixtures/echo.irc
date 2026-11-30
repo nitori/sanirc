@@ -1,0 +1,71 @@
+# echo-message with labeled-response: our messages are shown at once as
+# pending, and their echo (by label), refusal or loss is reported by id.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS :batch echo-message labeled-response
+C: CAP REQ :batch echo-message labeled-response
+S: :srv CAP alice ACK :batch echo-message labeled-response
+C: CAP END
+E: Caps batch echo-message labeled-response
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+# Shown at once, labeled; the echo confirms it instead of showing it again.
+X: msg #c hello
+C: @label=sanirc-1 PRIVMSG #c hello
+E: Message PRIVMSG alice -> #c: hello (self) [pending 1]
+S: @label=sanirc-1;msgid=m1 :alice!a@h PRIVMSG #c :hello
+E: Echo 1 m1
+E!
+
+# Refused: the error answers the label.
+X: msg #m quiet please
+C: @label=sanirc-2 PRIVMSG #m :quiet please
+E: Message PRIVMSG alice -> #m: quiet please (self) [pending 2]
+S: @label=sanirc-2 :srv 404 alice #m :Cannot send to channel
+E: EchoFailed 2 Cannot send to channel
+
+# Nothing came back at all: refused too.
+X: notice nobody psst
+C: @label=sanirc-3 NOTICE nobody psst
+E: Message NOTICE alice -> nobody: psst (self) [pending 3]
+S: @label=sanirc-3 :srv ACK
+E: EchoFailed 3 not delivered
+E!
+
+# A labeled batch: the echo and an away reply.
+X: msg bob hey
+C: @label=sanirc-4 PRIVMSG bob hey
+E: Message PRIVMSG alice -> bob: hey (self) [pending 4]
+S: @label=sanirc-4 :srv BATCH +b1 labeled-response
+S: @batch=b1;msgid=m4 :alice!a@h PRIVMSG bob :hey
+S: @batch=b1 :srv 301 alice bob :lunch
+S: :srv BATCH -b1
+E: Echo 4 m4
+
+# No echo: late after 3 seconds, given up after 60; a very late echo still
+# confirms it.
+X: me #c waits
+C: @label=sanirc-5 PRIVMSG #c :\x01ACTION waits\x01
+E: Message ACTION alice -> #c: waits (self) [pending 5]
+T: +3s
+E: EchoLate 5
+T: +57s
+E: EchoAbandoned 5
+S: @label=sanirc-5 :alice!a@h PRIVMSG #c :\x01ACTION waits\x01
+E: Echo 5 -
+
+# Our own messages from elsewhere (another client) are shown as they come.
+S: :alice!a@h PRIVMSG #c :from my phone
+E: Message PRIVMSG alice -> #c: from my phone (self)
+
+# Disconnected while waiting: given up. (The lag check's PING from the
+# minute that passed goes first.)
+C*
+X: msg #c last words
+C: @label=sanirc-6 PRIVMSG #c :last words
+E: Message PRIVMSG alice -> #c: last words (self) [pending 6]
+closed gone
+E: EchoAbandoned 6

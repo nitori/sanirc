@@ -12,6 +12,7 @@ use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, Sts
 use crate::command::ClientCommand;
 use crate::config::{ConnectionConfig, SaslMechanism, Security};
 use crate::decode::Decoder;
+use crate::echo::{self, EchoKind, Echoes, Expired};
 use crate::event::{Event, MessageEvent, MessageKind};
 use crate::redact::Redactor;
 #[cfg(test)]
@@ -68,8 +69,11 @@ pub struct Connection {
     /// How the transport is secured; known from `handle_connected`.
     security: Security,
     lines: LineBuffer,
-    priority: VecDeque<Vec<u8>>,
-    queue: VecDeque<Vec<u8>>,
+    /// Lines to send, with the pending echo id of our messages.
+    priority: VecDeque<(Vec<u8>, Option<u64>)>,
+    queue: VecDeque<(Vec<u8>, Option<u64>)>,
+    /// Our messages waiting for their echo (`echo-message`).
+    echoes: Echoes,
     events: VecDeque<Event>,
     throttle: Option<Throttle>,
     decoder: Decoder,
@@ -130,6 +134,7 @@ impl Connection {
             lines: LineBuffer::new(),
             priority: VecDeque::new(),
             queue: VecDeque::new(),
+            echoes: Echoes::default(),
             events: VecDeque::new(),
             throttle,
             decoder,
@@ -265,6 +270,12 @@ impl Connection {
         if self.identify_due.is_some_and(|due| now >= due) {
             self.identify();
         }
+        for expired in self.echoes.expire(now) {
+            self.events.push_back(match expired {
+                Expired::Late(id) => Event::EchoLate { id },
+                Expired::Abandoned(id) => Event::EchoAbandoned { id },
+            });
+        }
     }
 
     /// Something the user wants to do.
@@ -341,13 +352,16 @@ impl Connection {
 
     /// Next line to write to the transport, respecting the throttle.
     pub fn poll_transmit(&mut self, now: Instant) -> Option<Vec<u8>> {
-        let bytes = if let Some(b) = self.priority.pop_front() {
+        let (bytes, echo) = if let Some(b) = self.priority.pop_front() {
             b
         } else if !self.queue.is_empty() && self.throttle.as_ref().is_none_or(|t| t.can_send(now)) {
             self.queue.pop_front()?
         } else {
             return None;
         };
+        if let Some(id) = echo {
+            self.echoes.sent(id, now);
+        }
         // Registration (CAP, NICK, USER, AUTHENTICATE, …) doesn't count: the
         // burst is still there for the autojoin after the welcome.
         if self.welcomed
@@ -370,9 +384,13 @@ impl Connection {
             return None;
         }
         let mut deadline = self.last_recv + self.config.ping_timeout;
-        for t in [self.next_lag_check, self.identify_due]
-            .into_iter()
-            .flatten()
+        for t in [
+            self.next_lag_check,
+            self.identify_due,
+            self.echoes.deadline(),
+        ]
+        .into_iter()
+        .flatten()
         {
             deadline = deadline.min(t);
         }
@@ -391,10 +409,15 @@ impl Connection {
     /// servers expect at once, and waiting on them (SASL takes several round
     /// trips) only delays the connection.
     fn enqueue(&mut self, msg: Message, priority: bool) {
+        self.enqueue_echo(msg, priority, None);
+    }
+
+    /// [`enqueue`](Self::enqueue) for a message of ours waiting for echo `id`.
+    fn enqueue_echo(&mut self, msg: Message, priority: bool, echo: Option<u64>) {
         let priority = priority || !self.welcomed;
         match msg.encode() {
-            Ok(bytes) if priority => self.priority.push_back(bytes),
-            Ok(bytes) => self.queue.push_back(bytes),
+            Ok(bytes) if priority => self.priority.push_back((bytes, echo)),
+            Ok(bytes) => self.queue.push_back((bytes, echo)),
             Err(e) => self
                 .events
                 .push_back(Event::Error(format!("cannot send {}: {e}", msg.command))),
@@ -423,6 +446,9 @@ impl Connection {
         self.phase = Phase::Closed;
         self.priority.clear();
         self.queue.clear();
+        for id in self.echoes.close() {
+            self.events.push_back(Event::EchoAbandoned { id });
+        }
         self.state.registered = false;
         self.state.channels.clear();
         self.state.prune_all_users();
@@ -470,6 +496,15 @@ impl Connection {
             budget = budget.saturating_sub(b"\x01ACTION \x01".len());
         }
         let source = self.own_source();
+        // With echo-message the server sends each line back: shown now, it
+        // waits for that echo (labeled, if the server can).
+        let echo = self.state.has_cap("echo-message");
+        let labeled = echo && self.state.has_cap("labeled-response");
+        let (kind, echo_kind) = match (action, command) {
+            (true, _) => (MessageKind::Action, EchoKind::Action),
+            (false, "NOTICE") => (MessageKind::Notice, EchoKind::Notice),
+            _ => (MessageKind::Privmsg, EchoKind::Privmsg),
+        };
         for line in text.split(['\r', '\n']).filter(|l| !l.is_empty()) {
             for chunk in split_text(line.as_bytes(), budget) {
                 let payload = if action {
@@ -477,20 +512,24 @@ impl Connection {
                 } else {
                     chunk.to_vec()
                 };
-                self.enqueue(Message::new(command, [target.to_vec(), payload]), false);
-                // Without echo-message the server won't send it back; show it locally.
+                let mut msg = Message::new(command, [target.to_vec(), payload]);
+                let pending = echo.then(|| {
+                    self.echoes
+                        .add(self.state.key(target), echo_kind, chunk.to_vec())
+                });
+                if let Some(id) = pending.filter(|_| labeled) {
+                    msg.tags.insert("label", Some(echo::label(id)));
+                }
+                self.enqueue_echo(msg, false, pending);
                 self.events.push_back(Event::Message(MessageEvent {
-                    kind: match (action, command) {
-                        (true, _) => MessageKind::Action,
-                        (false, "NOTICE") => MessageKind::Notice,
-                        _ => MessageKind::Privmsg,
-                    },
+                    kind: kind.clone(),
                     source: Some(source.clone()),
                     target: target.to_vec(),
                     text: chunk.to_vec(),
                     tags: Default::default(),
                     time: None,
                     from_self: true,
+                    pending,
                 }));
             }
         }
@@ -508,6 +547,16 @@ impl Connection {
         {
             self.identify_due = Some(now + NICKSERV_QUIET);
         }
+        if msg.command.is("BATCH") {
+            self.echoes.batch(&msg);
+        }
+        // An answer to one of our pending messages (labeled-response)?
+        let answering = self.echoes.answering(&msg);
+        if let Command::Numeric(n) = msg.command
+            && (400..600).contains(&n)
+        {
+            self.refused(n, &msg, answering);
+        }
         match &msg.command {
             Command::Numeric(n) => self.handle_numeric(*n, msg, now),
             Command::Verb(verb) => match verb.as_str() {
@@ -523,7 +572,19 @@ impl Connection {
                 }
                 "CAP" => self.handle_cap(&msg),
                 "AUTHENTICATE" => self.handle_authenticate(&msg),
-                "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg),
+                "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg, answering),
+                // labeled-response: nothing came back for a labeled command.
+                // For a message of ours, not even the echo: refused.
+                "ACK" => {
+                    if let Some(id) = answering
+                        && self.echoes.failed(id)
+                    {
+                        self.events.push_back(Event::EchoFailed {
+                            id,
+                            reason: "not delivered".into(),
+                        });
+                    }
+                }
                 "JOIN" => self.handle_join(msg),
                 "PART" => self.handle_part(msg),
                 "KICK" => self.handle_kick(msg),
@@ -536,6 +597,33 @@ impl Connection {
                 "BATCH" => {}
                 _ => self.emit_text(msg),
             },
+        }
+    }
+
+    /// An error numeric: if it answers a pending message of ours (by label;
+    /// without labels, an error naming a target we are waiting on), that
+    /// message was refused.
+    fn refused(&mut self, n: u16, msg: &Message, answering: Option<u64>) {
+        let id = match answering {
+            Some(id) => self.echoes.failed(id).then_some(id),
+            // With labels, every pending message is labeled: an unlabeled
+            // error isn't about them.
+            None if self.state.has_cap("labeled-response") => None,
+            None => match n {
+                ERR_NOSUCHNICK | ERR_NOSUCHCHANNEL | ERR_CANNOTSENDTOCHAN => {
+                    let target = self.state.key(param(msg, 1));
+                    self.echoes.failed_for(&target)
+                }
+                _ => None,
+            },
+        };
+        if let Some(id) = id {
+            let reason = msg
+                .params
+                .last()
+                .map(|p| self.decode(p).into_owned())
+                .unwrap_or_default();
+            self.events.push_back(Event::EchoFailed { id, reason });
         }
     }
 
@@ -1094,7 +1182,8 @@ impl Connection {
 
     // --------------------------------------------------------------- verbs
 
-    fn handle_privmsg(&mut self, msg: Message) {
+    /// `answering`: the pending message of ours its label names.
+    fn handle_privmsg(&mut self, msg: Message, answering: Option<u64>) {
         let is_notice = msg.command.is("NOTICE");
         let target = param(&msg, 0).to_vec();
         let text = param(&msg, 1);
@@ -1124,6 +1213,23 @@ impl Connection {
             .tags
             .get("time")
             .and_then(|t| t.parse::<Timestamp>().ok());
+        // The echo of a message we showed already: it's confirmed.
+        let echo_kind = match kind {
+            MessageKind::Privmsg => Some(EchoKind::Privmsg),
+            MessageKind::Notice => Some(EchoKind::Notice),
+            MessageKind::Action => Some(EchoKind::Action),
+            _ => None,
+        };
+        if from_self
+            && let Some(echo_kind) = echo_kind
+            && let Some(id) =
+                self.echoes
+                    .echoed(answering, &self.state.key(&target), echo_kind, &body)
+        {
+            let msgid = msg.tags.get("msgid").map(str::to_string);
+            self.events.push_back(Event::Echo { id, time, msgid });
+            return;
+        }
         self.events.push_back(Event::Message(MessageEvent {
             kind,
             source: msg.source,
@@ -1132,6 +1238,7 @@ impl Connection {
             tags: msg.tags,
             time,
             from_self,
+            pending: None,
         }));
     }
 

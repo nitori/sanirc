@@ -8,8 +8,8 @@ use sanirc_client::{Event, MessageEvent, MessageKind};
 use sanirc_config::{DisplaySettings, NoticeTarget, ReplyTarget};
 use sanirc_text::{Templates, TextEvent};
 
-use crate::buffer::{Activity, BufferKind, Line, LineKind};
-use crate::network::{Network, RAW_TARGET};
+use crate::buffer::{Activity, BufferKind, Delivery, Line, LineKind};
+use crate::network::{Network, RAW_TARGET, Unconfirmed};
 use crate::theme;
 
 /// What the workspace must do for one event, in order.
@@ -44,6 +44,13 @@ pub enum Action {
     /// A channel or query buffer was created: fill it with its history before
     /// anything is pushed to it.
     Opened(usize),
+    /// The answer for our message `echo` came (`echo-message`): mark its line,
+    /// with the server's time if known.
+    Settle {
+        echo: u64,
+        delivery: Delivery,
+        time: Option<jiff::Timestamp>,
+    },
     /// A line of a conversation, for the chat log and the history: filed under
     /// its protocol target (channel, or the other side of a private
     /// conversation), whatever buffer it was shown in.
@@ -146,6 +153,31 @@ impl Router<'_> {
                 highlight: line.highlight,
             });
         }
+    }
+
+    fn settle(&mut self, echo: u64, delivery: Delivery, time: Option<jiff::Timestamp>) {
+        self.actions.push(Action::Settle {
+            echo,
+            delivery,
+            time,
+        });
+    }
+
+    /// The log entry of a message of ours, once its fate is known.
+    fn log_own(
+        &mut self,
+        target: Vec<u8>,
+        query: bool,
+        raw: Vec<u8>,
+        time: Option<jiff::Timestamp>,
+    ) {
+        self.actions.push(Action::Record {
+            target,
+            query,
+            raw,
+            time: time.unwrap_or_else(jiff::Timestamp::now),
+            highlight: false,
+        });
     }
 
     /// The selected buffer if it belongs to this network, else the server buffer.
@@ -482,6 +514,28 @@ impl Router<'_> {
                 }
             }
             Event::Lag(rtt) => self.net.lag = Some(rtt),
+            Event::Echo { id, time, .. } => {
+                self.settle(id, Delivery::Sent, time);
+                // Logged now, as the server relayed it: in its order, with
+                // its time and msgid.
+                if let Some(u) = self.net.unconfirmed.remove(&id) {
+                    let raw = self.raw_of(&["PRIVMSG", "NOTICE"]).unwrap_or(u.raw);
+                    self.log_own(u.target, u.query, raw, time);
+                }
+            }
+            Event::EchoLate { id } => self.settle(id, Delivery::Late, None),
+            // Not delivered: not logged.
+            Event::EchoFailed { id, .. } => {
+                self.net.unconfirmed.remove(&id);
+                self.settle(id, Delivery::Failed, None);
+            }
+            // Probably delivered: logged as sent.
+            Event::EchoAbandoned { id } => {
+                self.settle(id, Delivery::Unconfirmed, None);
+                if let Some(u) = self.net.unconfirmed.remove(&id) {
+                    self.log_own(u.target, u.query, u.raw, None);
+                }
+            }
             Event::StsUpgrade { port } => {
                 let host = self.net.host.clone();
                 let line = self.line(TextEvent::StsUpgrade {
@@ -713,7 +767,10 @@ impl Router<'_> {
         } else {
             level
         };
-        let line = line.at(m.time).highlighted(highlight);
+        let mut line = line.at(m.time).highlighted(highlight);
+        if let Some(id) = m.pending {
+            line = line.pending(id);
+        }
         // Conversations are stored under their protocol target, wherever the
         // line was shown. Server notices and CTCP aren't conversation.
         let conversation = matches!(
@@ -730,7 +787,20 @@ impl Router<'_> {
                 nick_bytes.clone()
             };
             let raw = self.message_raw(&m);
-            self.record(&target, !is_channel, raw, &line);
+            match (m.pending, raw) {
+                // Logged once the server confirms it (or it's given up).
+                (Some(id), Some(raw)) => {
+                    self.net.unconfirmed.insert(
+                        id,
+                        Unconfirmed {
+                            target,
+                            query: !is_channel,
+                            raw,
+                        },
+                    );
+                }
+                (_, raw) => self.record(&target, !is_channel, raw, &line),
+            }
         }
         self.push(bi, line, level);
     }
@@ -1571,6 +1641,81 @@ mod tests {
         assert!(raw.ends_with("PRIVMSG #chan :hi all"), "{raw}");
         let msg = Message::parse(raw.as_bytes()).unwrap();
         assert!(h.net.same_name(msg.source.unwrap().nick(), b"me"));
+    }
+
+    #[test]
+    fn own_messages_wait_for_their_echo() {
+        let mut h = Harness::new();
+        h.feed(
+            None,
+            ":srv CAP * LS :batch echo-message labeled-response
+             :srv CAP me ACK :batch echo-message labeled-response",
+        );
+        let bi = h.in_channel();
+        let say = |h: &mut Harness, text: &str| {
+            h.net.conn.command(ClientCommand::Privmsg {
+                target: b"#chan".to_vec(),
+                text: text.into(),
+            });
+            h.drain(Some(bi))
+        };
+        // Shown at once, waiting; logged only once confirmed.
+        let actions = say(&mut h, "hi all");
+        let pushed: Vec<&Line> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Push { line, .. } => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(
+            (pushed[0].echo, pushed[0].delivery),
+            (Some(1), Delivery::Pending)
+        );
+        assert_eq!(records(&actions), []);
+        // The echo settles it, and the echo is what's logged.
+        let actions = h.feed(
+            Some(bi),
+            "@label=sanirc-1;msgid=m1;time=2027-01-15T08:00:00.000Z :me!u@h PRIVMSG #chan :hi all",
+        );
+        let time: jiff::Timestamp = "2027-01-15T08:00:00Z".parse().unwrap();
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Settle { echo: 1, delivery: Delivery::Sent, time: Some(t) } if *t == time
+        )));
+        let recs = records(&actions);
+        assert_eq!(recs.len(), 1, "{recs:?}");
+        assert!(recs[0].2.contains("msgid=m1"), "{recs:?}");
+        assert!(!actions.iter().any(|a| matches!(a, Action::Push { .. })));
+        // Refused: red, and not logged.
+        say(&mut h, "again");
+        let actions = h.feed(
+            Some(bi),
+            "@label=sanirc-2 :srv 404 me #chan :Cannot send to channel",
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Settle {
+                echo: 2,
+                delivery: Delivery::Failed,
+                ..
+            }
+        )));
+        assert_eq!(records(&actions), []);
+        // Lost with the connection: dimmed, and logged as sent.
+        say(&mut h, "last");
+        h.net.conn.handle_closed("gone");
+        let actions = h.drain(Some(bi));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Settle {
+                echo: 3,
+                delivery: Delivery::Unconfirmed,
+                ..
+            }
+        )));
+        assert_eq!(records(&actions).len(), 1);
     }
 
     /// Replaying a stored line gives the text event shown live.

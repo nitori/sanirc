@@ -227,6 +227,13 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::SaslSucceeded => println!("{ts} * SASL authentication succeeded"),
             Event::SaslFailed { reason } => println!("{ts} ! SASL failed: {reason}"),
             Event::Message(m) => print_message(m, dec),
+            // Our messages are printed when sent; only trouble is worth a line.
+            Event::Echo { .. } => {}
+            Event::EchoLate { id } => println!("{ts} * message #{id}: no echo yet"),
+            Event::EchoFailed { id, reason } => {
+                println!("{ts} ! message #{id} not delivered: {reason}")
+            }
+            Event::EchoAbandoned { id } => println!("{ts} * message #{id}: never confirmed"),
             Event::Joined {
                 channel,
                 source,
@@ -354,7 +361,11 @@ fn print_message(m: &MessageEvent, dec: &Decoder) {
     };
     let nick = m.source.as_ref().map_or("*".into(), |s| d(s.nick()));
     let target = d(&m.target);
-    let text = d(&m.text);
+    // Ours, waiting for the echo: numbered, for the notes about it.
+    let text = match m.pending {
+        Some(id) => format!("{} [#{id}]", d(&m.text)),
+        None => d(&m.text),
+    };
     match &m.kind {
         MessageKind::Privmsg => println!("{ts} {target} <{nick}> {text}"),
         MessageKind::Action => println!("{ts} {target} * {nick} {text}"),

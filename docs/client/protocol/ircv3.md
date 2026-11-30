@@ -31,7 +31,7 @@
 | `multi-prefix` | P1 | Track every status prefix a user has in a channel, not just the highest. |
 | `server-time` | P1 | Use the `time` tag as the line timestamp. This is essential for bouncer playback. A setting allows ignoring it. |
 | `message-tags` | P1 | Enables client tags (`+typing`, `+reply`, …) and `msgid`. |
-| `echo-message` | P1 | Don't display our own messages locally. Wait for the server echo so the shown text and time are authoritative. A pending or failed state is P2. |
+| `echo-message` | P1 | Our messages show at once, as pending, and wait for the server's echo. The echo confirms the line, which takes the server's time and place in the order (see [message-display](../features/message-display.md#own-messages-and-the-echo)). It doesn't add a second line. Matched by label with `labeled-response`, otherwise by target, kind and text, oldest first. Done. |
 | `away-notify` | P1 | Update other users' away status live. No need to poll with WHO. |
 | `account-notify` | P1 | Track the services account per user. |
 | `extended-join` | P1 | Read the account and real name from JOIN. |
@@ -45,7 +45,7 @@
 | `standard-replies` | P1 | Render `FAIL`, `WARN` and `NOTE` with their command and code context. |
 | `extended-monitor` | P2 | Receive away/account/chghost updates for monitored nicks. |
 | `batch` | P1 | Group related messages. Needed by `chathistory` and netsplit/netjoin batches, which can then collapse into one line. |
-| `labeled-response` | P2 | Correlate our commands with their replies, e.g. route a WHOIS reply to the buffer that asked. |
+| `labeled-response` | P2 | Correlate our commands with their replies. Our messages are labeled, so their echo or refusal (an error, or `ACK` without an echo) is matched exactly (done). Routing other replies, e.g. a WHOIS reply to the buffer that asked, isn't done yet. |
 
 ### Client tags
 
@@ -82,7 +82,7 @@
 ## Behavioural rules
 
 - Never require a capability. Every feature must degrade gracefully when its cap is missing.
-- When `echo-message` is not available, display our own messages locally and immediately.
+- When `echo-message` is not available, display our own messages locally and immediately, as confirmed.
 - When `server-time` is not available, use the local receive time.
 - Lines with a `time` tag well in the past (playback) must not trigger desktop notifications or sounds, though
   they still count toward activity. Make this configurable. **P1**

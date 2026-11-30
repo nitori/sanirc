@@ -99,7 +99,26 @@ Rules:
 | Inline image previews on demand (see [search-and-urls](search-and-urls.md#inline-media)) | P2 |
 | Reply context: show a quoted snippet of the parent message | P2 |
 | Typing indicator per buffer | P2 |
-| Own messages pending server echo (with `echo-message`) are shown dimmed until confirmed | P2 |
+| Own messages pending server echo (with `echo-message`): see below | P1 |
+
+## Own messages and the echo
+
+With `echo-message`, the server sends each of our messages back once it has relayed it. The client doesn't
+wait for that before showing the message:
+
+- **Shown at once.** The message appears as soon as it is typed and looks like any other line.
+- **Late.** If the echo hasn't come 3 seconds after the line was actually sent (time spent in the flood
+  throttle doesn't count), the line is dimmed. A late echo still confirms it.
+- **Refused.** The server answered with an error instead (e.g. `404` in a moderated channel, matched by
+  label), or with `ACK` and no echo. The line turns red, and the server's error is shown as usual.
+- **Unconfirmed.** No answer after 60 seconds, or the connection dropped: the line stays dimmed.
+- **Order.** Lines waiting for their echo stay at the bottom of the buffer. Messages from others that arrive
+  meanwhile go above them, since the server relayed those first. A confirmed line takes its place above the
+  ones still waiting. So when two people write at the same time, both end up seeing the server's order.
+- **Logs.** A message is written to the chat log and history once confirmed, from the echo (with the
+  server's time and `msgid`). An unconfirmed one is logged when it's given up. A refused one isn't logged.
+
+Done (P1).
 
 ## Separators and alignment
 

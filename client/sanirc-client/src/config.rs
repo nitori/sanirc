@@ -14,6 +14,8 @@ pub const DEFAULT_CAPS: &[&str] = &[
     "chghost",
     "cap-notify",
     "batch",
+    "echo-message",
+    "labeled-response",
 ];
 
 /// How the transport of a connection is secured. Decides which parts of a

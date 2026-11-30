@@ -322,13 +322,22 @@ fn summarize(conn: &Connection, e: &Event) -> String {
                 MessageKind::CtcpReply { command } => format!("CTCPREPLY:{}", d(command)),
             };
             let src = m.source.as_ref().map_or("-".to_string(), |s| d(s.nick()));
+            let pending = m
+                .pending
+                .map_or(String::new(), |id| format!(" [pending {id}]"));
             format!(
-                "Message {kind} {src} -> {}: {}{}",
+                "Message {kind} {src} -> {}: {}{}{pending}",
                 d(&m.target),
                 d(&m.text),
                 flag(m.from_self)
             )
         }
+        Event::Echo { id, msgid, .. } => {
+            format!("Echo {id} {}", msgid.as_deref().unwrap_or("-"))
+        }
+        Event::EchoLate { id } => format!("EchoLate {id}"),
+        Event::EchoFailed { id, reason } => format!("EchoFailed {id} {reason}"),
+        Event::EchoAbandoned { id } => format!("EchoAbandoned {id}"),
         Event::Joined {
             channel,
             source,

@@ -25,7 +25,7 @@ use sanirc_net::{TlsMode, TransportEvent};
 use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
 
 use crate::actions::*;
-use crate::buffer::{Activity, Buffer, BufferKind, Line, LineKind};
+use crate::buffer::{Activity, Buffer, BufferKind, Delivery, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
@@ -1805,6 +1805,17 @@ impl Workspace {
                     }
                 }
                 Action::Opened(bi) => self.replay(ni, bi),
+                Action::Settle {
+                    echo,
+                    delivery,
+                    time,
+                } => {
+                    for buf in &mut self.networks[ni].buffers {
+                        if buf.settle(echo, delivery, time) {
+                            break;
+                        }
+                    }
+                }
                 Action::Record {
                     target,
                     query,
@@ -3648,11 +3659,14 @@ impl Workspace {
         let whole = span.as_ref().is_some_and(|s| s.whole);
         let marker = buf.marker == Some(id);
         let text_color = match line.kind {
+            _ if line.delivery == Delivery::Failed => theme::error(),
             LineKind::Event => theme::dim(),
             LineKind::Raw => theme::text(),
             LineKind::Error => theme::error(),
             _ => theme::text(),
         };
+        // Ours without a confirmation from the server (yet): dimmed.
+        let dimmed = matches!(line.delivery, Delivery::Late | Delivery::Unconfirmed);
         // A nick in the left column gets its nick colour.
         let prefix_color = line
             .prefix_color
@@ -3683,6 +3697,7 @@ impl Workspace {
                 CursorStyle::IBeam
             })
             .when(line.highlight, |d| d.bg(theme::highlight_bg()))
+            .when(dimmed, |d| d.opacity(0.45))
             .child(selected_bg(
                 div()
                     .flex_none()

@@ -1,0 +1,33 @@
+# echo-message without labeled-response: echoes match by target, kind and
+# text, oldest first; an error naming a target fails its oldest pending
+# message.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS :echo-message
+C: CAP REQ echo-message
+S: :srv CAP alice ACK echo-message
+C: CAP END
+E: Caps echo-message
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+X: msg #c same\nsame
+C: PRIVMSG #c same
+C: PRIVMSG #c same
+E: Message PRIVMSG alice -> #c: same (self) [pending 1]
+E: Message PRIVMSG alice -> #c: same (self) [pending 2]
+# Channel names compare case-insensitively.
+S: :alice!a@h PRIVMSG #C :same
+E: Echo 1 -
+S: :alice!a@h PRIVMSG #c :same
+E: Echo 2 -
+E!
+
+X: msg #m hello
+C: PRIVMSG #m hello
+E: Message PRIVMSG alice -> #m: hello (self) [pending 3]
+S: :srv 404 alice #m :Cannot send to channel
+E: EchoFailed 3 Cannot send to channel
+# Without echo-message nothing is pending: see commands.irc.
