@@ -14,7 +14,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::theme;
+use crate::{text_nav, theme};
 
 actions!(
     text_input,
@@ -28,6 +28,14 @@ actions!(
         SelectAll,
         Home,
         End,
+        SelectHome,
+        SelectEnd,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
+        DeleteWordLeft,
+        DeleteWordRight,
         Paste,
         Cut,
         Copy,
@@ -207,12 +215,85 @@ impl TextInput {
         self.select_to(self.content.len(), cx)
     }
 
+    // Home/End and word movement: see `text_nav`. Home/End are per line, so
+    // they keep working if this ever holds several lines.
+
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, cx);
+        self.move_to(
+            text_nav::line_start(&self.content, self.cursor_offset()),
+            cx,
+        );
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), cx);
+        self.move_to(text_nav::line_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(
+            text_nav::line_start(&self.content, self.cursor_offset()),
+            cx,
+        );
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(text_nav::line_end(&self.content, self.cursor_offset()), cx);
+    }
+
+    fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_left_of_cursor(), cx);
+    }
+
+    fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.word_right_of_cursor(), cx);
+    }
+
+    fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_left_of_cursor(), cx);
+    }
+
+    fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.word_right_of_cursor(), cx);
+    }
+
+    fn delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            self.select_to(self.word_left_of_cursor(), cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    fn delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected_range.is_empty() {
+            self.select_to(self.word_right_of_cursor(), cx);
+        }
+        self.replace_text_in_range(None, "", window, cx)
+    }
+
+    /// Word boundaries; a masked (password) input treats its text as one
+    /// word, so they don't reveal where its spaces are.
+    fn word_left_of_cursor(&self) -> usize {
+        if self.masked {
+            return 0;
+        }
+        text_nav::word_left(&self.content, self.cursor_offset())
+    }
+
+    fn word_right_of_cursor(&self) -> usize {
+        if self.masked {
+            return self.content.len();
+        }
+        text_nav::word_right(&self.content, self.cursor_offset())
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -710,6 +791,14 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
+            .on_action(cx.listener(Self::word_left))
+            .on_action(cx.listener(Self::word_right))
+            .on_action(cx.listener(Self::select_word_left))
+            .on_action(cx.listener(Self::select_word_right))
+            .on_action(cx.listener(Self::delete_word_left))
+            .on_action(cx.listener(Self::delete_word_right))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))

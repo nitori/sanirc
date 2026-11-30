@@ -12,6 +12,7 @@ mod router;
 mod selection;
 mod settings;
 mod testbuffer;
+mod text_nav;
 mod theme;
 mod window_state;
 mod workspace;

@@ -460,9 +460,12 @@ impl FormView {
             .border_1()
             .border_color(border)
             .rounded_sm()
+            // Without a width the box takes the full width of its field by
+            // stretching. An explicit 100% instead didn't always resolve
+            // inside the field's flex column, and the box collapsed.
             .map(|d| match width {
                 Some(w) => d.w(w).flex_none(),
-                None => d.w_full(),
+                None => d.min_w_0(),
             })
             .child(input)
     }
@@ -595,12 +598,7 @@ impl FormView {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(theme::dim())
-                    .child(label),
-            )
+            .child(field_label(label))
             .child(control)
             .children(help.map(help_text))
             .children(error.map(error_text))
@@ -708,7 +706,7 @@ impl FormView {
                     .items_center()
                     .gap(px(8.))
                     .cursor_pointer()
-                    .child(if o.value == current { "◉" } else { "○" })
+                    .child(radio_dot(o.value == current))
                     .child(o.label)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.set_value(&k, Value::str(value), cx);
@@ -793,7 +791,7 @@ impl FormView {
                     .flex_row()
                     .gap(px(8.))
                     .text_size(px(12.))
-                    .text_color(theme::dim())
+                    .text_color(theme::text())
                     .children(columns.iter().map(|(c, d)| {
                         cell(width(c, d)).child(c.label.clone().unwrap_or_else(|| c.field.clone()))
                     }))
@@ -868,11 +866,7 @@ impl FormView {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .children(
-                r.label
-                    .clone()
-                    .map(|l| div().text_size(px(12.)).text_color(theme::dim()).child(l)),
-            )
+            .children(r.label.clone().map(field_label))
             .child(list)
             .child(div().flex().flex_row().child(add))
             .children(r.help.clone().map(help_text))
@@ -1046,6 +1040,36 @@ fn check_box(checked: bool) -> Div {
                     .border_color(theme::accent())
                     .text_color(gpui::white())
                     .child("✓")
+            } else {
+                d.bg(theme::background()).border_color(theme::dim())
+            }
+        })
+}
+
+/// The label above a field (or a table column): readable, unlike the dimmed
+/// help text under it.
+fn field_label(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(12.))
+        .text_color(theme::text())
+        .child(text.into())
+}
+
+/// A radio button: the shape of [`check_box`], round, with a dot when set.
+fn radio_dot(selected: bool) -> Div {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .map(|d| {
+            if selected {
+                d.border_color(theme::accent())
+                    .bg(theme::accent())
+                    .child(div().size(px(6.)).rounded_full().bg(gpui::white()))
             } else {
                 d.bg(theme::background()).border_color(theme::dim())
             }

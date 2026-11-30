@@ -12,6 +12,20 @@
 | Shows the own nick next to the input. Clicking it changes the nick. Optionally shows own channel status and user modes. | P1 |
 | Live length indicator when nearing the server's message limit; it shows how many messages the text will split into | P2 |
 
+## Editing keys
+
+Every text field (the input line and the settings forms) edits the same way, as in most inputs: **P0**
+
+| Keys | Action |
+|---|---|
+| Left / Right, Shift+Left / Right | Move / select by character |
+| Ctrl+Left / Right, Ctrl+Shift+Left / Right | Move / select by word (whitespace skipped, punctuation runs are words); Alt on macOS |
+| Home / End, Shift+Home / End | Move / select to the start / end of the **current line**: in a single-line field the whole text; in a multi-line text area (none yet) only that line |
+| Ctrl+Backspace / Delete | Delete the word before / after the cursor (Alt on macOS) |
+| Primary+A, Primary+C / X / V | Select all, copy, cut, paste |
+
+In password fields, word movement treats the text as one word, so it doesn't reveal where spaces are.
+
 ## Multi-line paste
 
 **P1.**

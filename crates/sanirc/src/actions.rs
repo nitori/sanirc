@@ -144,6 +144,14 @@ pub const MENU_BAR: [(&str, char); 5] = [
     ("Help", 'h'),
 ];
 
+/// The modifier for moving by words in text: Ctrl, or Alt on macOS (where
+/// inside a text input it then wins over Alt+arrow for switching buffers).
+const WORD: &str = if cfg!(target_os = "macos") {
+    "alt"
+} else {
+    "ctrl"
+};
+
 pub fn bind_keys(cx: &mut App) {
     let ti = Some("TextInput");
     let ws = Some("Workspace");
@@ -162,6 +170,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-x", input::Cut, ti),
         KeyBinding::new("home", input::Home, ti),
         KeyBinding::new("end", input::End, ti),
+        KeyBinding::new("shift-home", input::SelectHome, ti),
+        KeyBinding::new("shift-end", input::SelectEnd, ti),
+        KeyBinding::new(&format!("{WORD}-left"), input::WordLeft, ti),
+        KeyBinding::new(&format!("{WORD}-right"), input::WordRight, ti),
+        KeyBinding::new(&format!("{WORD}-shift-left"), input::SelectWordLeft, ti),
+        KeyBinding::new(&format!("{WORD}-shift-right"), input::SelectWordRight, ti),
+        KeyBinding::new(&format!("{WORD}-backspace"), input::DeleteWordLeft, ti),
+        KeyBinding::new(&format!("{WORD}-delete"), input::DeleteWordRight, ti),
         // Input line.
         KeyBinding::new("enter", Submit, ws),
         KeyBinding::new("up", HistoryPrev, ws),

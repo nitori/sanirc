@@ -165,11 +165,11 @@ pub fn messages_contract() -> Contract {
         .collect();
     Contract::new(
         MESSAGES_FORM,
+        // display.notice_target, display.reply_target. (A description would be
+        // shown as help where the layout has none.)
         vec![
-            FieldDef::enumeration("notice_target", &notice)
-                .describe("display.notice_target: where notices from users go."),
-            FieldDef::enumeration("reply_target", &reply)
-                .describe("display.reply_target: where replies to typed commands go."),
+            FieldDef::enumeration("notice_target", &notice),
+            FieldDef::enumeration("reply_target", &reply),
         ],
     )
 }
@@ -221,17 +221,20 @@ pub fn logging_contract() -> Contract {
     };
     Contract::new(
         LOGGING_FORM,
+        // Fields named after their settings keys (`log.*`, the `display.*`
+        // scrollback keys, `buffers.restore_session`); no descriptions, since
+        // those would be shown as help where the layout has none.
         vec![
-            FieldDef::bool("enabled", true).describe("log.enabled"),
-            FieldDef::bool("queries", true).describe("log.queries"),
-            int(REPLAY_LINES).describe("display.replay_lines"),
-            int(SCROLLBACK_LINES).describe("display.scrollback_lines"),
-            int(CHAT_MAX_SIZE).describe("log.chat_max_size (MB)"),
-            int(CHAT_KEEP_DAYS).describe("log.chat_keep_days"),
-            FieldDef::bool("raw", true).describe("log.raw"),
-            int(RAW_MAX_SIZE).describe("log.raw_max_size (MB)"),
-            int(RAW_KEEP_DAYS).describe("log.raw_keep_days"),
-            FieldDef::bool("restore_session", false).describe("buffers.restore_session"),
+            FieldDef::bool("enabled", true),
+            FieldDef::bool("queries", true),
+            int(REPLAY_LINES),
+            int(SCROLLBACK_LINES),
+            int(CHAT_MAX_SIZE),
+            int(CHAT_KEEP_DAYS),
+            FieldDef::bool("raw", true),
+            int(RAW_MAX_SIZE),
+            int(RAW_KEEP_DAYS),
+            FieldDef::bool("restore_session", false),
         ],
     )
 }
