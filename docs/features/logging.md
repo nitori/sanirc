@@ -5,7 +5,7 @@ Everything is written in sanirc's directory, next to the configuration (`docs/co
 buffered and flushed every second and on exit:
 
 ```
-<data>/logs/sanirc.log                              app log (diagnostics)
+<data>/logs/sanirc_rCURRENT.log                     app log (diagnostics)
 <data>/logs/<network>/raw.log                       raw protocol log
 <data>/logs/<network>/history.sqlite                history, for replay
 <data>/logs/<network>/channels/<target>/chat.log    chat log per channel or query
@@ -63,6 +63,10 @@ can be turned off globally (`log.*`) and per network (`log = false` in `networks
 - `raw.log` per network (`log.raw`, default on): every line sent and received, as
   `2026-11-29T14:03:12.345+01:00 < :line`, secrets redacted. A new file each day or at
   `log.raw_max_size`; old ones gzipped and deleted after `log.raw_keep_days` (0: never). **P1**
+- sanirc's own notes, marked `*`, record every connection step, so retries and failed attempts (which
+  have no protocol lines) show up too: `Connecting to host:port (TLS), reconnect attempt 3`,
+  `Connected to <ip>:<port>`, `Connection failed: …`, `Disconnected: …`, `Reconnecting in 300 s
+  (attempt 4)`, `Reconnect cancelled`. The same steps go to the app log. **P1**
 - A per-connection view of raw IRC lines sent and received, with direction and timestamp, kept in memory
   with a limit.
 - Secrets in `PASS`, `AUTHENTICATE` and NickServ `IDENTIFY` lines are redacted.
@@ -75,7 +79,8 @@ can be turned off globally (`log.*`) and per network (`log = false` in `networks
 
 ## App log
 
-**P1.** `logs/sanirc.log`: diagnostics of the app itself (connections, config and file errors, panics with a
+**P1.** `logs/sanirc_rCURRENT.log` (rotated files: `sanirc_r<date>_<time>.log.gz`): diagnostics of the
+app itself (connection steps as in the raw log, config and file errors, panics with a
 backtrace), never chat content or secrets. Level from `$SANIRC_LOG` (default `info`); warnings also to
 stderr. Rotated daily or at 5 MB, the last seven gzipped files kept.
 

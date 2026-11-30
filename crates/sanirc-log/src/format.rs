@@ -104,13 +104,23 @@ pub fn renamed_from_line(time: Timestamp, old: &str, new: &str, tz: &TimeZone) -
 /// A raw log line: local time with milliseconds and offset, direction (`<` in,
 /// `>` out), then the line as on the wire.
 pub fn raw_line(time: Timestamp, outgoing: bool, line: &[u8], tz: &TimeZone) -> Vec<u8> {
+    raw_entry(time, if outgoing { b" > " } else { b" < " }, line, tz)
+}
+
+/// A note of sanirc's own in the raw log, marked `*`: connection attempts and
+/// their outcome, which have no protocol line of their own.
+pub fn raw_note(time: Timestamp, text: &str, tz: &TimeZone) -> Vec<u8> {
+    raw_entry(time, b" * ", text.as_bytes(), tz)
+}
+
+fn raw_entry(time: Timestamp, mark: &[u8], line: &[u8], tz: &TimeZone) -> Vec<u8> {
     let stamp = time
         .to_zoned_datetime(tz.clone())
         .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
         .to_string();
-    let mut out = Vec::with_capacity(stamp.len() + line.len() + 3);
+    let mut out = Vec::with_capacity(stamp.len() + line.len() + mark.len());
     out.extend_from_slice(stamp.as_bytes());
-    out.extend_from_slice(if outgoing { b" > " } else { b" < " });
+    out.extend_from_slice(mark);
     out.extend_from_slice(line);
     out
 }
@@ -190,5 +200,10 @@ mod tests {
         );
         let line = raw_line(t(), true, b"PONG :x", &TimeZone::UTC);
         assert!(line.ends_with(b" > PONG :x"));
+        let line = raw_note(t(), "Connected to 192.0.2.1:6697", &TimeZone::UTC);
+        assert_eq!(
+            line,
+            b"2026-11-29T13:03:12.500+00:00 * Connected to 192.0.2.1:6697".to_vec()
+        );
     }
 }

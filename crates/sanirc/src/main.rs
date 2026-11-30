@@ -88,7 +88,7 @@ fn main() {
     });
 }
 
-/// The app log (`logs/sanirc.log`): diagnostics of the app itself, not chat.
+/// The app log (`logs/sanirc_rCURRENT.log`): diagnostics of the app itself, not chat.
 /// Level from `$SANIRC_LOG` (e.g. `debug`, `sanirc=debug,rustls=warn`), else
 /// `info`; warnings also go to stderr. Rotated daily or at 5 MB, the last seven
 /// rotated files kept gzipped. Panics are logged with a backtrace: a GUI build

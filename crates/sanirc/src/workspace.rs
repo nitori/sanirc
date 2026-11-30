@@ -1544,8 +1544,16 @@ impl Workspace {
             TlsMode::Verified => "TLS",
             TlsMode::Insecure => "TLS, certificate NOT verified",
         };
-        let text = format!("Connecting to {}:{} ({note})…", net_cfg.host, net_cfg.port);
-        self.push(ni, 0, Line::event(text), Activity::None);
+        let text = format!("Connecting to {}:{} ({note})", net_cfg.host, net_cfg.port);
+        let attempts = self.networks[ni].attempts;
+        self.conn_note(
+            ni,
+            &match attempts {
+                0 => text.clone(),
+                n => format!("{text}, reconnect attempt {n}"),
+            },
+        );
+        self.push(ni, 0, Line::event(format!("{text}…")), Activity::None);
 
         let (out_tx, out_rx) = async_channel::unbounded::<Vec<u8>>();
         let (in_tx, in_rx) = async_channel::unbounded::<TransportEvent>();
@@ -1556,10 +1564,12 @@ impl Workspace {
                 .await;
             match result {
                 Ok(transport) => {
+                    let peer = transport.peer();
                     bg.spawn(sanirc_net::pump(transport, in_tx, out_rx))
                         .detach();
-                    let update =
-                        this.update(cx, |ws, cx| ws.on_connected(id, generation, out_tx, cx));
+                    let update = this.update(cx, |ws, cx| {
+                        ws.on_connected(id, generation, out_tx, peer, cx)
+                    });
                     if update.is_err() {
                         return;
                     }
@@ -1593,12 +1603,17 @@ impl Workspace {
         id: u64,
         generation: u64,
         out: async_channel::Sender<Vec<u8>>,
+        peer: Option<std::net::SocketAddr>,
         cx: &mut Context<Self>,
     ) {
         // A stale attempt drops `out` here, which closes its transport.
         let Some(ni) = self.live(id, generation) else {
             return;
         };
+        match peer {
+            Some(addr) => self.conn_note(ni, &format!("Connected to {addr}")),
+            None => self.conn_note(ni, "Connected"),
+        }
         let net = &mut self.networks[ni];
         net.connecting = false;
         net.out = Some(out);
@@ -1633,6 +1648,7 @@ impl Workspace {
             return;
         };
         self.networks[ni].connecting = false;
+        self.conn_note(ni, &format!("Connection failed: {err}"));
         let line = Line::error(format!("Connection failed: {err}"));
         self.push(ni, 0, line, Activity::Highlight);
         self.networks[ni].next_server();
@@ -1642,10 +1658,11 @@ impl Workspace {
 
     /// Try again later, with exponential backoff, if the network wants that.
     fn schedule_reconnect(&mut self, ni: usize, cx: &mut Context<Self>) {
-        let net = &mut self.networks[ni];
-        if !net.spec.reconnect {
+        if !self.networks[ni].spec.reconnect {
+            self.conn_note(ni, "Not reconnecting: turned off for this network");
             return;
         }
+        let net = &mut self.networks[ni];
         let delay = net.reconnect_delay();
         net.attempts += 1;
         let (id, generation) = (net.id, net.generation);
@@ -1662,10 +1679,12 @@ impl Workspace {
             });
         }));
         let text = format!(
-            "Reconnecting in {} s (attempt {}). /disconnect cancels.",
+            "Reconnecting in {} s (attempt {})",
             delay.as_secs(),
             self.networks[ni].attempts
         );
+        self.conn_note(ni, &text);
+        let text = format!("{text}. /disconnect cancels.");
         self.push(ni, 0, Line::event(text), Activity::Events);
     }
 
@@ -1819,11 +1838,31 @@ impl Workspace {
         })
     }
 
-    /// Protocol lines to the raw log, if it's on.
+    /// Protocol lines to the raw log, if it's on; the end of a connection
+    /// there and in the app log too.
     fn log_raw(&self, ni: usize, ev: &Event) {
         let (outgoing, line) = match ev {
             Event::RawIn(line) => (false, line),
             Event::RawOut(line) => (true, line),
+            Event::Disconnected {
+                reason,
+                requested,
+                banned,
+                ..
+            } => {
+                let by = if *requested { " (requested)" } else { "" };
+                self.conn_note(ni, &format!("Disconnected{by}: {reason}"));
+                if let Some(why) = banned {
+                    self.conn_note(ni, &format!("Not reconnecting: banned ({why})"));
+                }
+                return;
+            }
+            Event::Registered { nick } => {
+                // The raw log has the 001 already.
+                let network = log_name(&self.networks[ni]);
+                log::info!("{network}: registered as {}", String::from_utf8_lossy(nick));
+                return;
+            }
             _ => return,
         };
         let Some(logger) = self
@@ -1840,6 +1879,25 @@ impl Workspace {
             // The connection hid the passwords already (see `Redactor`).
             line: line.clone(),
         });
+    }
+
+    /// A step of connecting (attempt, outcome, reconnect) to the app log and,
+    /// marked `*`, to the raw log: a failed attempt has no protocol lines, so
+    /// without this neither log would show it.
+    fn conn_note(&self, ni: usize, text: &str) {
+        let net = &self.networks[ni];
+        let network = log_name(net);
+        log::info!("{network}: {text}");
+        if let Some(logger) = &self.logger
+            && self.config.settings.log.raw
+            && net.spec.log
+        {
+            logger.record(Record::RawNote {
+                network,
+                time: jiff::Timestamp::now(),
+                text: text.to_string(),
+            });
+        }
     }
 
     /// A conversation line to the chat log of `target` and to its history.
@@ -2453,8 +2511,10 @@ impl Workspace {
             // Invalidate the attempt; its transport is dropped when it arrives.
             net.generation = 0;
             net.connecting = false;
+            self.conn_note(ni, "Connection attempt cancelled");
             self.push_current(Line::event("Connection attempt cancelled."));
         } else if had_reconnect {
+            self.conn_note(ni, "Reconnect cancelled");
             self.push_current(Line::event("Reconnect cancelled."));
         } else {
             self.push_current(Line::error("Not connected."));

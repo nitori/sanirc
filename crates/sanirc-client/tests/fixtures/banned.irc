@@ -1,0 +1,29 @@
+# Banned before registration completes (a DNSBL hit): the disconnect carries
+# the server's reason, so the application doesn't reconnect.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 465 alice :You are banned from this server- Your host is listed on DroneBL.
+S: ERROR :Closing Link: host (*** Banned )
+closed connection closed by server
+E: Disconnected connection closed by server banned=You are banned from this server- Your host is listed on DroneBL.
+
+# K-lined while connected: the same.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :Welcome
+S: :srv 422 alice :MOTD File is missing
+E: Registered alice
+S: :srv 465 alice :You are banned from this server
+S: ERROR :Closing Link: alice (K-Lined)
+closed connection closed by server
+E: Disconnected connection closed by server banned=You are banned from this server
+
+# An ordinary disconnect is not a ban.
+config nick=alice throttle=off
+connect
+C*
+S: ERROR :Closing Link: host (Ping timeout)
+closed connection closed by server
+E: Disconnected connection closed by server

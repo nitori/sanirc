@@ -519,6 +519,7 @@ impl Router<'_> {
             Event::Disconnected {
                 reason,
                 requested,
+                banned,
                 channels,
             } => {
                 let line = self.line(TextEvent::Disconnected { reason });
@@ -544,6 +545,14 @@ impl Router<'_> {
                 if std::mem::take(&mut self.net.upgrading) {
                     // Same server, now with TLS (see `network::enforce_sts`).
                     self.actions.push(Action::ConnectNow);
+                } else if banned.is_some() {
+                    // Retrying would only be refused again, and some networks
+                    // answer repeated attempts with a longer ban.
+                    let line = Line::error(
+                        "Not reconnecting: the server banned this connection (see its reason \
+                         above). /reconnect tries again.",
+                    );
+                    self.push(0, line, Activity::Highlight);
                 } else if !requested {
                     // Failing before registration suggests trying another server.
                     if !was_registered {
@@ -1337,6 +1346,29 @@ mod tests {
         assert_eq!(h.net.rejoin, vec![(b"#old".to_vec(), None)]);
         assert_eq!(h.net.server_index, 1);
         assert!(matches!(actions.last(), Some(Action::Reconnect)));
+    }
+
+    #[test]
+    fn ban_does_not_reconnect() {
+        let mut h = Harness::new();
+        h.in_channel();
+        h.feed(None, ":srv 465 me :You are banned from this server");
+        h.net.conn.handle_closed("closed");
+        let actions = h.drain(None);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Reconnect)));
+        let errors: Vec<&str> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Push {
+                    buffer: 0, line, ..
+                } if line.kind == LineKind::Error => Some(line.body.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            errors.iter().any(|t| t.starts_with("Not reconnecting")),
+            "{errors:?}"
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@
 mod tls;
 
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -77,7 +78,17 @@ trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// An established byte stream (TCP or TLS) to an IRC server.
-pub struct Transport(Box<dyn Io>);
+pub struct Transport {
+    io: Box<dyn Io>,
+    peer: Option<SocketAddr>,
+}
+
+impl Transport {
+    /// The server address actually connected to (one of what the host resolved to).
+    pub fn peer(&self) -> Option<SocketAddr> {
+        self.peer
+    }
+}
 
 /// Resolve, connect and (optionally) complete the TLS handshake.
 pub async fn connect(net: &NetConfig) -> io::Result<Transport> {
@@ -88,6 +99,7 @@ pub async fn connect(net: &NetConfig) -> io::Result<Transport> {
     )
     .await?;
     let _ = tcp.set_nodelay(true);
+    let peer = tcp.peer_addr().ok();
 
     let stream: Box<dyn Io> = match net.tls {
         TlsMode::Off => Box::new(tcp),
@@ -106,7 +118,7 @@ pub async fn connect(net: &NetConfig) -> io::Result<Transport> {
             )
         }
     };
-    Ok(Transport(stream))
+    Ok(Transport { io: stream, peer })
 }
 
 /// Raw transport activity, for callers that drive the `Connection` themselves.
@@ -128,7 +140,7 @@ pub async fn pump(
     incoming: Sender<TransportEvent>,
     outgoing: Receiver<Vec<u8>>,
 ) {
-    let (mut reader, mut writer) = futures_lite::io::split(transport.0);
+    let (mut reader, mut writer) = futures_lite::io::split(transport.io);
     let read = async {
         let mut buf = vec![0u8; READ_BUF];
         loop {
@@ -189,7 +201,7 @@ pub async fn run(
         .await;
     let transport = connect(&net).await?;
     let _ = events.send(NetEvent::Connected { tls: net.tls }).await;
-    drive(transport.0, net.tls.security(), client, commands, &events).await
+    drive(transport.io, net.tls.security(), client, commands, &events).await
 }
 
 enum Wake {

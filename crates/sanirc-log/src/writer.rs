@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use crate::format::raw_line;
+use crate::format::{raw_line, raw_note};
 use crate::history::{History, HistoryRow};
 use crate::names::file_name;
 use crate::rotate::{RotatingFile, Rotation};
@@ -107,6 +107,12 @@ pub enum Record {
         time: Timestamp,
         outgoing: bool,
         line: Vec<u8>,
+    },
+    /// A note in the raw log (a connection attempt, its outcome, …).
+    RawNote {
+        network: String,
+        time: Timestamp,
+        text: String,
     },
     /// A formatted chat log line.
     Chat {
@@ -380,14 +386,16 @@ impl State {
                 outgoing,
                 line,
             } => {
-                let path = self.config.raw_path(&network);
-                let (rotation, tz) = (self.config.raw, self.tz.clone());
-                let file = self
-                    .raw
-                    .entry(network)
-                    .or_insert_with(|| RotatingFile::new(path.clone(), rotation, tz.clone()));
-                let result = file.write_line(&raw_line(time, outgoing, &line, &tz), today);
-                self.check(path, result);
+                let line = raw_line(time, outgoing, &line, &self.tz);
+                self.write_raw(network, &line, today);
+            }
+            Record::RawNote {
+                network,
+                time,
+                text,
+            } => {
+                let line = raw_note(time, &text, &self.tz);
+                self.write_raw(network, &line, today);
             }
             Record::Chat {
                 network,
@@ -409,6 +417,17 @@ impl State {
                 row,
             } => self.pending.entry(network).or_default().push((target, row)),
         }
+    }
+
+    fn write_raw(&mut self, network: String, line: &[u8], today: jiff::civil::Date) {
+        let path = self.config.raw_path(&network);
+        let (rotation, tz) = (self.config.raw, self.tz.clone());
+        let file = self
+            .raw
+            .entry(network)
+            .or_insert_with(|| RotatingFile::new(path.clone(), rotation, tz));
+        let result = file.write_line(line, today);
+        self.check(path, result);
     }
 
     /// The history database of `network`, opened (and pruned) on first use.
@@ -571,6 +590,11 @@ mod tests {
             outgoing: true,
             line: b"PING x".to_vec(),
         });
+        logger.record(Record::RawNote {
+            network: net.clone(),
+            time: Timestamp::UNIX_EPOCH,
+            text: "Disconnected: gone".into(),
+        });
         logger.record(Record::Chat {
             network: net.clone(),
             target: b"#a/b".to_vec(),
@@ -595,7 +619,10 @@ mod tests {
         let chat = std::fs::read_to_string(channels.join("#a%2Fb/chat.log")).unwrap();
         assert_eq!(chat, "[t] <bob> hi\n");
         let raw = std::fs::read_to_string(dir.join("logs/Libera.Chat/raw.log")).unwrap();
-        assert!(raw.ends_with(" > PING x\n"), "{raw}");
+        let lines: Vec<&str> = raw.lines().collect();
+        assert_eq!(lines.len(), 2, "{raw}");
+        assert!(lines[0].ends_with(" > PING x"), "{raw}");
+        assert!(lines[1].ends_with(" * Disconnected: gone"), "{raw}");
 
         // A network that never logged anything: nothing to move, use the new name.
         assert!(logger.rename_network("Quiet", "Silent"));

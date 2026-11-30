@@ -144,6 +144,9 @@ pub enum Event {
     Disconnected {
         reason: String,
         requested: bool,
+        /// The server banned us (`465`), with its reason: don't reconnect
+        /// automatically, it would only be refused again.
+        banned: Option<String>,
         /// Channels we were in, with their keys if known, for rejoining.
         channels: Vec<(Vec<u8>, Option<Vec<u8>>)>,
     },

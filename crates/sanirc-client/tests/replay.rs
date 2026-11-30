@@ -438,11 +438,15 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         Event::Disconnected {
             reason,
             requested,
+            banned,
             channels,
         } => {
             let mut s = format!("Disconnected {reason}");
             if *requested {
                 s.push_str(" (requested)");
+            }
+            if let Some(why) = banned {
+                s.push_str(&format!(" banned={why}"));
             }
             if !channels.is_empty() {
                 let list: Vec<String> = channels

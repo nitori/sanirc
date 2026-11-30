@@ -24,6 +24,7 @@ pub const ERR_ERRONEUSNICKNAME: u16 = 432;
 pub const ERR_NICKNAMEINUSE: u16 = 433;
 pub const ERR_NICKCOLLISION: u16 = 436;
 pub const ERR_UNAVAILRESOURCE: u16 = 437;
+pub const ERR_YOUREBANNEDCREEP: u16 = 465;
 pub const RPL_LOGGEDIN: u16 = 900;
 pub const RPL_LOGGEDOUT: u16 = 901;
 pub const ERR_NICKLOCKED: u16 = 902;

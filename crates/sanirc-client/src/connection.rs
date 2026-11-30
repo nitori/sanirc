@@ -81,6 +81,8 @@ pub struct Connection {
     nick_attempt: usize,
     welcomed: bool,
     quit_requested: bool,
+    /// The server's reason from `465 ERR_YOUREBANNEDCREEP`, for `Disconnected`.
+    banned: Option<String>,
     names_in_progress: HashSet<IrcKey>,
     sasl: SaslState,
     /// Keys used when joining channels, for rejoining after a reconnect.
@@ -139,6 +141,7 @@ impl Connection {
             nick_attempt: 0,
             welcomed: false,
             quit_requested: false,
+            banned: None,
             names_in_progress: HashSet::new(),
             sasl: SaslState::Idle,
             join_keys: HashMap::new(),
@@ -417,6 +420,7 @@ impl Connection {
         self.events.push_back(Event::Disconnected {
             reason,
             requested: self.quit_requested,
+            banned: self.banned.take(),
             channels,
         });
     }
@@ -840,6 +844,17 @@ impl Connection {
             RPL_SASLSUCCESS | ERR_SASLALREADY => {
                 self.emit_text(msg);
                 self.sasl_succeeded();
+            }
+            ERR_YOUREBANNEDCREEP => {
+                // The server closes the link next; trying again won't help.
+                let reason = msg
+                    .params
+                    .last()
+                    .filter(|_| msg.params.len() > 1)
+                    .map(|p| self.decode(p).into_owned())
+                    .unwrap_or_else(|| "banned".into());
+                self.banned = Some(reason);
+                self.emit_text(msg);
             }
             ERR_NICKLOCKED | ERR_SASLFAIL | ERR_SASLTOOLONG | ERR_SASLABORTED => {
                 let reason = msg

@@ -17,7 +17,7 @@ mod names;
 mod rotate;
 mod writer;
 
-pub use format::{chat_line, raw_line, renamed_from_line};
+pub use format::{chat_line, raw_line, raw_note, renamed_from_line};
 pub use history::{History, HistoryRow};
 pub use names::file_name;
 pub use rotate::{RotatingFile, Rotation, should_rotate};

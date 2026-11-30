@@ -73,10 +73,13 @@ liveness, reconnection, rate limiting and character encoding. Registration and l
 | Auto-rejoin after being kicked, with a short delay (off by default) | P2 |
 | Manual `/reconnect` for the current network, or for all networks | P0 |
 | Manual `/disconnect`, which must not trigger auto-reconnect | P0 |
+| No auto-reconnect after a ban (`465 ERR_YOUREBANNEDCREEP`, e.g. a K-line or DNSBL hit): say so, `/reconnect` tries again | P1 |
 | `/quit [reason]` sends a QUIT with a reason (default reason configurable) and waits briefly for the server to close | P0 |
 | Detect network changes and OS sleep/wake, then check liveness and reconnect promptly | P2 |
 
-A user-initiated disconnect must always suppress auto-reconnect. A server `ERROR` or a socket error must not.
+A user-initiated disconnect must always suppress auto-reconnect. A server `ERROR` or a socket error must not,
+unless the server sent `465` first: retrying a ban is refused again, and some networks answer repeated attempts
+with a longer ban.
 
 ## Outgoing rate limiting (flood protection)
 
