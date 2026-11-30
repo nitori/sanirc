@@ -418,10 +418,11 @@ registration until `CAP END` and tells modules (`on_cap_end`), so SASL needs not
 ## Code layout
 
 The server's crates live in `server/` of the shared workspace, next to `client/` and `shared/`, with the same
-conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). All but
-`sanircd-config` exist. Until it does, the binary takes command-line flags (`--listen`, `--tls-listen`,
-`--tls-cert`, `--tls-key`, `--name`, `--network`,
-`--motd`, `--db`, `--log-level`).
+conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`).
+
+The binary reads `sanircd.toml` from the working directory (or `--config <path>`); without one it runs on the
+defaults. `sanircd.example.toml` in the repository shows every setting. Flags (`--listen`, `--tls-listen`,
+`--tls-cert`, `--tls-key`, `--name`, `--network`, `--motd`, `--db`, `--log-level`) override single settings.
 
 | Crate | Folder | Role |
 |---|---|---|
@@ -430,7 +431,7 @@ conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warni
 | `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool. |
 | `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection) and ChanServ (registered channels, access lists). |
 | `sanircd-store` | `server/` | Persistence: SQLite on a writer thread with group commit, a snapshot loaded before listening, confirmed writes (called from jobs). |
-| `sanircd-config` | `server/` | Planned. The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
+| `sanircd-config` | `server/` | The config file (TOML): server and network name, listeners, TLS certificate, MOTD (a file or the text), limits, services settings, log level. Every setting has a default; unknown keys and bad values are errors with the line they're on; relative paths are relative to the file. Operators and which capabilities are enabled come later. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
 
 **Reusing `sanirc-proto` input handling.** The server uses the same framer and parser as the client, with
@@ -470,7 +471,7 @@ swappable.
 features planned around them: threads, forms, multi-client, …), it should cover a good part of core IRC:
 the services, TLS and the config file, the rest of M2, operators and the "later" basics.
 
-**Status:** M1 is done. M0 is done except the config file (command-line flags for now). Per-IP connection
+**Status:** M0 and M1 are done. Config reload (`REHASH`) isn't there yet. Per-IP connection
 limits (M4) aren't there yet; the incoming flood limit is a simple fakelag (a burst of 10 lines, then 2 per
 second).
 
@@ -490,7 +491,7 @@ The core has been restructured for modules: users and sessions are separate, han
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
 PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
-state; owner and admin ranks; everything durable in `sanircd-store`. TLS is done too; next: the config file.
+state; owner and admin ranks; everything durable in `sanircd-store`. TLS and the config file are done too.
 
 ## Open questions
 

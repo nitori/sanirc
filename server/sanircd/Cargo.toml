@@ -7,6 +7,7 @@ edition.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }
 flexi_logger = { version = "0.32.0", default-features = false }
 log = "0.4.35"
+sanircd-config = { version = "0.1.0", path = "../sanircd-config" }
 sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
 sanircd-net = { version = "0.1.0", path = "../sanircd-net" }
 sanircd-services = { version = "0.1.0", path = "../sanircd-services" }

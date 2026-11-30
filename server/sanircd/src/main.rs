@@ -1,47 +1,52 @@
 //! sanircd — IRC server.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use clap::Parser;
-use sanircd_core::{Server, ServerConfig};
+use sanircd_config::{Config, MotdSection, TlsSection};
+use sanircd_core::{Limits, Server, ServerConfig};
 use sanircd_services::{Services, ServicesConfig};
 use sanircd_store::Store;
 
+/// The settings come from the config file (`sanircd.toml`, see
+/// `sanircd.example.toml`); the flags override single settings in it.
 #[derive(Parser)]
 #[command(version, about = "sanircd, an IRC server")]
 struct Args {
-    /// Address to listen on, plaintext (repeatable).
-    #[arg(long, default_value = "127.0.0.1:6667")]
+    /// The config file. Default: sanircd.toml in the working directory, if
+    /// there is one (otherwise the defaults are used).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Address to listen on, plaintext (repeatable). Overrides [listen] plain.
+    #[arg(long)]
     listen: Vec<SocketAddr>,
-    /// Address to listen on with TLS (repeatable). Default 127.0.0.1:6697,
-    /// if the certificate files are there.
+    /// Address to listen on with TLS (repeatable). Overrides [listen] tls.
     #[arg(long)]
     tls_listen: Vec<SocketAddr>,
-    /// The TLS certificate (PEM: the server's certificate, then any
-    /// intermediates). Default `sanircd-cert.pem`.
+    /// The TLS certificate (PEM). Overrides [tls] cert.
     #[arg(long)]
     tls_cert: Option<PathBuf>,
-    /// The TLS certificate's private key (PEM). Default `sanircd-key.pem`.
+    /// The TLS certificate's private key (PEM). Overrides [tls] key.
     #[arg(long)]
     tls_key: Option<PathBuf>,
-    /// The server's name, the source of its messages.
-    #[arg(long, default_value = "irc.localhost", value_parser = token)]
-    name: String,
-    /// The network's name, shown to clients.
-    #[arg(long, default_value = "Local", value_parser = token)]
-    network: String,
-    /// A text file with the message of the day.
+    /// The server's name. Overrides [server] name.
+    #[arg(long, value_parser = token)]
+    name: Option<String>,
+    /// The network's name. Overrides [server] network.
+    #[arg(long, value_parser = token)]
+    network: Option<String>,
+    /// A text file with the message of the day. Overrides [motd].
     #[arg(long)]
     motd: Option<PathBuf>,
-    /// The services database (accounts); created if missing.
-    #[arg(long, default_value = "sanircd.db")]
-    db: PathBuf,
-    /// How much to log: off, error, warn, info (default), debug or trace.
-    /// Per module too, e.g. `warn,sanircd_net=debug`. Overrides
-    /// `$SANIRCD_LOG`.
+    /// The services database. Overrides [services] db.
+    #[arg(long)]
+    db: Option<PathBuf>,
+    /// How much to log: off, error, warn, info, debug or trace; per module
+    /// too, e.g. `warn,sanircd_net=debug`. Wins over `$SANIRCD_LOG` and
+    /// [log] level.
     #[arg(long, value_parser = log_spec)]
     log_level: Option<String>,
 }
@@ -52,43 +57,100 @@ fn log_spec(s: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Names go into protocol lines: letters, digits, `.`, `-` and `_` only.
 fn token(s: &str) -> Result<String, String> {
-    let ok = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
-    if ok {
+    if sanircd_config::is_token(s) {
         Ok(s.to_string())
     } else {
         Err("use letters, digits, '.', '-' and '_' only".into())
     }
 }
 
-/// The TLS listeners and their certificate. With nothing TLS-related on the
-/// command line, TLS runs on 127.0.0.1:6697 if `sanircd-cert.pem` and
-/// `sanircd-key.pem` are there, and is skipped with a warning if not. Asked
-/// for explicitly, a missing or bad certificate is an error. `None`: don't
-/// start.
-fn tls_setup(args: &Args) -> Option<(Vec<SocketAddr>, Option<sanircd_net::TlsConfig>)> {
-    let explicit = !args.tls_listen.is_empty() || args.tls_cert.is_some() || args.tls_key.is_some();
-    let cert = args
-        .tls_cert
+/// The config file named with `--config`, else `sanircd.toml` if it exists,
+/// else the defaults. Also returns the file used.
+fn load_config(args: &Args) -> Result<(Config, Option<PathBuf>), String> {
+    let path = match &args.config {
+        Some(path) => path.clone(),
+        None => {
+            let default = PathBuf::from(sanircd_config::DEFAULT_PATH);
+            if !default.exists() {
+                return Ok((Config::default(), None));
+            }
+            default
+        }
+    };
+    let config = Config::load(&path).map_err(|e| e.to_string())?;
+    if let Some(level) = &config.log.level {
+        log_spec(level).map_err(|e| format!("{}: [log] level: {e}", path.display()))?;
+    }
+    Ok((config, Some(path)))
+}
+
+/// Flags given on the command line replace the file's settings.
+fn apply_flags(config: &mut Config, args: &Args, dir: &Path) {
+    if !args.listen.is_empty() {
+        config.listen.plain = args.listen.clone();
+    }
+    if !args.tls_listen.is_empty() {
+        config.listen.tls = Some(args.tls_listen.clone());
+    }
+    if args.tls_cert.is_some() || args.tls_key.is_some() {
+        let (cert, key) = match &config.tls {
+            Some(tls) => (tls.cert.clone(), tls.key.clone()),
+            None => default_tls_files(dir),
+        };
+        config.tls = Some(TlsSection {
+            cert: args.tls_cert.clone().unwrap_or(cert),
+            key: args.tls_key.clone().unwrap_or(key),
+        });
+    }
+    if let Some(name) = &args.name {
+        config.server.name = name.clone();
+    }
+    if let Some(network) = &args.network {
+        config.server.network = network.clone();
+    }
+    if let Some(motd) = &args.motd {
+        config.motd = Some(MotdSection {
+            file: Some(motd.clone()),
+            text: None,
+        });
+    }
+    if let Some(db) = &args.db {
+        config.services.db = db.clone();
+    }
+}
+
+fn default_tls_files(dir: &Path) -> (PathBuf, PathBuf) {
+    (dir.join("sanircd-cert.pem"), dir.join("sanircd-key.pem"))
+}
+
+/// The TLS listeners and their certificate. Without anything TLS-related in
+/// the config or on the command line, TLS runs on 127.0.0.1:6697 if
+/// `sanircd-cert.pem` and `sanircd-key.pem` are there, and is skipped with a
+/// warning if not. Asked for explicitly, a missing or bad certificate is an
+/// error. `None`: don't start.
+fn tls_setup(
+    config: &Config,
+    dir: &Path,
+) -> Option<(Vec<SocketAddr>, Option<sanircd_net::TlsConfig>)> {
+    let explicit = config.tls.is_some() || config.listen.tls.is_some();
+    let addrs = config
+        .listen
+        .tls
         .clone()
-        .unwrap_or_else(|| "sanircd-cert.pem".into());
-    let key = args
-        .tls_key
-        .clone()
-        .unwrap_or_else(|| "sanircd-key.pem".into());
-    let addrs = if args.tls_listen.is_empty() {
-        vec![SocketAddr::from(([127, 0, 0, 1], 6697))]
-    } else {
-        args.tls_listen.clone()
+        .unwrap_or_else(|| vec![SocketAddr::from(([127, 0, 0, 1], 6697))]);
+    if addrs.is_empty() {
+        return Some((Vec::new(), None));
+    }
+    let (cert, key) = match &config.tls {
+        Some(tls) => (tls.cert.clone(), tls.key.clone()),
+        None => default_tls_files(dir),
     };
     if !explicit {
         for path in [&cert, &key] {
             if !path.exists() {
                 log::warn!(
-                    "no TLS listener: {} not found (see --tls-cert and --tls-key)",
+                    "no TLS listener: {} not found (see [tls] in the config, or --tls-cert)",
                     path.display()
                 );
                 return Some((Vec::new(), None));
@@ -111,12 +173,37 @@ fn tls_setup(args: &Args) -> Option<(Vec<SocketAddr>, Option<sanircd_net::TlsCon
     }
 }
 
-/// Log to stderr. Level from `--log-level`, else `$SANIRCD_LOG` (e.g.
-/// `debug`, `sanircd_net=debug`), else `info`.
-fn start_log(level: Option<&str>) -> Option<flexi_logger::LoggerHandle> {
-    let spec = match level {
+/// The config's `[limits]` over the defaults.
+fn limits(config: &Config) -> Limits {
+    let l = &config.limits;
+    let d = Limits::default();
+    let secs = |v: Option<u64>, default: Duration| v.map_or(default, Duration::from_secs);
+    Limits {
+        nick_len: l.nick_len.unwrap_or(d.nick_len),
+        user_len: l.user_len.unwrap_or(d.user_len),
+        channel_len: l.channel_len.unwrap_or(d.channel_len),
+        topic_len: l.topic_len.unwrap_or(d.topic_len),
+        kick_len: l.kick_len.unwrap_or(d.kick_len),
+        away_len: l.away_len.unwrap_or(d.away_len),
+        channels_per_client: l.channels_per_client.unwrap_or(d.channels_per_client),
+        max_list: l.max_list.unwrap_or(d.max_list),
+        modes_per_command: l.modes_per_command.unwrap_or(d.modes_per_command),
+        max_targets: l.max_targets.unwrap_or(d.max_targets),
+        registration_timeout: secs(l.registration_timeout, d.registration_timeout),
+        ping_interval: secs(l.ping_interval, d.ping_interval),
+        ping_timeout: secs(l.ping_timeout, d.ping_timeout),
+    }
+}
+
+/// Log to stderr. Level from `--log-level`, else `$SANIRCD_LOG`, else the
+/// config's `[log] level`, else `info`.
+fn start_log(flag: Option<&str>, config: Option<&str>) -> Option<flexi_logger::LoggerHandle> {
+    let spec = match flag {
         Some(l) => l.to_string(),
-        None => std::env::var("SANIRCD_LOG").unwrap_or_else(|_| "info".into()),
+        None => std::env::var("SANIRCD_LOG")
+            .ok()
+            .or_else(|| config.map(String::from))
+            .unwrap_or_else(|| "info".into()),
     };
     flexi_logger::Logger::try_with_str(&spec)
         .or_else(|_| flexi_logger::Logger::try_with_str("info"))
@@ -130,45 +217,74 @@ fn start_log(level: Option<&str>) -> Option<flexi_logger::LoggerHandle> {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    let _log = start_log(args.log_level.as_deref());
+    // Before logging starts: its level may come from the file.
+    let (mut config, config_path) = match load_config(&args) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            eprintln!("sanircd: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let dir = config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    apply_flags(&mut config, &args, &dir);
+    let _log = start_log(args.log_level.as_deref(), config.log.level.as_deref());
+    match &config_path {
+        Some(path) => log::info!("config {}", path.display()),
+        None => log::info!(
+            "no {} here: using the defaults (see sanircd.example.toml)",
+            sanircd_config::DEFAULT_PATH
+        ),
+    }
 
-    let motd = match &args.motd {
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(text) => text.lines().map(String::from).collect(),
-            Err(e) => {
-                log::error!("can't read the MOTD {}: {e}", path.display());
-                return ExitCode::FAILURE;
-            }
-        },
-        None => Vec::new(),
+    let motd = match config.motd_lines() {
+        Ok(lines) => lines,
+        Err(e) => {
+            log::error!("{e}");
+            return ExitCode::FAILURE;
+        }
     };
     // A bad certificate stops the start before anything else happens.
-    let Some((tls_addrs, tls)) = tls_setup(&args) else {
+    let Some((tls_addrs, tls)) = tls_setup(&config, &dir) else {
         return ExitCode::FAILURE;
     };
     let created = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let mut config = ServerConfig::new(args.name, args.network, created);
-    config.motd = motd;
+    let mut server_config = ServerConfig::new(
+        config.server.name.clone(),
+        config.server.network.clone(),
+        created,
+    );
+    server_config.motd = motd;
+    server_config.limits = limits(&config);
 
     // All services state is loaded before the server listens, so ranks and
     // accounts are right from the first client on.
-    let (store, snapshot) = match Store::open(&args.db) {
+    let db = &config.services.db;
+    let (store, snapshot) = match Store::open(db) {
         Ok(opened) => opened,
         Err(e) => {
-            log::error!("can't open the database {}: {e}", args.db.display());
+            log::error!("can't open the database {}: {e}", db.display());
             return ExitCode::FAILURE;
         }
     };
     log::info!(
         "database {}: {} accounts, {} registered channels",
-        args.db.display(),
+        db.display(),
         snapshot.accounts.len(),
         snapshot.channels.len()
     );
-    let services = Services::new(ServicesConfig::default(), store.clone(), snapshot);
-    let server = match Server::with_modules(config, vec![Box::new(services)]) {
+    let services_config = ServicesConfig {
+        guard_delay: Duration::from_secs(config.services.guard_delay),
+        max_failed_logins: config.services.max_failed_logins,
+        min_password_len: config.services.min_password_len,
+        ..ServicesConfig::default()
+    };
+    let services = Services::new(services_config, store.clone(), snapshot);
+    let server = match Server::with_modules(server_config, vec![Box::new(services)]) {
         Ok(server) => server,
         Err(e) => {
             log::error!("can't set up the server: {e}");
@@ -176,7 +292,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    let listeners = match sanircd_net::bind(&args.listen, &tls_addrs, tls.as_ref()).await {
+    let listeners = match sanircd_net::bind(&config.listen.plain, &tls_addrs, tls.as_ref()).await {
         Ok(l) => l,
         Err(e) => {
             log::error!("can't listen: {e}");

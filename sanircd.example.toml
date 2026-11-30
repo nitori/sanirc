@@ -1,0 +1,77 @@
+# sanircd configuration: an example with every setting.
+#
+# Copy it to sanircd.toml (in the folder sanircd runs from, or point to it
+# with --config) and change what you need. Everything has a default, so you
+# only have to keep the lines you change; the values below are the defaults
+# unless they say otherwise. Relative paths are relative to this file's
+# folder. Command-line flags (--listen, --name, …) override what is here.
+
+[server]
+# The server's name, the source of its messages. Letters, digits, '.', '-'
+# and '_'. (Default: "irc.localhost".)
+name = "irc.example.org"
+# The network's name, shown to clients. (Default: "Local".)
+network = "ExampleNet"
+
+[listen]
+# Plaintext listeners.
+plain = ["127.0.0.1:6667"]
+# TLS listeners. Not set: 127.0.0.1:6697, if the certificate files exist.
+# Listen on all interfaces with "0.0.0.0:6697" and "[::]:6697".
+tls = ["127.0.0.1:6697"]
+
+# The TLS certificate (PEM files). Without this section, sanircd-cert.pem and
+# sanircd-key.pem are used if they exist, and TLS is skipped if they don't.
+# With it, a missing or bad certificate stops the server. For local testing,
+# a self-signed one:
+#   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+#     -days 365 -subj /CN=localhost -keyout sanircd-key.pem -out sanircd-cert.pem
+[tls]
+cert = "sanircd-cert.pem"
+key = "sanircd-key.pem"
+
+# The message of the day: from a file, or written out here. One of them.
+# (Default: no MOTD.)
+[motd]
+# file = "motd.txt"
+text = """
+Welcome to ExampleNet!
+Be nice. Have fun.
+"""
+
+# Limits. Unset ones keep the defaults shown here.
+[limits]
+# nick_len = 30
+# user_len = 10
+# channel_len = 50
+# topic_len = 390
+# kick_len = 255
+# away_len = 200
+# Channels one client may be in.
+# channels_per_client = 50
+# Entries in a channel's ban list.
+# max_list = 100
+# Modes with a parameter in one MODE command.
+# modes_per_command = 4
+# Targets of one PRIVMSG or NOTICE.
+# max_targets = 4
+# Seconds to complete registration.
+# registration_timeout = 60
+# Seconds of silence before the server sends a PING, and to answer it.
+# ping_interval = 120
+# ping_timeout = 120
+
+[services]
+# The services database: accounts, registered channels.
+db = "sanircd.db"
+# Seconds someone may use a registered nick without logging in to it before
+# being renamed to Guest<n>.
+guard_delay = 30
+# Failed logins (SASL, IDENTIFY, DROP) on one connection before it is closed.
+max_failed_logins = 5
+min_password_len = 8
+
+[log]
+# off, error, warn, info, debug, trace; or per module, e.g.
+# "warn,sanircd_net=debug". $SANIRCD_LOG and --log-level win over this.
+level = "info"

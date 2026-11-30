@@ -5324,11 +5324,21 @@ dependencies = [
  "clap",
  "flexi_logger",
  "log",
+ "sanircd-config",
  "sanircd-core",
  "sanircd-net",
  "sanircd-services",
  "sanircd-store",
  "tokio",
+]
+
+[[package]]
+name = "sanircd-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

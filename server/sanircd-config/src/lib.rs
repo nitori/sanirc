@@ -1,0 +1,351 @@
+//! `sanircd.toml`: the server's configuration file.
+//!
+//! Every setting has a default, so an empty file (or none) is a working
+//! configuration. Unknown keys are errors, with the line they are on: a typo
+//! should stop the server, not be ignored. Relative paths (MOTD file, TLS
+//! certificate, database) are relative to the config file's folder. See
+//! `sanircd.example.toml` in the repository for every setting.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// Where the server looks when `--config` isn't given: the working directory.
+pub const DEFAULT_PATH: &str = "sanircd.toml";
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub server: ServerSection,
+    pub listen: ListenSection,
+    /// The certificate for the TLS listeners. Without this section, TLS uses
+    /// `sanircd-cert.pem` / `sanircd-key.pem` if they exist.
+    pub tls: Option<TlsSection>,
+    pub motd: Option<MotdSection>,
+    pub limits: LimitsSection,
+    pub services: ServicesSection,
+    pub log: LogSection,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerSection {
+    /// The server's name, the source of its messages.
+    pub name: String,
+    /// The network's name, shown to clients.
+    pub network: String,
+}
+
+impl Default for ServerSection {
+    fn default() -> Self {
+        Self {
+            name: "irc.localhost".into(),
+            network: "Local".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ListenSection {
+    /// Plaintext listeners.
+    pub plain: Vec<SocketAddr>,
+    /// TLS listeners. Not set: 127.0.0.1:6697, if the certificate is there.
+    pub tls: Option<Vec<SocketAddr>>,
+}
+
+impl Default for ListenSection {
+    fn default() -> Self {
+        Self {
+            plain: vec![SocketAddr::from(([127, 0, 0, 1], 6667))],
+            tls: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TlsSection {
+    /// PEM: the server's certificate, then any intermediates.
+    pub cert: PathBuf,
+    /// PEM: its private key.
+    pub key: PathBuf,
+}
+
+/// The message of the day: from a file, or written out here. Exactly one.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MotdSection {
+    pub file: Option<PathBuf>,
+    pub text: Option<String>,
+}
+
+/// Overrides of the server's limits; unset ones keep their defaults.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitsSection {
+    pub nick_len: Option<usize>,
+    pub user_len: Option<usize>,
+    pub channel_len: Option<usize>,
+    pub topic_len: Option<usize>,
+    pub kick_len: Option<usize>,
+    pub away_len: Option<usize>,
+    pub channels_per_client: Option<usize>,
+    pub max_list: Option<usize>,
+    pub modes_per_command: Option<usize>,
+    pub max_targets: Option<usize>,
+    /// Seconds to complete registration.
+    pub registration_timeout: Option<u64>,
+    /// Seconds of silence before the server sends a PING.
+    pub ping_interval: Option<u64>,
+    /// Seconds to answer that PING.
+    pub ping_timeout: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServicesSection {
+    /// The services database (accounts, registered channels).
+    pub db: PathBuf,
+    /// Seconds someone may use a registered nick without logging in.
+    pub guard_delay: u64,
+    /// Failed logins per connection before it is closed.
+    pub max_failed_logins: u32,
+    pub min_password_len: usize,
+}
+
+impl Default for ServicesSection {
+    fn default() -> Self {
+        Self {
+            db: "sanircd.db".into(),
+            guard_delay: 30,
+            max_failed_logins: 5,
+            min_password_len: 8,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LogSection {
+    /// `off`, `error`, `warn`, `info`, `debug`, `trace`, or per module
+    /// (`warn,sanircd_net=debug`). `$SANIRCD_LOG` and `--log-level` win.
+    pub level: Option<String>,
+}
+
+/// A config file that can't be used, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigError {
+    /// The file, if it came from one.
+    pub path: Option<PathBuf>,
+    pub message: String,
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(path) => write!(f, "{}: {}", path.display(), self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// Read and check `path`. Relative paths in it are made relative to its
+    /// folder.
+    pub fn load(path: &Path) -> Result<Config, ConfigError> {
+        let error = |message: String| ConfigError {
+            path: Some(path.to_path_buf()),
+            message,
+        };
+        let text = std::fs::read_to_string(path).map_err(|e| error(e.to_string()))?;
+        let mut config = Config::parse(&text).map_err(|e| error(e.message))?;
+        if let Some(dir) = path.parent() {
+            config.resolve_paths(dir);
+        }
+        Ok(config)
+    }
+
+    /// Parse and check a config's text (paths stay as written).
+    pub fn parse(text: &str) -> Result<Config, ConfigError> {
+        let config: Config = toml::from_str(text).map_err(|e| ConfigError {
+            path: None,
+            message: e.to_string().trim_end().to_string(),
+        })?;
+        config.check().map_err(|message| ConfigError {
+            path: None,
+            message,
+        })?;
+        Ok(config)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        for (key, value) in [
+            ("server.name", &self.server.name),
+            ("server.network", &self.server.network),
+        ] {
+            if !is_token(value) {
+                return Err(format!(
+                    "{key} = {value:?}: use letters, digits, '.', '-' and '_' only"
+                ));
+            }
+        }
+        if let Some(motd) = &self.motd {
+            match (&motd.file, &motd.text) {
+                (Some(_), Some(_)) => return Err("[motd]: give file or text, not both".into()),
+                (None, None) => return Err("[motd]: give file or text".into()),
+                _ => {}
+            }
+        }
+        let l = &self.limits;
+        let positive = [
+            ("limits.nick_len", l.nick_len),
+            ("limits.user_len", l.user_len),
+            ("limits.channel_len", l.channel_len),
+            ("limits.topic_len", l.topic_len),
+            ("limits.kick_len", l.kick_len),
+            ("limits.away_len", l.away_len),
+            ("limits.channels_per_client", l.channels_per_client),
+            ("limits.max_list", l.max_list),
+            ("limits.modes_per_command", l.modes_per_command),
+            ("limits.max_targets", l.max_targets),
+        ];
+        let seconds = [
+            ("limits.registration_timeout", l.registration_timeout),
+            ("limits.ping_interval", l.ping_interval),
+            ("limits.ping_timeout", l.ping_timeout),
+            ("services.guard_delay", Some(self.services.guard_delay)),
+        ];
+        for (key, value) in positive {
+            if value == Some(0) {
+                return Err(format!("{key} must be at least 1"));
+            }
+        }
+        for (key, value) in seconds {
+            if value == Some(0) {
+                return Err(format!("{key} must be at least 1 second"));
+            }
+        }
+        if self.services.max_failed_logins == 0 {
+            return Err("services.max_failed_logins must be at least 1".into());
+        }
+        Ok(())
+    }
+
+    /// Make relative paths relative to `dir` (the config file's folder).
+    pub fn resolve_paths(&mut self, dir: &Path) {
+        let resolve = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = dir.join(&*p);
+            }
+        };
+        if let Some(tls) = &mut self.tls {
+            resolve(&mut tls.cert);
+            resolve(&mut tls.key);
+        }
+        if let Some(file) = self.motd.as_mut().and_then(|m| m.file.as_mut()) {
+            resolve(file);
+        }
+        resolve(&mut self.services.db);
+    }
+
+    /// The MOTD's lines: read from its file, or from the text. Empty without
+    /// a `[motd]` section.
+    pub fn motd_lines(&self) -> Result<Vec<String>, ConfigError> {
+        let Some(motd) = &self.motd else {
+            return Ok(Vec::new());
+        };
+        let text = match (&motd.file, &motd.text) {
+            (Some(path), _) => std::fs::read_to_string(path).map_err(|e| ConfigError {
+                path: Some(path.clone()),
+                message: format!("can't read the MOTD: {e}"),
+            })?,
+            (None, Some(text)) => text.clone(),
+            (None, None) => String::new(),
+        };
+        Ok(text.lines().map(String::from).collect())
+    }
+}
+
+/// What may go into protocol lines as a name: letters, digits, `.`, `-`,
+/// `_`.
+pub fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_is_the_defaults() {
+        let config = Config::parse("").unwrap();
+        assert_eq!(config, Config::default());
+        assert_eq!(config.server.name, "irc.localhost");
+        assert_eq!(config.listen.plain, ["127.0.0.1:6667".parse().unwrap()]);
+        assert_eq!(config.listen.tls, None);
+        assert_eq!(config.services.guard_delay, 30);
+        assert!(config.motd_lines().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_example_is_valid() {
+        let text = include_str!("../../../sanircd.example.toml");
+        let config = Config::parse(text).unwrap();
+        assert_eq!(config.server.name, "irc.example.org");
+        assert!(config.motd_lines().unwrap().len() > 1);
+    }
+
+    #[test]
+    fn errors_say_where() {
+        let err = Config::parse("[server]\nname = \"x\"\nnmae = \"y\"\n").unwrap_err();
+        assert!(err.message.contains("nmae"), "{err}");
+        assert!(err.message.contains("line 3"), "{err}");
+        let err = Config::parse("[listen]\nplain = [\"nonsense\"]\n").unwrap_err();
+        assert!(err.message.contains("line 2"), "{err}");
+        let err = Config::parse("[server]\nname = \"irc example\"\n").unwrap_err();
+        assert!(err.message.contains("server.name"), "{err}");
+        let err = Config::parse("[motd]\nfile = \"a\"\ntext = \"b\"\n").unwrap_err();
+        assert!(err.message.contains("not both"), "{err}");
+        let err = Config::parse("[motd]\n").unwrap_err();
+        assert!(err.message.contains("file or text"), "{err}");
+        let err = Config::parse("[limits]\nping_interval = 0\n").unwrap_err();
+        assert!(err.message.contains("ping_interval"), "{err}");
+        let err = Config::parse("[tls]\ncert = \"c.pem\"\n").unwrap_err();
+        assert!(err.message.contains("key"), "{err}");
+    }
+
+    #[test]
+    fn motd_from_text_and_file() {
+        let config = Config::parse("[motd]\ntext = \"\"\"\nHello\nthere\n\"\"\"\n").unwrap();
+        assert_eq!(config.motd_lines().unwrap(), ["Hello", "there"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("motd.txt"), "Line one\nLine two\n").unwrap();
+        let path = dir.path().join("sanircd.toml");
+        std::fs::write(
+            &path,
+            "[motd]\nfile = \"motd.txt\"\n[tls]\ncert = \"c.pem\"\nkey = \"/abs/k.pem\"\n",
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        assert_eq!(config.motd_lines().unwrap(), ["Line one", "Line two"]);
+        // Relative paths are relative to the config file's folder.
+        let tls = config.tls.unwrap();
+        assert_eq!(tls.cert, dir.path().join("c.pem"));
+        assert_eq!(tls.key, PathBuf::from("/abs/k.pem"));
+        assert_eq!(config.services.db, dir.path().join("sanircd.db"));
+
+        std::fs::write(&path, "[motd]\nfile = \"missing.txt\"\n").unwrap();
+        let err = Config::load(&path).unwrap().motd_lines().unwrap_err();
+        assert!(err.to_string().contains("missing.txt"), "{err}");
+        let err = Config::load(&dir.path().join("nope.toml")).unwrap_err();
+        assert!(err.to_string().contains("nope.toml"), "{err}");
+    }
+}

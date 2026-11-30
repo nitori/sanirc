@@ -5,3 +5,5 @@
 sanircd.db*
 # sanircd TLS certificate and key (default --tls-cert/--tls-key)
 sanircd-*.pem
+# sanircd configuration (see sanircd.example.toml)
+sanircd.toml

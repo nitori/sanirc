@@ -3,8 +3,8 @@
 One repository and one Cargo workspace for two programs that share code:
 
 - **sanirc**, a desktop IRC client with a [GPUI](https://gpui.rs/) user interface.
-- **sanircd**, an IRC server (early stage: channels and messages work; plaintext only, command-line flags
-  instead of a config file, no IRCv3 capabilities yet).
+- **sanircd**, an IRC server (early stage: channels, native services (NickServ, ChanServ, SASL), TLS, a TOML
+  config file and the common IRCv3 capabilities work).
 
 Both keep their protocol logic in a sans-IO core that never touches sockets, clocks or runtimes, so it can be
 tested on its own.
@@ -89,9 +89,11 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `sanircd-net` | Tokio driver: plaintext and TLS listeners (rustls, ring; PEM certificate files), one task per connection (TLS handshake, framing, UTF-8 check, length limits, fakelag, send queue), the core task, jobs on the blocking pool, shutdown. |
 | `sanircd-store` | Durable state for services (accounts, registered channels, access lists, bans): SQLite on a writer thread (group commit), a snapshot loaded before listening, confirmed writes called from jobs. |
 | `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), argon2 passwords. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
-| `sanircd` | The server binary: command-line flags (`--listen`, `--tls-listen`, `--tls-cert`, `--tls-key`; `--db` for the services database), logging to stderr (`$SANIRCD_LOG`, `--log-level`), Ctrl-C shuts down. `sanircd-config` is still to come (see `docs/server/design.md`). |
+| `sanircd-config` | `sanircd.toml`: settings with defaults, strict parsing (unknown keys are errors, with line numbers), MOTD from a file or inline text, paths relative to the file. |
+| `sanircd` | The server binary: reads `sanircd.toml` from the working directory (or `--config`; see `sanircd.example.toml`), flags override single settings (`--listen`, `--tls-listen`, `--tls-cert`, `--tls-key`, `--db`, …), logging to stderr (`--log-level`, `$SANIRCD_LOG`, `[log] level`), Ctrl-C shuts down. |
 
-Run it locally with `cargo run -p sanircd -- --listen 127.0.0.1:6667` and connect with
+Run it locally with `cargo run -p sanircd` (settings: copy `sanircd.example.toml` to `sanircd.toml`, which git
+ignores) and connect with
 `cargo run -p sanirc-cli -- 127.0.0.1 --plain --nick alice --join '#test'`. For TLS on 6697, make a self-signed
 certificate where sanircd runs (`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes
 -days 365 -subj /CN=localhost -keyout sanircd-key.pem -out sanircd-cert.pem`) and connect with `--insecure`
