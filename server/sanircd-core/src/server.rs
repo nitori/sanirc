@@ -204,8 +204,13 @@ impl Server {
     /// and within the length limits.
     pub fn message(&mut self, id: SessionId, msg: Message, now: Time) {
         if self.touch(id, now) {
+            let label = self.core.label_of(id, &msg);
+            let (start, first_job) = (self.core.out.len(), self.core.next_job_id());
             self.dispatch(id, &msg);
             self.run_hooks();
+            if let Some(label) = label {
+                self.core.finish_label(label, start, first_job);
+            }
         }
     }
 
@@ -234,10 +239,15 @@ impl Server {
     /// A job finished; its result goes to the module that started it.
     pub fn job_done(&mut self, id: JobId, result: JobResult, now: Time) {
         self.core.now = now;
+        let label = self.core.take_job_label(id);
         if let Some(module) = self.core.jobs.remove(&id) {
+            let (start, first_job) = (self.core.out.len(), self.core.next_job_id());
             let mut ctx = Ctx::new(&mut self.core, module);
             self.modules[module].on_job_done(&mut ctx, id, result);
             self.run_hooks();
+            if let Some(label) = label {
+                self.core.finish_label(label, start, first_job);
+            }
         }
     }
 

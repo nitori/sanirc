@@ -3,7 +3,7 @@
 config
 connect a 192.0.2.1
 a: CAP LS 302
-a< :irc.test CAP * LS :account-notify account-tag away-notify cap-notify chghost echo-message extended-join invite-notify message-tags multi-prefix server-time setname userhost-in-names
+a< :irc.test CAP * LS :account-notify account-tag away-notify batch cap-notify chghost echo-message extended-join invite-notify labeled-response message-tags multi-prefix server-time setname userhost-in-names
 a: NICK alice
 a: USER alice 0 * :Alice Liddell
 a!

@@ -16,7 +16,7 @@ a*
 # not guarded afterwards (logged in already).
 connect b 192.0.2.2
 b: CAP LS 302
-b< :irc.test CAP * LS :account-notify account-tag away-notify cap-notify chghost draft/account-registration=before-connect echo-message extended-join invite-notify message-tags multi-prefix sasl=PLAIN server-time setname userhost-in-names
+b< :irc.test CAP * LS :account-notify account-tag away-notify batch cap-notify chghost draft/account-registration=before-connect echo-message extended-join invite-notify labeled-response message-tags multi-prefix sasl=PLAIN server-time setname userhost-in-names
 b: CAP REQ sasl
 b< :irc.test CAP * ACK :sasl
 b: NICK alice

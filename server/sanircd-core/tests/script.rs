@@ -303,7 +303,7 @@ fn long_cap_ls_is_split_for_302_clients() {
         .iter()
         .flat_map(|l| l.rsplit_once(" :").unwrap().1.split(' '))
         .collect();
-    assert_eq!(all.len(), 40 + 13); // 13 built-in
+    assert_eq!(all.len(), 40 + 15); // 15 built-in
     // A client that never sent 302: one line, however long.
     h.step("connect b 192.0.2.2").unwrap();
     h.send("b", "CAP LS").unwrap();

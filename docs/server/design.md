@@ -485,13 +485,16 @@ Client certificates (CertFP, SASL EXTERNAL) come later.
 
 The core has been restructured for modules: users and sessions are separate, handlers build events that
 `deliver` renders per session, capabilities and commands live in registries, and modules plug in through
-`Module` and `Ctx`, with pseudo-users and jobs. M2 is mostly done: `server-time`, `message-tags` (`msgid`,
+`Module` and `Ctx`, with pseudo-users and jobs. M2 is done: `server-time`, `message-tags` (`msgid`,
 client-only tags relayed as they are on PRIVMSG, NOTICE and `TAGMSG`; no `CLIENTTAGDENY`), `echo-message`,
 `multi-prefix`, `cap-notify`, `extended-join`, `away-notify`, `userhost-in-names`, `setname` (`NAMELEN`,
 default 150), `invite-notify` (to members who could have sent the invite: `%` and up in `+i` channels) and
 `chghost` (with the quit-and-rejoin fallback for clients without it; `Ctx::set_userhost`, unused until vhosts
-or cloaking exist), plus `account-notify` and `account-tag`. Still open: `batch`, `labeled-response` and the
-standard replies beyond the commands that use them already.
+or cloaking exist), `batch` and `labeled-response` (what a command sends back to its sender is labeled after
+the command ran: `ACK`, one tagged line, or a `labeled-response` batch; a command that answers through a job
+hands the label to the job), plus `account-notify` and `account-tag`. Standard replies (`FAIL`) are used by the
+commands specced with them (`REGISTER`, `SETNAME`); `batch` has no other users yet (no `chathistory`,
+`netsplit` or `draft/multiline`).
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
 PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel

@@ -1,0 +1,70 @@
+# labeled-response (needs batch): what a command sends back to its sender
+# carries the label. One line: the tag on it. Several: a labeled-response
+# batch. None: ACK. Other recipients see nothing of it.
+config module=test
+connect a 192.0.2.1
+a: CAP REQ :batch labeled-response
+a: NICK alice
+a: USER alice 0 * :Alice
+a: CAP END
+connect b 192.0.2.2
+register b bob
+a: JOIN #t
+b: JOIN #t
+a*
+b*
+
+# labeled-response alone is refused: it needs batch.
+connect c 192.0.2.3
+c: CAP REQ labeled-response
+c< :irc.test CAP * NAK :labeled-response
+c: @label=x PING one
+c< :irc.test PONG irc.test :one
+
+# One line.
+a: @label=p1 PING x
+a< @label=p1 :irc.test PONG irc.test :x
+# The value is escaped again on the way out.
+a: @label=a\sb PING x
+a< @label=a\sb :irc.test PONG irc.test :x
+# An error is the response too.
+a: @label=e1 PRIVMSG nobody :hi
+a< @label=e1 :irc.test 401 alice nobody :No such nick/channel
+
+# Several lines: a batch, the label on its start, each line in it.
+a: @label=w1 WHOIS bob
+a< @label=w1 :irc.test BATCH +1 labeled-response
+a< @batch=1 :irc.test 311 alice bob ~bob 192.0.2.2 * :bob
+a< @batch=1 :irc.test 319 alice bob :#t
+a< @batch=1 :irc.test 312 alice bob irc.test :sanircd-test
+a< @batch=1 :irc.test 317 alice bob 0 1800000000 :seconds idle, signon time
+a< @batch=1 :irc.test 318 alice bob :End of /WHOIS list
+a< :irc.test BATCH -1
+# JOIN: bob's copy has no label.
+a: @label=j1 JOIN #u
+a< @label=j1 :irc.test BATCH +2 labeled-response
+a< @batch=2 :alice!~alice@192.0.2.1 JOIN #u
+a< @batch=2 :irc.test 353 alice = #u :@alice
+a< @batch=2 :irc.test 366 alice #u :End of /NAMES list
+a< :irc.test BATCH -2
+a: @label=j2 PART #u
+a< @label=j2 :alice!~alice@192.0.2.1 PART #u
+
+# Nothing to send back (no echo-message): ACK. Bob gets the message as
+# always.
+a: @label=m1 PRIVMSG #t :hello
+a< @label=m1 :irc.test ACK
+b< :alice!~alice@192.0.2.1 PRIVMSG #t :hello
+
+# Answered through a job: no ACK now, the job's answer has the label.
+a: @label=s1 SHOUT quiet
+a!
+J: run
+a< @label=s1 :TestServ!TestServ@services.irc.test NOTICE alice :SHOUT: QUIET
+
+# Too long (over 64 bytes): ignored.
+a: @label=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx PING y
+a< :irc.test PONG irc.test :y
+# Without the cap, labels mean nothing.
+b: @label=b1 PING z
+b< :irc.test PONG irc.test :z

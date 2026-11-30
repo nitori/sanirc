@@ -26,6 +26,8 @@ pub const CHGHOST: CapId = CapId(9);
 pub const INVITE_NOTIFY: CapId = CapId(10);
 pub const SETNAME: CapId = CapId(11);
 pub const USERHOST_IN_NAMES: CapId = CapId(12);
+pub const BATCH: CapId = CapId(13);
+pub const LABELED_RESPONSE: CapId = CapId(14);
 
 /// Capabilities that change how a line is rendered (tags, or another set
 /// of parameters). Recipients are grouped by these when one event goes to
@@ -114,10 +116,15 @@ impl CapRegistry {
             (INVITE_NOTIFY, "invite-notify"),
             (SETNAME, "setname"),
             (USERHOST_IN_NAMES, "userhost-in-names"),
+            (BATCH, "batch"),
+            (LABELED_RESPONSE, "labeled-response"),
         ] {
-            let got = reg
-                .register(CapSpec::new(name))
-                .expect("built-in caps register");
+            let mut spec = CapSpec::new(name);
+            if id == LABELED_RESPONSE {
+                // Its responses come in batches.
+                spec = spec.requires("batch");
+            }
+            let got = reg.register(spec).expect("built-in caps register");
             debug_assert_eq!(got, id);
         }
         reg
@@ -305,11 +312,13 @@ mod tests {
                 "account-notify",
                 "account-tag",
                 "away-notify",
+                "batch",
                 "cap-notify",
                 "chghost",
                 "echo-message",
                 "extended-join",
                 "invite-notify",
+                "labeled-response",
                 "message-tags",
                 "multi-prefix",
                 "sasl=PLAIN",

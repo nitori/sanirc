@@ -93,8 +93,12 @@ pub struct Core {
     timers: BinaryHeap<Reverse<(Instant, u64, usize, u64)>>,
     next_timer: u64,
     next_user: u64,
-    next_job: u64,
+    pub(crate) next_job: u64,
     next_msgid: u64,
+    /// Batch references (`labeled-response`).
+    pub(crate) next_batch: u64,
+    /// Labels that jobs answer (`labeled-response`).
+    pub(crate) job_labels: HashMap<JobId, crate::label::Label>,
 }
 
 impl Core {
@@ -125,6 +129,8 @@ impl Core {
             next_user: 1,
             next_job: 1,
             next_msgid: 1,
+            next_batch: 1,
+            job_labels: HashMap::new(),
         }
     }
 

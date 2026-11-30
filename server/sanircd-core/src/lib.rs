@@ -14,6 +14,7 @@ mod channel;
 mod commands;
 mod config;
 mod core;
+mod label;
 mod mask;
 mod modes;
 mod module;
