@@ -1,0 +1,39 @@
+# +typing (sent only with message-tags; received from TAGMSG), SETNAME,
+# INVITE, and accounts from account-tag.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS :message-tags setname invite-notify account-tag
+C: CAP REQ :message-tags setname invite-notify account-tag
+S: :srv CAP alice ACK :message-tags setname invite-notify account-tag
+C: CAP END
+E: Caps account-tag invite-notify message-tags setname
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+S: :alice!a@h JOIN #c
+S: :srv 353 alice = #c :alice bob
+S: :srv 366 alice #c :end
+E: Joined #c alice (self)
+E: Names #c
+
+X: typing #c active
+C: @+typing=active TAGMSG #c
+S: @+typing=active :bob!b@h TAGMSG #c
+E: Typing bob -> #c active
+S: @+typing=done :bob!b@h TAGMSG alice
+E: Typing bob -> alice done
+# Other TAGMSGs mean nothing to us.
+S: @+draft/react=x :bob!b@h TAGMSG #c
+E!
+
+S: :bob!b@h SETNAME :Bob B.
+E: Realname bob Bob B.
+S: :bob!b@h INVITE alice #secret
+E: Invited bob alice #secret
+S: :bob!b@h INVITE carol #c
+E: Invited bob carol #c
+
+S: @account=bobacct :bob!b@h PRIVMSG #c :hi
+E: Message PRIVMSG bob -> #c: hi
+A: account bob bobacct

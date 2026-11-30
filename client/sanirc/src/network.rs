@@ -114,6 +114,8 @@ pub struct Network {
     pub requests: std::collections::HashMap<u64, Option<Vec<u8>>>,
     /// The id for the next request.
     pub next_request: u64,
+    /// Who is typing (`+typing`), by the buffer's folded target.
+    pub typing: std::collections::HashMap<Vec<u8>, Vec<Typist>>,
     /// What the notify list knows on this network, by folded nick.
     pub notify: std::collections::HashMap<sanirc_client::proto::IrcKey, NotifyState>,
     /// The received line whose events are being routed (see `router::route`).
@@ -121,6 +123,48 @@ pub struct Network {
     /// Our messages shown before their echo, by echo id: where they go in
     /// the chat log and history once settled (see `router`).
     pub unconfirmed: std::collections::HashMap<u64, Unconfirmed>,
+}
+
+/// Someone typing in a buffer.
+#[derive(Clone, Debug)]
+pub struct Typist {
+    pub nick: String,
+    /// Paused rather than typing.
+    pub paused: bool,
+    /// When it lapses without news.
+    pub until: std::time::Instant,
+}
+
+impl Network {
+    /// Who is typing in the buffer for `target`, still current at `now`.
+    pub fn typists(&self, target: &[u8], now: std::time::Instant) -> Vec<&Typist> {
+        let key = self.conn.state().casemapping().fold(target);
+        self.typing
+            .get(&key)
+            .map(|list| list.iter().filter(|t| t.until > now).collect())
+            .unwrap_or_default()
+    }
+
+    /// `nick` stopped typing in `target` (it spoke, or left); everywhere if
+    /// `target` is `None`.
+    pub fn stop_typing(&mut self, nick: &[u8], target: Option<&[u8]>) {
+        let cm = self.conn.state().casemapping();
+        let who = cm.fold(nick);
+        let matches = |t: &Typist| cm.fold(t.nick.as_bytes()) == who;
+        match target {
+            Some(target) => {
+                if let Some(list) = self.typing.get_mut(&cm.fold(target)) {
+                    list.retain(|t| !matches(t));
+                }
+            }
+            None => {
+                for list in self.typing.values_mut() {
+                    list.retain(|t| !matches(t));
+                }
+            }
+        }
+        self.typing.retain(|_, list| !list.is_empty());
+    }
 }
 
 /// A notify-list nick on one network.
@@ -181,6 +225,7 @@ impl Network {
             requests: Default::default(),
             next_request: 1,
             notify: Default::default(),
+            typing: Default::default(),
             last_raw: None,
             unconfirmed: Default::default(),
         }

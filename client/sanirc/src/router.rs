@@ -2,14 +2,16 @@
 //! which line it becomes, what activity it raises and how the [`Network`]
 //! changes. No GPUI context here; the workspace carries out the [`Action`]s.
 
+use std::time::{Duration, Instant};
+
 use gpui::Hsla;
 use sanirc_client::proto::{Command, Message, ctcp, formatting};
-use sanirc_client::{Event, MessageEvent, MessageKind};
+use sanirc_client::{Event, MessageEvent, MessageKind, Typing};
 use sanirc_config::{DisplaySettings, NoticeTarget, ReplyTarget, ServerNoticeTarget};
 use sanirc_text::{Templates, TextEvent};
 
 use crate::buffer::{Activity, BufferKind, Delivery, Line, LineKind};
-use crate::network::{Network, RAW_TARGET, SERVER_NOTICES_TARGET, Unconfirmed};
+use crate::network::{Network, RAW_TARGET, SERVER_NOTICES_TARGET, Typist, Unconfirmed};
 use crate::theme;
 
 /// What the workspace must do for one event, in order.
@@ -153,6 +155,31 @@ impl Router<'_> {
                 highlight: line.highlight,
             });
         }
+    }
+
+    /// `+typing` from someone: kept per buffer until it lapses (6 s typing,
+    /// 30 s paused), ends with `done` or when they speak or leave.
+    fn typing(&mut self, source: &sanirc_client::proto::Source, target: &[u8], state: Typing) {
+        let st = self.net.conn.state();
+        // A private one is about their query.
+        let place = if st.is_me(target) {
+            source.nick().to_vec()
+        } else {
+            target.to_vec()
+        };
+        let key = st.casemapping().fold(&place);
+        let nick = self.d(source.nick());
+        self.net.stop_typing(source.nick(), Some(&place));
+        let lasts = match state {
+            Typing::Active => Duration::from_secs(6),
+            Typing::Paused => Duration::from_secs(30),
+            Typing::Done => return,
+        };
+        self.net.typing.entry(key).or_default().push(Typist {
+            nick,
+            paused: state == Typing::Paused,
+            until: Instant::now() + lasts,
+        });
     }
 
     /// A notify-list nick came online or went offline: its state, and a line
@@ -416,6 +443,7 @@ impl Router<'_> {
                     reason: reason.map(|r| self.d(&r)).unwrap_or_default(),
                     host: self.host(&source),
                 });
+                self.net.stop_typing(source.nick(), None);
                 let mut targets: Vec<usize> =
                     channels.iter().filter_map(|c| self.net.find(c)).collect();
                 targets.extend(self.net.find(source.nick()));
@@ -558,6 +586,57 @@ impl Router<'_> {
                 online,
                 initial,
             } => self.notify(nick, userhost, online, initial),
+            Event::Typing {
+                source,
+                target,
+                state,
+            } => self.typing(&source, &target, state),
+            Event::RealnameChanged { source, realname } => {
+                let st = self.net.conn.state();
+                let me = st.is_me(source.nick());
+                let key = st.key(source.nick());
+                let mut targets: Vec<usize> = st
+                    .channels()
+                    .filter(|c| c.members.contains_key(&key))
+                    .filter_map(|c| self.net.find(&c.name))
+                    .collect();
+                targets.extend(self.net.find(source.nick()));
+                if me {
+                    targets = vec![0];
+                }
+                let line = self.line(TextEvent::RealnameChange {
+                    nick: self.d(source.nick()),
+                    realname: self.d(&realname),
+                });
+                for bi in targets {
+                    self.push(bi, line.clone(), Activity::Events);
+                }
+            }
+            Event::Invited {
+                source,
+                target,
+                channel,
+            } => {
+                let (nick, chan) = (self.d(source.nick()), self.d(&channel));
+                if self.net.conn.state().is_me(&target) {
+                    // To us: where we are looking, as a highlight; the
+                    // channel name is a link to join it.
+                    let line = self.line(TextEvent::InviteReceived {
+                        nick,
+                        channel: chan,
+                    });
+                    let bi = self.current_or_server();
+                    self.push(bi, line, Activity::Highlight);
+                } else if let Some(bi) = self.net.find(&channel) {
+                    // invite-notify: someone else, into a channel we're in.
+                    let line = self.line(TextEvent::InvitedOther {
+                        nick,
+                        target: self.d(&target),
+                        channel: chan,
+                    });
+                    self.push(bi, line, Activity::Events);
+                }
+            }
             Event::Echo { id, time, .. } => {
                 self.settle(id, Delivery::Sent, time);
                 // Logged now, as the server relayed it: in its order, with
@@ -822,6 +901,15 @@ impl Router<'_> {
         } else {
             level
         };
+        // Someone who speaks has stopped typing there.
+        if !m.from_self && !from_server {
+            let place = if is_channel {
+                chan_target.to_vec()
+            } else {
+                nick_bytes.clone()
+            };
+            self.net.stop_typing(&nick_bytes, Some(&place));
+        }
         let mut line = line.at(m.time).highlighted(highlight);
         if let Some(id) = m.pending {
             line = line.pending(id);
@@ -1493,6 +1581,54 @@ mod tests {
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert!(matches!(line.event, Some(TextEvent::ServerText { .. })));
+    }
+
+    #[test]
+    fn typing_setname_and_invites() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        let now = Instant::now();
+        let typists = |h: &Harness, target: &[u8]| -> Vec<(String, bool)> {
+            h.net
+                .typists(target, now)
+                .iter()
+                .map(|t| (t.nick.clone(), t.paused))
+                .collect()
+        };
+        assert!(pushes(&h.feed(Some(bi), "@+typing=active :bob!b@h TAGMSG #chan")).is_empty());
+        assert_eq!(typists(&h, b"#chan"), [(s("bob"), false)]);
+        h.feed(Some(bi), "@+typing=paused :bob!b@h TAGMSG #chan");
+        assert_eq!(typists(&h, b"#chan"), [(s("bob"), true)]);
+        // Speaking ends it.
+        h.feed(Some(bi), ":bob!b@h PRIVMSG #chan :hi");
+        assert!(typists(&h, b"#chan").is_empty());
+        // Private typing is about their query.
+        h.feed(Some(bi), "@+typing=active :bob!b@h TAGMSG me");
+        assert_eq!(typists(&h, b"Bob"), [(s("bob"), false)]);
+        h.feed(Some(bi), "@+typing=done :bob!b@h TAGMSG me");
+        assert!(typists(&h, b"bob").is_empty());
+
+        // A real name change shows where they are.
+        let actions = h.feed(Some(bi), ":bob!b@h SETNAME :Bob B.");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(buffer, bi);
+        assert_eq!(
+            line.event,
+            Some(TextEvent::RealnameChange {
+                nick: s("bob"),
+                realname: s("Bob B."),
+            })
+        );
+        // An invite to us: where we look, as a highlight.
+        let actions = h.feed(Some(bi), ":bob!b@h INVITE me #secret");
+        let (buffer, line, level) = only_push(&actions);
+        assert_eq!((buffer, level), (bi, Activity::Highlight));
+        assert!(matches!(line.event, Some(TextEvent::InviteReceived { .. })));
+        // Someone else invited (invite-notify): in that channel.
+        let actions = h.feed(None, ":bob!b@h INVITE carol #chan");
+        let (buffer, line, _) = only_push(&actions);
+        assert_eq!(buffer, bi);
+        assert!(matches!(line.event, Some(TextEvent::InvitedOther { .. })));
     }
 
     #[test]

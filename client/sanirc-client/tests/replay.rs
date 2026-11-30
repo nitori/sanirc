@@ -13,7 +13,8 @@
 //! C!               expect nothing more to transmit right now
 //! C*               discard everything pending
 //! X: <cmd> …       client command: join, part, msg, notice, me, topic, nick, quit, raw,
-//!                  request <id> <line>, oper, notify+ <nick>, notify- <nick> (\n allowed)
+//!                  request <id> <line>, oper, notify+ <nick>, notify- <nick>,
+//!                  typing <target> <state> (\n allowed)
 //! T: +5s           advance the clock; fire the timer once if due
 //! E: <summary>     next event (raw lines and ServerText skipped unless asked for)
 //! E!               no further (non-raw, non-ServerText) events
@@ -259,6 +260,11 @@ fn parse_command(spec: &str) -> Result<ClientCommand, String> {
         "raw" => ClientCommand::Raw(rest.into()),
         "oper" => ClientCommand::Oper,
         "notify+" => ClientCommand::NotifyAdd(arg.into()),
+        "typing" => ClientCommand::Typing {
+            target: arg.into(),
+            state: sanirc_client::Typing::from_value(text)
+                .ok_or("typing <target> active|paused|done")?,
+        },
         "notify-" => ClientCommand::NotifyRemove(arg.into()),
         "request" => ClientCommand::Request {
             line: text.into(),
@@ -353,6 +359,24 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         }
         Event::EchoLate { id } => format!("EchoLate {id}"),
         Event::RequestDone { id } => format!("RequestDone {id}"),
+        Event::Typing {
+            source,
+            target,
+            state,
+        } => format!(
+            "Typing {} -> {} {}",
+            d(source.nick()),
+            d(target),
+            state.value()
+        ),
+        Event::RealnameChanged { source, realname } => {
+            format!("Realname {} {}", d(source.nick()), d(realname))
+        }
+        Event::Invited {
+            source,
+            target,
+            channel,
+        } => format!("Invited {} {} {}", d(source.nick()), d(target), d(channel)),
         Event::Notify {
             nick,
             online,

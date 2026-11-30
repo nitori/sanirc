@@ -1,0 +1,9 @@
+# Without message-tags, typing notifications aren't sent.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+X: typing #c active
+C!

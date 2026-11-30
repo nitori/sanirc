@@ -1,3 +1,30 @@
+/// A typing state (`+typing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typing {
+    Active,
+    Paused,
+    Done,
+}
+
+impl Typing {
+    pub fn value(self) -> &'static str {
+        match self {
+            Typing::Active => "active",
+            Typing::Paused => "paused",
+            Typing::Done => "done",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Typing::Active),
+            "paused" => Some(Typing::Paused),
+            "done" => Some(Typing::Done),
+            _ => None,
+        }
+    }
+}
+
 /// Things the user (or UI) asks the connection to do.
 ///
 /// Targets are bytes so that names learned from the server (possibly in a legacy
@@ -30,6 +57,12 @@ pub enum ClientCommand {
     },
     Nick(String),
     Quit(Option<String>),
+    /// Tell `target` we are typing (`+typing` in a TAGMSG); only with
+    /// `message-tags`, otherwise nothing is sent.
+    Typing {
+        target: Vec<u8>,
+        state: Typing,
+    },
     /// Watch a nick (the notify list): MONITOR, or the next ISON round.
     NotifyAdd(String),
     /// Stop watching a nick.

@@ -26,3 +26,15 @@ field = "server_notice_target"
 label = "Notices from the server"
 widget = "radio"
 help = "As an IRC operator you get server notices about kills, K-lines, failed logins and the like; a buffer of their own keeps them out of the server buffer."
+
+[[fieldset]]
+label = "Typing"
+
+[[fieldset.item]]
+field = "show_typing"
+label = "Show who is typing"
+help = "Above the input line, for servers that relay typing notifications."
+
+[[fieldset.item]]
+field = "send_typing"
+label = "Tell others when I'm typing"

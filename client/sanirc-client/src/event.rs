@@ -115,6 +115,24 @@ pub enum Event {
         source: Source,
         message: Option<Vec<u8>>,
     },
+    /// `source` is typing in `target` (a channel, or us): `+typing` in a TAGMSG.
+    Typing {
+        source: Source,
+        target: Vec<u8>,
+        state: crate::Typing,
+    },
+    /// `source` changed its real name (`setname`).
+    RealnameChanged {
+        source: Source,
+        realname: Vec<u8>,
+    },
+    /// `source` invited `target` (us, or someone else with `invite-notify`)
+    /// to `channel`.
+    Invited {
+        source: Source,
+        target: Vec<u8>,
+        channel: Vec<u8>,
+    },
     Account {
         source: Source,
         account: Option<Vec<u8>>,

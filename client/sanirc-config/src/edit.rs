@@ -9,7 +9,7 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 use crate::secret_store::SecretKind;
 use crate::settings::{
-    BufferSettings, DisplaySettings, LogSettings, SettingsFile, settings_template,
+    BufferSettings, DisplaySettings, InputSettings, LogSettings, SettingsFile, settings_template,
 };
 use crate::{NotifyFile, Paths, SecretsFile, networks_template, parse};
 
@@ -432,6 +432,12 @@ impl TomlDoc {
                 new.reply_target == d.reply_target,
                 || new.reply_target.name().into(),
             );
+            s.bool(
+                "show_typing",
+                old.show_typing,
+                new.show_typing,
+                d.show_typing,
+            );
             s.key(
                 "server_notice_target",
                 old.server_notice_target != new.server_notice_target,
@@ -449,6 +455,19 @@ impl TomlDoc {
                 old.scrollback_lines,
                 new.scrollback_lines,
                 d.scrollback_lines,
+            );
+        })
+    }
+
+    /// Write the `[input]` keys that differ, like [`Self::set_display`].
+    pub fn set_input(&mut self, old: &InputSettings, new: &InputSettings) -> Result<(), String> {
+        let d = InputSettings::default();
+        self.edit_table("input", |s| {
+            s.bool(
+                "send_typing",
+                old.send_typing,
+                new.send_typing,
+                d.send_typing,
             );
         })
     }

@@ -27,9 +27,9 @@ pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets}
 pub use secrets::{NetworkSecrets, SecretsFile};
 pub use session::{NetworkSession, Session};
 pub use settings::{
-    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
-    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    ServerNoticeTarget, SettingsFile, settings_template,
+    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, InputSettings, IntRange,
+    LogSettings, NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget,
+    SCROLLBACK_LINES, ServerNoticeTarget, SettingsFile, settings_template,
 };
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;

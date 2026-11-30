@@ -21,6 +21,8 @@ pub struct SettingsFile {
     pub buffers: BufferSettings,
     #[serde(default)]
     pub log: LogSettings,
+    #[serde(default)]
+    pub input: InputSettings,
 }
 
 impl Default for SettingsFile {
@@ -30,7 +32,22 @@ impl Default for SettingsFile {
             display: DisplaySettings::default(),
             buffers: BufferSettings::default(),
             log: LogSettings::default(),
+            input: InputSettings::default(),
         }
+    }
+}
+
+/// `[input]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct InputSettings {
+    /// Tell others when we are typing (`+typing`).
+    pub send_typing: bool,
+}
+
+impl Default for InputSettings {
+    fn default() -> Self {
+        Self { send_typing: true }
     }
 }
 
@@ -125,6 +142,8 @@ pub struct DisplaySettings {
     pub reply_target: ReplyTarget,
     /// Where notices from the server go (e.g. an operator's server notices).
     pub server_notice_target: ServerNoticeTarget,
+    /// Show who is typing (`+typing`) above the input line.
+    pub show_typing: bool,
     /// Lines restored from history when a channel or query buffer opens.
     pub replay_lines: u32,
     /// Lines kept per buffer; older ones are dropped.
@@ -137,6 +156,7 @@ impl Default for DisplaySettings {
             notice_target: NoticeTarget::default(),
             reply_target: ReplyTarget::default(),
             server_notice_target: ServerNoticeTarget::default(),
+            show_typing: true,
             replay_lines: 1000,
             scrollback_lines: 10_000,
         }

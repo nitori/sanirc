@@ -35,11 +35,11 @@
 | `away-notify` | P1 | Update other users' away status live. No need to poll with WHO. |
 | `account-notify` | P1 | Track the services account per user. |
 | `extended-join` | P1 | Read the account and real name from JOIN. |
-| `account-tag` | P1 | Attach the sender's account to each message. Allows ignoring or highlighting by account. |
+| `account-tag` | P1 | Attach the sender's account to each message. Allows ignoring or highlighting by account. Requested; the tag keeps users' accounts known (ignoring and highlighting by account are still to come). |
 | `userhost-in-names` | P1 | Full hostmasks from NAMES, which avoids a WHO on join. |
 | `chghost` | P1 | Update a user's user@host without a fake QUIT/JOIN. |
-| `setname` | P2 | Track real-name changes, and allow `/setname`. |
-| `invite-notify` | P2 | Show invites to other users in channels where we have privileges. |
+| `setname` | P2 | Track real-name changes, and allow `/setname`. Done: changes show in the channels and query shared with the user. |
+| `invite-notify` | P2 | Show invites to other users in channels where we have privileges. Done: in that channel's buffer; an invite to us shows in the current buffer as a highlight, with the channel as a link to join. |
 | `cap-notify` | P1 | See above. |
 | `sts` | P1 | See [connection](connection.md#strict-transport-security-sts). |
 | `standard-replies` | P1 | Render `FAIL`, `WARN` and `NOTE` with their command and code context. |
@@ -52,7 +52,7 @@
 | Tag | Priority | Use |
 |---|---|---|
 | `msgid` (server tag) | P1 | A stable message identity, needed for replies, reactions and dedupe. |
-| `+typing` | P2 | Send and display typing state (`active` / `paused` / `done`), rate-limited, with a privacy toggle to disable sending. |
+| `+typing` | P2 | Send and display typing state (`active` / `paused` / `done`), rate-limited, with a privacy toggle to disable sending. Done (see [input](../features/input.md#typing-indicators)). |
 | `+draft/reply` / `+reply` | P2 | Reply to a specific message and show reply context. A `/reply <msgid> <text>` command. |
 | `+draft/react` | P2 | Show reactions. Sending them is P2. |
 

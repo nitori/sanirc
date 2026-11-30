@@ -154,7 +154,7 @@ impl SettingsPanel {
             ),
             Section::Messages => (
                 messages_form.clone(),
-                messages_form.draft(messages_values(&config.settings.display)),
+                messages_form.draft(messages_values(&config.settings)),
             ),
             Section::Logging => (
                 logging_form.clone(),
@@ -307,10 +307,13 @@ impl SettingsPanel {
                 .map(|_| (Section::Identity, Vec::new()))
             }
             Section::Messages => {
-                let old = self.config.settings.display;
-                let new = messages_entry(&draft, &old);
-                edit_settings(&paths, |doc| doc.set_display(&old, &new))
-                    .map(|_| (Section::Messages, Vec::new()))
+                let old = &self.config.settings;
+                let (display, input) = messages_entry(&draft, old);
+                edit_settings(&paths, |doc| {
+                    doc.set_display(&old.display, &display)?;
+                    doc.set_input(&old.input, &input)
+                })
+                .map(|_| (Section::Messages, Vec::new()))
             }
             Section::Logging => {
                 let old = &self.config.settings;

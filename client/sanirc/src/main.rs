@@ -19,6 +19,7 @@ mod settings;
 mod testbuffer;
 mod text_nav;
 mod theme;
+mod typing;
 mod window_state;
 mod workspace;
 

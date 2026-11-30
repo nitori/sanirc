@@ -16,6 +16,9 @@ pub const DEFAULT_CAPS: &[&str] = &[
     "batch",
     "echo-message",
     "labeled-response",
+    "setname",
+    "invite-notify",
+    "account-tag",
 ];
 
 /// How the transport of a connection is secured. Decides which parts of a

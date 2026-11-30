@@ -233,6 +233,33 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::Message(m) => print_message(m, dec),
             // Our messages are printed when sent; only trouble is worth a line.
             Event::Echo { .. } | Event::RequestDone { .. } => {}
+            Event::Typing {
+                source,
+                target,
+                state,
+            } => println!(
+                "{ts} {} * {} typing: {}",
+                d(target),
+                d(source.nick()),
+                state.value()
+            ),
+            Event::RealnameChanged { source, realname } => {
+                println!(
+                    "{ts} * {} is now known as '{}'",
+                    d(source.nick()),
+                    d(realname)
+                )
+            }
+            Event::Invited {
+                source,
+                target,
+                channel,
+            } => println!(
+                "{ts} * {} invites {} to {}",
+                d(source.nick()),
+                d(target),
+                d(channel)
+            ),
             Event::Notify {
                 nick,
                 userhost,

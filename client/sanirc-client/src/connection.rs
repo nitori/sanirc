@@ -345,6 +345,13 @@ impl Connection {
                     .events
                     .push_back(Event::Error("no operator login configured".into())),
             },
+            ClientCommand::Typing { target, state } => {
+                if self.state.has_cap("message-tags") && self.phase == Phase::Registered {
+                    let mut msg = Message::new("TAGMSG", [target]);
+                    msg.tags.insert("+typing", Some(state.value().to_string()));
+                    self.enqueue(msg, false);
+                }
+            }
             ClientCommand::NotifyAdd(nick) => {
                 let cm = self.state.casemapping();
                 for msg in self.notify.add(&nick, cm, Instant::now()) {
@@ -612,6 +619,12 @@ impl Connection {
             }
             None => None,
         };
+        // account-tag: the sender's account, without account-notify or WHOIS.
+        if let (Some(source), Some(account)) = (msg.source.as_ref(), msg.tags.get("account"))
+            && self.state.user(source.nick()).is_some()
+        {
+            self.state.user_entry(source.nick()).account = Some(account.as_bytes().to_vec());
+        }
         // An answer to one of our pending messages (labeled-response)?
         let answering = self.echoes.answering(&msg);
         if let Command::Numeric(n) = msg.command
@@ -655,6 +668,9 @@ impl Connection {
                 "TOPIC" => self.handle_topic(msg),
                 "MODE" => self.handle_mode(msg),
                 "AWAY" | "ACCOUNT" | "CHGHOST" => self.handle_user_update(msg),
+                "TAGMSG" => self.handle_tagmsg(msg),
+                "SETNAME" => self.handle_setname(msg),
+                "INVITE" => self.handle_invite(msg),
                 // Batches are not interpreted yet; their content is handled line by line.
                 "BATCH" => {}
                 _ => self.emit_text(msg),
@@ -1564,6 +1580,47 @@ impl Connection {
                 }
             }
         }
+    }
+
+    /// Only `+typing` means something to us; other TAGMSGs are dropped.
+    fn handle_tagmsg(&mut self, msg: Message) {
+        let (Some(source), Some(state)) = (
+            msg.source.clone(),
+            msg.tags.get("+typing").and_then(crate::Typing::from_value),
+        ) else {
+            return;
+        };
+        if self.state.is_me(source.nick()) {
+            return;
+        }
+        self.events.push_back(Event::Typing {
+            source,
+            target: param(&msg, 0).to_vec(),
+            state,
+        });
+    }
+
+    fn handle_setname(&mut self, msg: Message) {
+        let Some(source) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        let realname = param(&msg, 0).to_vec();
+        if self.state.user(source.nick()).is_some() {
+            self.state.user_entry(source.nick()).realname = Some(realname.clone());
+        }
+        self.events
+            .push_back(Event::RealnameChanged { source, realname });
+    }
+
+    fn handle_invite(&mut self, msg: Message) {
+        let Some(source) = msg.source.clone() else {
+            return self.emit_text(msg);
+        };
+        self.events.push_back(Event::Invited {
+            source,
+            target: param(&msg, 0).to_vec(),
+            channel: param(&msg, 1).to_vec(),
+        });
     }
 
     fn handle_user_update(&mut self, msg: Message) {

@@ -17,7 +17,7 @@ mod sasl;
 mod state;
 mod throttle;
 
-pub use command::ClientCommand;
+pub use command::{ClientCommand, Typing};
 pub use config::{
     ConnectionConfig, NickServConfig, OperConfig, SaslConfig, SaslMechanism, Security,
     ThrottleConfig,

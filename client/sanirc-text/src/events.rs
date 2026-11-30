@@ -148,6 +148,20 @@ pub enum TextEvent {
         host: String,
         port: String,
     },
+    // IRCv3.
+    RealnameChange {
+        nick: String,
+        realname: String,
+    },
+    InviteReceived {
+        nick: String,
+        channel: String,
+    },
+    InvitedOther {
+        nick: String,
+        target: String,
+        channel: String,
+    },
     // Notify list.
     NotifyOnline {
         nick: String,
@@ -198,6 +212,9 @@ pub enum EventKind {
     ServerError,
     Disconnected,
     StsUpgrade,
+    RealnameChange,
+    InviteReceived,
+    InvitedOther,
     NotifyOnline,
     NotifyOffline,
     RawIn,
@@ -234,6 +251,9 @@ impl EventKind {
         Self::ServerError,
         Self::Disconnected,
         Self::StsUpgrade,
+        Self::RealnameChange,
+        Self::InviteReceived,
+        Self::InvitedOther,
         Self::NotifyOnline,
         Self::NotifyOffline,
         Self::RawIn,
@@ -271,6 +291,9 @@ impl EventKind {
             Self::ServerError => "Server error",
             Self::Disconnected => "Disconnected",
             Self::StsUpgrade => "STS upgrade",
+            Self::RealnameChange => "Real name change",
+            Self::InviteReceived => "Invite received",
+            Self::InvitedOther => "Invited other",
             Self::NotifyOnline => "Notify online",
             Self::NotifyOffline => "Notify offline",
             Self::RawIn => "Raw line received",
@@ -303,6 +326,9 @@ impl EventKind {
             Self::Mode => &["setter", "modes", "target"],
             Self::ServerText | Self::ServerError | Self::Disconnected => &["text"],
             Self::StsUpgrade => &["host", "port"],
+            Self::RealnameChange => &["nick", "real name"],
+            Self::InviteReceived => &["nick", "channel"],
+            Self::InvitedOther => &["inviter", "invitee", "channel"],
             Self::NotifyOnline => &["nick", "host", "network"],
             Self::NotifyOffline => &["nick", "network"],
             Self::RawIn | Self::RawOut => &["line"],
@@ -337,6 +363,9 @@ impl EventKind {
             Self::StsUpgrade => {
                 "*$t$1 requires a secure connection (STS), reconnecting with TLS on port $2"
             }
+            Self::RealnameChange => "*$t$1's real name is now: $2",
+            Self::InviteReceived => "*$t$1 invites you to $2",
+            Self::InvitedOther => "*$t$1 invited $2 into $3",
             Self::NotifyOnline => "*$t$1 ($2) is online on $3",
             Self::NotifyOffline => "*$t$1 is offline on $2",
             Self::RawIn => "<<$t$1",
@@ -389,6 +418,9 @@ impl TextEvent {
             Self::ServerError { .. } => EventKind::ServerError,
             Self::Disconnected { .. } => EventKind::Disconnected,
             Self::StsUpgrade { .. } => EventKind::StsUpgrade,
+            Self::RealnameChange { .. } => EventKind::RealnameChange,
+            Self::InviteReceived { .. } => EventKind::InviteReceived,
+            Self::InvitedOther { .. } => EventKind::InvitedOther,
             Self::NotifyOnline { .. } => EventKind::NotifyOnline,
             Self::NotifyOffline { .. } => EventKind::NotifyOffline,
             Self::RawIn { .. } => EventKind::RawIn,
@@ -488,6 +520,13 @@ impl TextEvent {
             Self::ServerText { text: t } | Self::ServerError { text: t } => vec![text(t)],
             Self::Disconnected { reason } => vec![plain(reason)],
             Self::StsUpgrade { host, port } => vec![plain(host), plain(port)],
+            Self::RealnameChange { nick: n, realname } => vec![nick(n), text(realname)],
+            Self::InviteReceived { nick: n, channel } => vec![nick(n), chan(channel)],
+            Self::InvitedOther {
+                nick: n,
+                target,
+                channel,
+            } => vec![nick(n), nick(target), chan(channel)],
             Self::NotifyOnline {
                 nick: n,
                 host,

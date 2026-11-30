@@ -97,6 +97,12 @@ it to the last word.
   Rate-limit to at most one update per 3 seconds.
 - A privacy setting disables sending. Display is controlled separately.
 - Show "alice is typing…" in the buffer, with entries timing out on their own.
+- **Done.** `active` is sent at most every 3 s while typing in a channel or query (not for commands), `paused`
+  after 5 s without an edit, and `done` when the line is sent, emptied or left for another buffer.
+  - Received ones show above the input line ("bob is typing…", "bob and carol are typing…", "bob stopped
+    typing"). They lapse after 6 s (typing) or 30 s (paused), and end when the person speaks or quits.
+  - Two settings in Settings → Messages: `input.send_typing` and `display.show_typing`.
+  - `/typing` isn't there.
 
 ## Replies
 

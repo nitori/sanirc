@@ -11,9 +11,9 @@ use crate::edit::edit_secrets;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
-    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, IntRange, LogSettings,
-    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    ServerNoticeTarget, SettingsFile,
+    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, InputSettings, IntRange,
+    LogSettings, NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget,
+    SCROLLBACK_LINES, ServerNoticeTarget, SettingsFile,
 };
 
 pub const NETWORK_FORM: &str = "network.edit";
@@ -184,6 +184,8 @@ pub fn messages_contract() -> Contract {
             FieldDef::enumeration("notice_target", &notice),
             FieldDef::enumeration("reply_target", &reply),
             FieldDef::enumeration("server_notice_target", &server),
+            FieldDef::bool("show_typing", true),
+            FieldDef::bool("send_typing", true),
         ],
     )
 }
@@ -203,8 +205,11 @@ pub fn messages_form() -> Result<Form, Vec<Finding>> {
     Form::load(messages_contract(), MESSAGES_LAYOUT)
 }
 
-pub fn messages_values(d: &DisplaySettings) -> Vec<(String, Value)> {
+pub fn messages_values(s: &SettingsFile) -> Vec<(String, Value)> {
+    let d = &s.display;
     vec![
+        ("show_typing".into(), Value::Bool(d.show_typing)),
+        ("send_typing".into(), Value::Bool(s.input.send_typing)),
         ("notice_target".into(), Value::str(d.notice_target.name())),
         ("reply_target".into(), Value::str(d.reply_target.name())),
         (
@@ -214,10 +219,15 @@ pub fn messages_values(d: &DisplaySettings) -> Vec<(String, Value)> {
     ]
 }
 
-/// The display settings a draft of the messages form describes; `base`
-/// supplies everything the form doesn't show.
-pub fn messages_entry(draft: &Draft, base: &DisplaySettings) -> DisplaySettings {
-    DisplaySettings {
+/// The display and input settings a draft of the messages form describes;
+/// `base` supplies everything the form doesn't show.
+pub fn messages_entry(draft: &Draft, base: &SettingsFile) -> (DisplaySettings, InputSettings) {
+    let input = InputSettings {
+        send_typing: draft.get("send_typing").as_bool(),
+    };
+    let base = &base.display;
+    let display = DisplaySettings {
+        show_typing: draft.get("show_typing").as_bool(),
         notice_target: NoticeTarget::from_name(draft.get("notice_target").as_str())
             .unwrap_or(base.notice_target),
         reply_target: ReplyTarget::from_name(draft.get("reply_target").as_str())
@@ -227,7 +237,8 @@ pub fn messages_entry(draft: &Draft, base: &DisplaySettings) -> DisplaySettings 
         )
         .unwrap_or(base.server_notice_target),
         ..*base
-    }
+    };
+    (display, input)
 }
 
 /// Chat logs, history and the raw log (`[log]` plus the scrollback keys of
@@ -747,17 +758,25 @@ encoding = "latin1"
     #[test]
     fn messages_round_trip() {
         let form = messages_form().unwrap();
-        let d = DisplaySettings {
-            notice_target: NoticeTarget::Server,
-            reply_target: ReplyTarget::Server,
-            ..DisplaySettings::default()
+        let s = SettingsFile {
+            display: DisplaySettings {
+                notice_target: NoticeTarget::Server,
+                reply_target: ReplyTarget::Server,
+                show_typing: false,
+                ..DisplaySettings::default()
+            },
+            input: InputSettings { send_typing: false },
+            ..SettingsFile::default()
         };
-        let mut draft = form.draft(messages_values(&d));
+        let mut draft = form.draft(messages_values(&s));
         assert!(form.errors(&draft).is_empty());
-        assert_eq!(messages_entry(&draft, &DisplaySettings::default()), d);
+        assert_eq!(
+            messages_entry(&draft, &SettingsFile::default()),
+            (s.display, s.input)
+        );
         draft.set("notice_target", Value::str("current"));
         assert_eq!(
-            messages_entry(&draft, &d).notice_target,
+            messages_entry(&draft, &s).0.notice_target,
             NoticeTarget::Current
         );
     }

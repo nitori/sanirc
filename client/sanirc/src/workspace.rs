@@ -9,12 +9,12 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context,
     CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
     ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StrikethroughStyle, StyledText, Subscription, TextLayout, TextRun,
+    SharedString, StrikethroughStyle, StyledText, Subscription, Task, TextLayout, TextRun,
     UnderlineStyle, Window, anchored, canvas, deferred, div, ease_in_out, hsla, list, point,
     prelude::*, px, relative, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
-use sanirc_client::{ClientCommand, Connection, Event};
+use sanirc_client::{ClientCommand, Connection, Event, Typing};
 use sanirc_config::{
     CHAT_KEEP_DAYS, CHAT_MAX_SIZE, Config, Layout, NetworkEntry, NetworkSession, OsKeyring, Pane,
     Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore, Secrets, Server, Session, StsPolicies,
@@ -100,6 +100,7 @@ const COMMANDS: &[&str] = &[
     "reconnect",
     "reload",
     "server",
+    "setname",
     "settings",
     "testbuffer",
     "topic",
@@ -184,6 +185,14 @@ pub struct Workspace {
     show_menubar: bool,
     /// A multi-line paste waiting for the user's choice.
     paste: Option<Vec<String>>,
+    /// Telling others we are typing.
+    typing: crate::typing::TypingSender,
+    /// When to say `paused`.
+    typing_timer: Option<Task<()>>,
+    /// Typing notifications queued where there was no context to send them.
+    typing_flush: bool,
+    /// Redraws while someone is shown typing, so lapsed entries go away.
+    typing_repaint: Option<Task<()>>,
     /// Scrollback line whose link is under the mouse (pointer cursor).
     hover_link: Option<u64>,
     /// Link under the mouse button; opened if the click doesn't become a drag.
@@ -265,7 +274,7 @@ impl Workspace {
                 &input,
                 window,
                 |this, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Changed => {}
+                    InputEvent::Changed => this.on_input_changed(cx),
                     InputEvent::PasteLines(lines) => this.on_paste_lines(lines.clone(), cx),
                     InputEvent::ContextMenu(position) => {
                         this.input_context_menu(*position, window, cx)
@@ -318,6 +327,10 @@ impl Workspace {
             menu: None,
             show_menubar: true,
             paste: None,
+            typing: Default::default(),
+            typing_timer: None,
+            typing_flush: false,
+            typing_repaint: None,
             hover_link: None,
             pressed_link: None,
             window_active: true,
@@ -709,6 +722,9 @@ impl Workspace {
             self.current_buffer_mut().marker = None;
         }
         self.paste = None;
+        // Typing here is over; sent with the next render (no context here).
+        let done = self.typing.finish();
+        self.queue_typing(done);
         self.selected = sel;
         self.completion = None;
         self.dragging = false;
@@ -1422,6 +1438,103 @@ impl Workspace {
         self.input.update(cx, |i, cx| i.insert(&joined, cx));
         self.focus_input(window, cx);
         cx.notify();
+    }
+
+    // ------------------------------------------------------------- typing
+
+    /// The input changed: tell the buffer we're typing (or not any more).
+    fn on_input_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).text().to_string();
+        let command = text.starts_with('/') && !text.starts_with("//");
+        let place = if self.config.settings.input.send_typing && !command {
+            self.current().and_then(|(ni, bi)| {
+                let b = &self.networks[ni].buffers[bi];
+                matches!(b.kind, BufferKind::Channel | BufferKind::Query)
+                    .then(|| (self.networks[ni].id, b.target.clone()))
+            })
+        } else {
+            None
+        };
+        let out = self
+            .typing
+            .edit(place, !text.trim().is_empty(), Instant::now());
+        self.send_typing(out, cx);
+        self.schedule_typing(cx);
+    }
+
+    fn send_typing(&mut self, out: Vec<(crate::typing::Place, Typing)>, cx: &mut Context<Self>) {
+        for ((net_id, target), state) in out {
+            if let Some(ni) = self.networks.iter().position(|n| n.id == net_id) {
+                self.send(ni, ClientCommand::Typing { target, state }, cx);
+            }
+        }
+    }
+
+    /// Hand typing notifications to their connections now and send them with
+    /// the next render, for callers without a context.
+    fn queue_typing(&mut self, out: Vec<(crate::typing::Place, Typing)>) {
+        for ((net_id, target), state) in out {
+            if let Some(net) = self.networks.iter_mut().find(|n| n.id == net_id) {
+                net.conn.command(ClientCommand::Typing { target, state });
+                self.typing_flush = true;
+            }
+        }
+    }
+
+    /// Wake for `paused` when typing stops.
+    fn schedule_typing(&mut self, cx: &mut Context<Self>) {
+        self.typing_timer = self.typing.deadline().map(|due| {
+            cx.spawn(async move |this, cx| {
+                let wait = due.saturating_duration_since(Instant::now());
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |ws, cx| {
+                    let out = ws.typing.tick(Instant::now());
+                    ws.send_typing(out, cx);
+                    ws.schedule_typing(cx);
+                });
+            })
+        });
+    }
+
+    /// "bob is typing…" above the input, for the current buffer.
+    fn render_typing(&self) -> Option<impl IntoElement> {
+        if !self.config.settings.display.show_typing {
+            return None;
+        }
+        let (ni, bi) = self.current()?;
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        if !matches!(b.kind, BufferKind::Channel | BufferKind::Query) {
+            return None;
+        }
+        let typists = net.typists(&b.target, Instant::now());
+        let active: Vec<&str> = typists
+            .iter()
+            .filter(|t| !t.paused)
+            .map(|t| t.nick.as_str())
+            .collect();
+        let paused: Vec<&str> = typists
+            .iter()
+            .filter(|t| t.paused)
+            .map(|t| t.nick.as_str())
+            .collect();
+        let text = if !active.is_empty() {
+            let verb = if active.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} typing…", name_list(&active))
+        } else if !paused.is_empty() {
+            format!("{} stopped typing", name_list(&paused))
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .flex_none()
+                .px_3()
+                .py(px(2.))
+                .text_size(px(12.))
+                .text_color(theme::dim())
+                .child(text),
+        )
     }
 
     fn render_paste_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -2202,6 +2315,8 @@ impl Workspace {
             return;
         }
         self.input.update(cx, |i, cx| i.set_text("", cx));
+        let done = self.typing.finish();
+        self.send_typing(done, cx);
         if self.history.last() != Some(&text) {
             self.history.push(text.clone());
             if self.history.len() > HISTORY_MAX {
@@ -2563,6 +2678,19 @@ impl Workspace {
                             self.push_current(Line::event(text));
                         }
                     }
+                }
+            }
+            "setname" => {
+                let Some(ni) = self.require_net() else { return };
+                if args.is_empty() {
+                    return self.push_current(Line::error("Usage: /setname <real name>"));
+                }
+                if self.networks[ni].conn.state().has_cap("setname") {
+                    self.send_typed(ni, &format!("SETNAME :{args}"), cx);
+                } else {
+                    self.push_current(Line::error(
+                        "This server can't change the real name while connected (no setname).",
+                    ));
                 }
             }
             // Without arguments: the operator login saved for the network.
@@ -4398,6 +4526,35 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Typing notifications queued without a context go out now.
+        if std::mem::take(&mut self.typing_flush) {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |ws, cx| {
+                    for ni in 0..ws.networks.len() {
+                        ws.drive(ni, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        // While someone is shown typing, redraw so lapsed entries go away.
+        let anyone_typing = self.networks.iter().any(|n| !n.typing.is_empty());
+        if anyone_typing && self.typing_repaint.is_none() {
+            self.typing_repaint = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update(cx, |ws, cx| {
+                    let now = Instant::now();
+                    for net in &mut ws.networks {
+                        for list in net.typing.values_mut() {
+                            list.retain(|t| t.until > now);
+                        }
+                        net.typing.retain(|_, list| !list.is_empty());
+                    }
+                    ws.typing_repaint = None;
+                    cx.notify();
+                });
+            }));
+        }
         let list_state = self.current_buffer().list.clone();
         let userlist = self.render_userlist(cx);
         let root = div()
@@ -4476,6 +4633,7 @@ impl Render for Workspace {
                                     .children(userlist),
                             )
                             .children(self.render_paste_prompt(cx))
+                            .children(self.render_typing())
                             .child(self.render_input_bar()),
                     ),
             )
@@ -4656,5 +4814,16 @@ fn default_nick() -> String {
     match nick.chars().next() {
         Some(c) if !c.is_ascii_digit() && c != '-' => nick,
         _ => "sanirc".into(),
+    }
+}
+
+/// "bob", "bob and carol", "bob, carol and dave", "bob, carol and 3 others".
+fn name_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
     }
 }

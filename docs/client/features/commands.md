@@ -79,7 +79,7 @@ Operator commands are listed in [channels](channels.md#operator-actions).
 | `/unignore <mask> [quiet]` | Remove an ignore | P1 |
 | `/ghost <nick> [password]` | Reclaim a nick through services | P2 |
 | `/id <password>` | Identify to NickServ | P2 |
-| `/setname <real name>` | Change real name (needs `setname`) | P2 |
+| `/setname <real name>` | Change real name (needs `setname`); done | P2 |
 
 ### Information
 | Command | Description | Pri |
