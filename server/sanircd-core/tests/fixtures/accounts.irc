@@ -1,0 +1,66 @@
+# The account caps, with logins done by the test module ("account <name>",
+# "logout"); and module timers ("remind <seconds> <text>").
+config module=test
+connect a 192.0.2.1
+a: CAP REQ :account-notify account-tag extended-join
+a< :irc.test CAP * ACK :account-notify account-tag extended-join
+a: NICK alice
+a: USER alice 0 * :Alice Liddell
+a: CAP END
+a*
+connect b 192.0.2.2
+register b bob
+a: JOIN #x
+a*
+# extended-join: the account (`*` while logged out) and the real name.
+b: JOIN #x
+a< :bob!~bob@192.0.2.2 JOIN #x * :bob
+b*
+
+# account-notify: logins go to those sharing a channel and having the cap.
+b: PRIVMSG TestServ :account bobacct
+b< :TestServ!TestServ@services.irc.test NOTICE bob :You are now logged in as bobacct.
+a< @account=bobacct :bob!~bob@192.0.2.2 ACCOUNT bobacct
+a: PRIVMSG TestServ :account aliceacct
+a< :TestServ!TestServ@services.irc.test NOTICE alice :You are now logged in as aliceacct.
+b!
+
+# account-tag: every line bob causes carries his account.
+b: PRIVMSG #x :hi
+a< @account=bobacct :bob!~bob@192.0.2.2 PRIVMSG #x :hi
+b: PART #x :brb
+a< @account=bobacct :bob!~bob@192.0.2.2 PART #x :brb
+b*
+b: JOIN #x
+a< @account=bobacct :bob!~bob@192.0.2.2 JOIN #x bobacct :bob
+b< :bob!~bob@192.0.2.2 JOIN #x
+b*
+a: PRIVMSG #x :hello bob
+b< :alice!~alice@192.0.2.1 PRIVMSG #x :hello bob
+
+# Logging out: ACCOUNT *, and no more tag.
+b: PRIVMSG TestServ :logout
+b< :TestServ!TestServ@services.irc.test NOTICE bob :You are now logged out.
+a< :bob!~bob@192.0.2.2 ACCOUNT *
+b: PRIVMSG #x :bye
+a< :bob!~bob@192.0.2.2 PRIVMSG #x :bye
+# WHOIS shows the account.
+b: WHOIS alice
+b< :irc.test 311 bob alice ~alice 192.0.2.1 * :Alice Liddell
+b< :irc.test 319 bob alice :@#x
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b< :irc.test 330 bob alice aliceacct :is logged in as
+b*
+
+# Module timers fire at their time, in order.
+a: PRIVMSG TestServ :remind 10 tea
+T: +9s
+a!
+T: +1s
+a< :TestServ!TestServ@services.irc.test NOTICE alice :Reminder: tea
+a: PRIVMSG TestServ :remind 2 second
+a: PRIVMSG TestServ :remind 1 first
+T: +5s
+a< :TestServ!TestServ@services.irc.test NOTICE alice :Reminder: first
+a< :TestServ!TestServ@services.irc.test NOTICE alice :Reminder: second
+a!

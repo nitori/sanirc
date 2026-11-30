@@ -9,6 +9,8 @@ flexi_logger = { version = "0.32.0", default-features = false }
 log = "0.4.35"
 sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
 sanircd-net = { version = "0.1.0", path = "../sanircd-net" }
+sanircd-services = { version = "0.1.0", path = "../sanircd-services" }
+sanircd-store = { version = "0.1.0", path = "../sanircd-store" }
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "signal"] }
 
 [lints]

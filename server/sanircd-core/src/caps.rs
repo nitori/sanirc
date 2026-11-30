@@ -18,10 +18,16 @@ pub const ECHO_MESSAGE: CapId = CapId(1);
 pub const MESSAGE_TAGS: CapId = CapId(2);
 pub const MULTI_PREFIX: CapId = CapId(3);
 pub const SERVER_TIME: CapId = CapId(4);
+pub const ACCOUNT_NOTIFY: CapId = CapId(5);
+pub const ACCOUNT_TAG: CapId = CapId(6);
+pub const EXTENDED_JOIN: CapId = CapId(7);
 
-/// Capabilities that change how a line is rendered (its tags). Recipients
-/// are grouped by these when one event goes to many.
-pub const RENDER_CAPS: CapSet = CapSet((1 << MESSAGE_TAGS.0) | (1 << SERVER_TIME.0));
+/// Capabilities that change how a line is rendered (tags, or another set
+/// of parameters). Recipients are grouped by these when one event goes to
+/// many.
+pub const RENDER_CAPS: CapSet = CapSet(
+    (1 << MESSAGE_TAGS.0) | (1 << SERVER_TIME.0) | (1 << ACCOUNT_TAG.0) | (1 << EXTENDED_JOIN.0),
+);
 
 /// A set of capabilities. At most 64 can be registered.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -95,6 +101,9 @@ impl CapRegistry {
             (MESSAGE_TAGS, "message-tags"),
             (MULTI_PREFIX, "multi-prefix"),
             (SERVER_TIME, "server-time"),
+            (ACCOUNT_NOTIFY, "account-notify"),
+            (ACCOUNT_TAG, "account-tag"),
+            (EXTENDED_JOIN, "extended-join"),
         ] {
             let got = reg
                 .register(CapSpec::new(name))
@@ -283,8 +292,11 @@ mod tests {
         assert_eq!(
             reg.listing(None, true),
             [
+                "account-notify",
+                "account-tag",
                 "cap-notify",
                 "echo-message",
+                "extended-join",
                 "message-tags",
                 "multi-prefix",
                 "sasl=PLAIN",

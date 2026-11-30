@@ -24,9 +24,14 @@ mod server;
 mod session;
 mod user;
 
+#[cfg(feature = "testing")]
+pub mod testing;
+
 pub use caps::CapSpec;
 pub use config::{Limits, ServerConfig};
+pub use core::casefold;
 pub use module::{CommandSpec, Ctx, Job, JobResult, Module, PseudoUser, Refusal, UserInfo};
+pub use reply::utc_date;
 pub use server::{JobId, Output, Server, SessionId, Time, UserId};
 
 pub use sanirc_proto as proto;

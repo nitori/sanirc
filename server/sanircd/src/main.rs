@@ -7,6 +7,8 @@ use std::time::SystemTime;
 
 use clap::Parser;
 use sanircd_core::{Server, ServerConfig};
+use sanircd_services::{Services, ServicesConfig};
+use sanircd_store::Store;
 
 #[derive(Parser)]
 #[command(version, about = "sanircd, an IRC server")]
@@ -23,6 +25,9 @@ struct Args {
     /// A text file with the message of the day.
     #[arg(long)]
     motd: Option<PathBuf>,
+    /// The services database (accounts); created if missing.
+    #[arg(long, default_value = "sanircd.db")]
+    db: PathBuf,
     /// How much to log: off, error, warn, info (default), debug or trace.
     /// Per module too, e.g. `warn,sanircd_net=debug`. Overrides
     /// `$SANIRCD_LOG`.
@@ -85,6 +90,29 @@ async fn main() -> ExitCode {
     let mut config = ServerConfig::new(args.name, args.network, created);
     config.motd = motd;
 
+    // All services state is loaded before the server listens, so ranks and
+    // accounts are right from the first client on.
+    let (store, snapshot) = match Store::open(&args.db) {
+        Ok(opened) => opened,
+        Err(e) => {
+            log::error!("can't open the database {}: {e}", args.db.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    log::info!(
+        "database {}: {} accounts",
+        args.db.display(),
+        snapshot.accounts.len()
+    );
+    let services = Services::new(ServicesConfig::default(), store.clone(), snapshot);
+    let server = match Server::with_modules(config, vec![Box::new(services)]) {
+        Ok(server) => server,
+        Err(e) => {
+            log::error!("can't set up the server: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let listeners = match sanircd_net::bind(&args.listen).await {
         Ok(l) => l,
         Err(e) => {
@@ -95,10 +123,18 @@ async fn main() -> ExitCode {
     for addr in listeners.local_addrs().unwrap_or_default() {
         log::info!("listening on {addr}");
     }
-    log::info!("{} ({}) ready", config.name, config.version);
+    log::info!(
+        "{} ({}) ready",
+        server.config().name,
+        server.config().version
+    );
     let shutdown = async {
         let _ = tokio::signal::ctrl_c().await;
     };
-    listeners.serve(Server::new(config), shutdown).await;
+    listeners.serve(server, shutdown).await;
+    // Writes nobody waited for (last-seen times) go out before exiting.
+    if let Err(e) = store.flush() {
+        log::error!("database: {e}");
+    }
     ExitCode::SUCCESS
 }

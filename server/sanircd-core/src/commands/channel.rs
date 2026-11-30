@@ -4,6 +4,7 @@ use sanirc_proto::IrcKey;
 use sanirc_proto::numeric::*;
 
 use super::items;
+use crate::caps::EXTENDED_JOIN;
 use crate::channel::{Channel, Topic};
 use crate::core::{Core, key};
 use crate::modes;
@@ -95,7 +96,13 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
     s.user_mut(uid).channels.push(k.clone());
 
     let name = s.channels[&k].name.clone();
-    let event = s.user_event(&prefix, "JOIN", [&name]);
+    let mut event = s.event_from(uid, "JOIN", [&name]);
+    let u = s.user(uid);
+    let account = u.account.clone().unwrap_or_else(|| "*".into());
+    event.alt = Some((
+        EXTENDED_JOIN,
+        vec![name.clone(), account, u.realname.clone()],
+    ));
     let to = s.channel_sessions(&k, None);
     s.deliver(&event, to);
     send_topic(s, id, &k, false);
@@ -147,8 +154,7 @@ fn part_one(s: &mut Core, id: SessionId, uid: UserId, name: &str, reason: Option
     }
     let mut params = vec![ch.name.clone()];
     params.extend(reason.map(String::from));
-    let prefix = s.user(uid).prefix();
-    let event = s.user_event(&prefix, "PART", params);
+    let event = s.event_from(uid, "PART", params);
     let to = s.channel_sessions(&k, None);
     s.deliver(&event, to);
     s.leave_channel(uid, &k);
@@ -194,7 +200,7 @@ pub fn topic(srv: &mut Server, id: SessionId, p: &[String]) {
     }
     let text = truncate(text, s.config.limits.topic_len).to_string();
     let prefix = s.user(uid).prefix();
-    let event = s.user_event(&prefix, "TOPIC", [name.as_str(), text.as_str()]);
+    let event = s.event_from(uid, "TOPIC", [name.as_str(), text.as_str()]);
     let set_at = s.now.unix();
     let ch = s.channels.get_mut(&k).expect("checked above");
     ch.topic = (!text.is_empty()).then_some(Topic {
@@ -290,8 +296,7 @@ pub fn invite(srv: &mut Server, id: SessionId, p: &[String]) {
     if let Some(away) = s.user(target).away.clone() {
         s.numeric(id, RPL_AWAY, [target_nick.as_str(), away.as_str()]);
     }
-    let prefix = s.user(uid).prefix();
-    let event = s.user_event(&prefix, "INVITE", [target_nick, name]);
+    let event = s.event_from(uid, "INVITE", [target_nick, name]);
     let to = s.sessions_of([target]);
     s.deliver(&event, to);
 }
@@ -321,7 +326,6 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
         );
         return;
     }
-    let prefix = s.user(uid).prefix();
     let reason = match p.get(2).filter(|r| !r.is_empty()) {
         Some(r) => truncate(r, s.config.limits.kick_len).to_string(),
         None => s.user(uid).nick().to_string(),
@@ -348,8 +352,8 @@ pub fn kick(srv: &mut Server, id: SessionId, p: &[String]) {
             continue;
         }
         let target_nick = s.user(target).nick().to_string();
-        let event = s.user_event(
-            &prefix,
+        let event = s.event_from(
+            uid,
             "KICK",
             [name.as_str(), target_nick.as_str(), reason.as_str()],
         );

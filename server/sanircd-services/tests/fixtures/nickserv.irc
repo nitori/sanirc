@@ -1,0 +1,147 @@
+# NickServ commands. Answers that depend on hashing or the store come once
+# the job ran (`J: run`).
+config module=services
+connect a 192.0.2.1
+register a alice
+
+a: PRIVMSG NickServ :HELP
+a< :NickServ!NickServ@services.irc.test NOTICE alice :NickServ manages accounts. Commands:
+a< :NickServ!NickServ@services.irc.test NOTICE alice :REGISTER <password>: Register your current nick as an account and log in.
+a< :NickServ!NickServ@services.irc.test NOTICE alice :IDENTIFY [account] <password>: Log in. Connections that use SASL log in with SASL instead.
+a< :NickServ!NickServ@services.irc.test NOTICE alice :LOGOUT: Log out of your account.
+a< :NickServ!NickServ@services.irc.test NOTICE alice :INFO [account]: Show when an account was registered and last seen.
+a< :NickServ!NickServ@services.irc.test NOTICE alice :SET PASSWORD <new password>: Change your password (logged in).
+a< :NickServ!NickServ@services.irc.test NOTICE alice :DROP <password>: Delete your account (logged in).
+a< :NickServ!NickServ@services.irc.test NOTICE alice :GHOST <nick>: Disconnect someone else using your account's nick (logged in).
+a< :NickServ!NickServ@services.irc.test NOTICE alice :HELP [command]: This help, or help on one command.
+a: PRIVMSG NickServ :help drop
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: DROP <password>
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Delete your account (logged in).
+a: PRIVMSG NickServ :FROBNICATE
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Unknown command FROBNICATE. /msg NickServ HELP lists the commands.
+# Notices to NickServ are never answered.
+a: NOTICE NickServ :HELP
+a!
+
+# REGISTER: the nick becomes the account; confirmed once it is on disk.
+a: PRIVMSG NickServ :REGISTER
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: REGISTER <password>
+a: PRIVMSG NickServ :REGISTER short
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Your password must be at least 8 characters long.
+a: PRIVMSG NickServ :REGISTER hunter22
+a!
+# Asking twice before the first is done: the name is reserved already.
+a: PRIVMSG NickServ :REGISTER hunter22
+a< :NickServ!NickServ@services.irc.test NOTICE alice :alice is already registered.
+J: run
+a< :irc.test 900 alice alice!~alice@192.0.2.1 alice :You are now logged in as alice
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Account alice registered. You are now logged in.
+J!
+a: PRIVMSG NickServ :REGISTER hunter22
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You are already logged in as alice.
+a: PRIVMSG NickServ :INFO
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Account: alice
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Registered: 2027-01-15 08:00:00 UTC
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Last seen: online now
+a: PRIVMSG NickServ :INFO nobody
+a< :NickServ!NickServ@services.irc.test NOTICE alice :nobody is not registered.
+a: WHOIS alice
+a< :irc.test 311 alice alice ~alice 192.0.2.1 * :alice
+a< :irc.test 312 alice alice irc.test :sanircd-test
+a< :irc.test 330 alice alice alice :is logged in as
+a*
+
+# LOGOUT and IDENTIFY.
+a: PRIVMSG NickServ :LOGOUT
+a< :irc.test 901 alice alice!~alice@192.0.2.1 :You are now logged out
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged out.
+a: PRIVMSG NickServ :LOGOUT
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You are not logged in.
+a: PRIVMSG NickServ :IDENTIFY wrongpass
+a!
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Invalid account name or password.
+a: PRIVMSG NickServ :IDENTIFY nobody hunter22
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Invalid account name or password.
+a: PRIVMSG NickServ :IDENTIFY hunter22
+a: PRIVMSG NickServ :IDENTIFY hunter22
+a< :NickServ!NickServ@services.irc.test NOTICE alice :A login is already in progress.
+J: run
+a< :irc.test 900 alice alice!~alice@192.0.2.1 alice :You are now logged in as alice
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged in as alice.
+
+# SET PASSWORD, then log in with the new one.
+a: PRIVMSG NickServ :SET PASSWORD tiny
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Your password must be at least 8 characters long.
+a: PRIVMSG NickServ :SET COLOUR blue
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: SET PASSWORD <new password>
+a: PRIVMSG NickServ :SET PASSWORD correcthorse
+a!
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Your password has been changed.
+a: PRIVMSG NickServ :LOGOUT
+a*
+a: PRIVMSG NickServ :IDENTIFY alice hunter22
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Invalid account name or password.
+a: PRIVMSG NickServ :IDENTIFY alice correcthorse
+J: run
+a< :irc.test 900 alice alice!~alice@192.0.2.1 alice :You are now logged in as alice
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged in as alice.
+
+# account-notify: someone sharing a channel sees the logins.
+connect b 192.0.2.2
+b: CAP REQ :account-notify extended-join
+b< :irc.test CAP * ACK :account-notify extended-join
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+b*
+b: JOIN #x
+b*
+a: JOIN #x
+a*
+b< :alice!~alice@192.0.2.1 JOIN #x alice :alice
+a: PRIVMSG NickServ :LOGOUT
+a*
+b< :alice!~alice@192.0.2.1 ACCOUNT *
+a: PRIVMSG NickServ :IDENTIFY correcthorse
+J: run
+a*
+b< :alice!~alice@192.0.2.1 ACCOUNT alice
+b!
+
+# GHOST: alice comes back on a new connection while the old one hangs.
+connect c 192.0.2.3
+register c alice_
+c: PRIVMSG NickServ :GHOST alice
+c< :NickServ!NickServ@services.irc.test NOTICE alice_ :You must be logged in to ghost a nick.
+c: PRIVMSG NickServ :IDENTIFY alice correcthorse
+J: run
+c*
+c: PRIVMSG NickServ :GHOST bob
+c< :NickServ!NickServ@services.irc.test NOTICE alice_ :bob is not your account's nick.
+c: PRIVMSG NickServ :GHOST alice_
+c< :NickServ!NickServ@services.irc.test NOTICE alice_ :That is you.
+c: PRIVMSG NickServ :GHOST nobody
+c< :NickServ!NickServ@services.irc.test NOTICE alice_ :nobody is not online.
+c: PRIVMSG NickServ :GHOST alice
+c< :NickServ!NickServ@services.irc.test NOTICE alice_ :alice has been ghosted.
+a< ERROR :Closing Link: 192.0.2.1 (Ghosted!)
+A: closed a
+b< :alice!~alice@192.0.2.1 QUIT :Ghosted!
+c: NICK alice
+c< :alice_!~alice_@192.0.2.3 NICK alice
+c!
+
+# DROP: the password again, then the account is gone.
+c: PRIVMSG NickServ :DROP wrongpass
+J: run
+c< :NickServ!NickServ@services.irc.test NOTICE alice :Wrong password.
+c: PRIVMSG NickServ :DROP correcthorse
+J: run
+c< :irc.test 901 alice alice!~alice_@192.0.2.3 :You are now logged out
+c< :NickServ!NickServ@services.irc.test NOTICE alice :Account alice has been dropped.
+c: PRIVMSG NickServ :INFO alice
+c< :NickServ!NickServ@services.irc.test NOTICE alice :alice is not registered.
+c!

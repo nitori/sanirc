@@ -3,9 +3,9 @@
 config module=test
 connect a 192.0.2.1
 a: CAP LS
-a< :irc.test CAP * LS :cap-notify echo-message message-tags multi-prefix server-time test/feature
+a< :irc.test CAP * LS :account-notify account-tag cap-notify echo-message extended-join message-tags multi-prefix server-time test/feature
 a: CAP LS 302
-a< :irc.test CAP * LS :cap-notify echo-message message-tags multi-prefix server-time test/feature=v1
+a< :irc.test CAP * LS :account-notify account-tag cap-notify echo-message extended-join message-tags multi-prefix server-time test/feature=v1
 
 # REQ is all or nothing: an unknown cap, or one whose dependency would be
 # missing, refuses the whole line.

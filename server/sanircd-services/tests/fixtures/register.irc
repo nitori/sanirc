@@ -1,0 +1,45 @@
+# The IRCv3 REGISTER command (draft/account-registration), here before
+# connection registration (before-connect).
+config module=services
+connect a 192.0.2.1
+a: REGISTER * * hunter22
+a< :irc.test 421 * REGISTER :Unknown command
+a: CAP REQ draft/account-registration
+a< :irc.test CAP * ACK :draft/account-registration
+a: REGISTER * * hunter22
+a< :irc.test FAIL REGISTER NEED_NICK * :Choose a nick before registering
+a: NICK alice
+a: REGISTER bob * hunter22
+a< :irc.test FAIL REGISTER ACCOUNT_NAME_MUST_BE_NICK bob :Your account name must be your nick
+a: REGISTER * * short
+a< :irc.test FAIL REGISTER WEAK_PASSWORD alice :Passwords must be at least 8 characters long
+a: REGISTER ALICE * hunter22
+a!
+J: run
+a< :irc.test REGISTER SUCCESS ALICE :Account successfully registered
+a< :irc.test 900 alice alice!~user@192.0.2.1 ALICE :You are now logged in as ALICE
+a: USER alice 0 * :Alice
+a: CAP END
+a~ :irc.test 422 alice :MOTD File is missing
+a!
+a: REGISTER * * hunter22
+a< :irc.test FAIL REGISTER ALREADY_AUTHENTICATED alice :You are already logged in
+a: QUIT
+a*
+
+# The account exists now (case doesn't matter).
+connect b 192.0.2.2
+b: CAP REQ draft/account-registration
+b*
+b: NICK Alice
+b: REGISTER * * hunter22
+b< :irc.test FAIL REGISTER ACCOUNT_EXISTS Alice :Account already exists
+# A registration in progress counts too.
+b: NICK bob
+b: REGISTER * x@example.org longpassword
+b: REGISTER bob * longpassword
+b< :irc.test FAIL REGISTER ACCOUNT_EXISTS bob :Account already exists
+J: run
+b< :irc.test REGISTER SUCCESS bob :Account successfully registered
+b< :irc.test 900 bob bob!~user@192.0.2.2 bob :You are now logged in as bob
+b!

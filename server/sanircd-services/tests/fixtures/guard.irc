@@ -1,0 +1,49 @@
+# Nick protection: a registered nick without its account is renamed after
+# 30 seconds.
+config module=services
+connect a 192.0.2.1
+register a alice
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a*
+a: QUIT
+a*
+
+connect b 192.0.2.2
+register b bob
+b: NICK alice
+b< :bob!~bob@192.0.2.2 NICK alice
+b< :NickServ!NickServ@services.irc.test NOTICE alice :This nick is registered. If it is yours, log in within 30 seconds (/msg NickServ IDENTIFY <password>), or you will be renamed.
+T: +29s
+b!
+T: +1s
+b< :alice!~bob@192.0.2.2 NICK Guest10000
+b< :NickServ!NickServ@services.irc.test NOTICE Guest10000 :alice is registered to someone else. You are now Guest10000.
+b!
+
+# Logging in within the grace period keeps the nick.
+b: NICK alice
+b*
+T: +10s
+b: PRIVMSG NickServ :IDENTIFY hunter22
+J: run
+b*
+T: +30s
+b!
+
+# So does changing nick again; and the warning comes with the nick, also
+# right after registration.
+b: PRIVMSG NickServ :LOGOUT
+b*
+b: NICK carol
+b*
+connect c 192.0.2.3
+c: NICK alice
+c: USER c 0 * :c
+c~ :irc.test 422 alice :MOTD File is missing
+c< :NickServ!NickServ@services.irc.test NOTICE alice :This nick is registered. If it is yours, log in within 30 seconds (/msg NickServ IDENTIFY <password>), or you will be renamed.
+c: NICK dave
+c*
+T: +31s
+c!
+b!

@@ -84,8 +84,7 @@ fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
         s.numeric(id, ERR_UMODEUNKNOWNFLAG, ["Unknown MODE flag"]);
     }
     if !out.is_empty() {
-        let prefix = s.user(uid).prefix();
-        let event = s.user_event(&prefix, "MODE", [me, out.letters]);
+        let event = s.event_from(uid, "MODE", [me, out.letters]);
         let to = s.sessions_of([uid]);
         s.deliver(&event, to);
     }
@@ -282,7 +281,7 @@ fn channel_mode(s: &mut Core, id: SessionId, p: &[String]) {
     if !out.is_empty() {
         let mut params = vec![name, out.letters];
         params.extend(out.args);
-        let event = s.user_event(&prefix, "MODE", params);
+        let event = s.event_from(uid, "MODE", params);
         let to = s.channel_sessions(&k, None);
         s.deliver(&event, to);
     }

@@ -272,24 +272,26 @@ impl Server {
             self.core.remove_session(id, &reason, Some(&reason));
         }
         self.run_hooks();
+        while let Some((module, token)) = self.core.pop_due_timer(now.instant) {
+            let mut ctx = Ctx::new(&mut self.core, module);
+            self.modules[module].on_timer(&mut ctx, token);
+            self.run_hooks();
+        }
     }
 
     /// When [`timeout`](Self::timeout) next has something to do.
     pub fn next_deadline(&self) -> Option<Instant> {
         let limits = &self.core.config.limits;
-        self.core
-            .sessions
-            .values()
-            .map(|s| {
-                if !self.core.users[&s.user].registered {
-                    s.connected_at + limits.registration_timeout
-                } else if let Some(sent) = s.ping_sent {
-                    sent + limits.ping_timeout
-                } else {
-                    s.last_recv + limits.ping_interval
-                }
-            })
-            .min()
+        let sessions = self.core.sessions.values().map(|s| {
+            if !self.core.users[&s.user].registered {
+                s.connected_at + limits.registration_timeout
+            } else if let Some(sent) = s.ping_sent {
+                sent + limits.ping_timeout
+            } else {
+                s.last_recv + limits.ping_interval
+            }
+        });
+        sessions.chain(self.core.next_timer()).min()
     }
 
     /// Close every connection with `ERROR :<reason>`.

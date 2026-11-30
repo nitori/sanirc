@@ -3,7 +3,7 @@
 config
 connect a 192.0.2.1
 a: CAP LS 302
-a< :irc.test CAP * LS :cap-notify echo-message message-tags multi-prefix server-time
+a< :irc.test CAP * LS :account-notify account-tag cap-notify echo-message extended-join message-tags multi-prefix server-time
 a: NICK alice
 a: USER alice 0 * :Alice Liddell
 a!

@@ -73,7 +73,7 @@ fn deliver(srv: &mut Server, id: SessionId, p: &[String], verb: &str) {
                 }
                 continue;
             }
-            let event = s.user_event(&prefix, verb, [name.as_str(), text.as_str()]);
+            let event = s.event_from(uid, verb, [name.as_str(), text.as_str()]);
             let mut to = s.channel_sessions(&k, Some(uid));
             to.extend(s.echo_sessions(uid, Some(id)));
             s.deliver(&event, to);
@@ -88,7 +88,7 @@ fn deliver(srv: &mut Server, id: SessionId, p: &[String], verb: &str) {
             let nick = target_user.nick().to_string();
             let away = target_user.away.clone();
             let pseudo = target_user.pseudo;
-            let event = s.user_event(&prefix, verb, [nick.as_str(), text.as_str()]);
+            let event = s.event_from(uid, verb, [nick.as_str(), text.as_str()]);
             let mut to = s.sessions_of([target_id]);
             to.extend(s.echo_sessions(uid, Some(id)));
             to.sort_unstable();

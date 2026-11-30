@@ -7,11 +7,11 @@ use std::sync::Arc;
 use sanirc_proto::numeric::*;
 use sanirc_proto::{Command, Message, Source, Tags};
 
-use crate::caps::{CapSet, MESSAGE_TAGS, MULTI_PREFIX, SERVER_TIME};
+use crate::caps::{ACCOUNT_TAG, CapId, CapSet, MESSAGE_TAGS, MULTI_PREFIX, SERVER_TIME};
 use crate::core::Core;
 use crate::modes;
 use crate::rank;
-use crate::server::SessionId;
+use crate::server::{SessionId, UserId};
 
 /// The longest line, CRLF included, without tags.
 pub const MAX_LINE: usize = 512;
@@ -26,6 +26,8 @@ const TEXT_VERBS: &[(&str, usize)] = &[
     ("AWAY", 0),
     ("CAP", 2),
     ("ERROR", 0),
+    // extended-join: the real name.
+    ("JOIN", 2),
     ("KICK", 2),
     ("NOTICE", 1),
     ("PART", 1),
@@ -45,11 +47,18 @@ const VALUE_NUMERICS: &[u16] = &[
     RPL_BANLIST,
 ];
 
+/// Verbs whose last parameter is always a description, however many come
+/// before it: standard replies, and the account-registration replies.
+const TEXT_LAST_VERBS: &[&str] = &["FAIL", "WARN", "NOTE", "REGISTER", "VERIFY"];
+
 fn text_last(command: &Command, params: usize) -> bool {
     match command {
-        Command::Verb(v) => TEXT_VERBS
-            .iter()
-            .any(|&(verb, at)| verb == v && at + 1 == params),
+        Command::Verb(v) => {
+            (params > 0 && TEXT_LAST_VERBS.contains(&v.as_str()))
+                || TEXT_VERBS
+                    .iter()
+                    .any(|&(verb, at)| verb == v && at + 1 == params)
+        }
         Command::Numeric(n) => params > 0 && !VALUE_NUMERICS.contains(n),
     }
 }
@@ -67,6 +76,11 @@ pub struct Event {
     pub time_ms: i64,
     /// Set on events users cause (messages, joins, …), not on replies.
     pub msgid: Option<String>,
+    /// The source user's account (`account-tag`).
+    pub account: Option<String>,
+    /// Other parameters for sessions with a capability, e.g. JOIN with
+    /// account and real name for `extended-join`.
+    pub alt: Option<(CapId, Vec<String>)>,
 }
 
 impl Event {
@@ -81,12 +95,16 @@ impl Event {
         {
             tags.insert("msgid", Some(id.clone()));
         }
-        encode(
-            self.source.as_deref(),
-            self.command.clone(),
-            self.params.clone(),
-            tags,
-        )
+        if caps.has(ACCOUNT_TAG)
+            && let Some(account) = &self.account
+        {
+            tags.insert("account", Some(account.clone()));
+        }
+        let params = match &self.alt {
+            Some((cap, alt)) if caps.has(*cap) => alt.clone(),
+            _ => self.params.clone(),
+        };
+        encode(self.source.as_deref(), self.command.clone(), params, tags)
     }
 }
 
@@ -181,7 +199,23 @@ impl Core {
             params: strings(params),
             time_ms: self.now.unix_ms,
             msgid: Some(msgid),
+            account: None,
+            alt: None,
         }
+    }
+
+    /// An event caused by a user: its prefix as the source, its account
+    /// for `account-tag`, and a message ID.
+    pub(crate) fn event_from<I>(&mut self, user: UserId, verb: &str, params: I) -> Event
+    where
+        I: IntoIterator,
+        I::Item: AsRef<str>,
+    {
+        let u = self.user(user);
+        let (prefix, account) = (u.prefix(), u.account.clone());
+        let mut event = self.user_event(&prefix, verb, params);
+        event.account = account;
+        event
     }
 
     /// Send a line with a verb to one session. Without a source, the server
@@ -202,6 +236,8 @@ impl Core {
             params: strings(params),
             time_ms: self.now.unix_ms,
             msgid: None,
+            account: None,
+            alt: None,
         };
         self.deliver(&event, [to]);
     }
@@ -221,6 +257,8 @@ impl Core {
             params: all,
             time_ms: self.now.unix_ms,
             msgid: None,
+            account: None,
+            alt: None,
         };
         self.deliver(&event, [to]);
     }
@@ -514,10 +552,18 @@ mod tests {
             params: strings(["#c", "hi"]),
             time_ms: 1_800_000_000_123,
             msgid: Some("abc".into()),
+            account: Some("acc".into()),
+            alt: None,
         };
         assert_eq!(
             text(&event.render(CapSet::default())),
             ":n!u@h PRIVMSG #c :hi\r\n"
+        );
+        let mut tagged = CapSet::default();
+        tagged.insert(crate::caps::ACCOUNT_TAG);
+        assert_eq!(
+            text(&event.render(tagged)),
+            "@account=acc :n!u@h PRIVMSG #c :hi\r\n"
         );
         let mut caps = CapSet::default();
         caps.insert(SERVER_TIME);
@@ -530,6 +576,31 @@ mod tests {
             text(&event.render(caps)),
             "@time=2027-01-15T08:00:00.123Z;msgid=abc :n!u@h PRIVMSG #c :hi\r\n"
         );
+    }
+
+    #[test]
+    fn alternative_parameters() {
+        let event = Event {
+            source: Some("n!u@h".into()),
+            command: Command::verb("JOIN"),
+            params: strings(["#c"]),
+            time_ms: 0,
+            msgid: None,
+            account: None,
+            alt: Some((
+                crate::caps::EXTENDED_JOIN,
+                strings(["#c", "*", "Real Name"]),
+            )),
+        };
+        assert_eq!(text(&event.render(CapSet::default())), ":n!u@h JOIN #c\r\n");
+        let mut caps = CapSet::default();
+        caps.insert(crate::caps::EXTENDED_JOIN);
+        assert_eq!(text(&event.render(caps)), ":n!u@h JOIN #c * :Real Name\r\n");
+        let event = Event {
+            alt: Some((crate::caps::EXTENDED_JOIN, strings(["#c", "acc", "Bob"]))),
+            ..event
+        };
+        assert_eq!(text(&event.render(caps)), ":n!u@h JOIN #c acc :Bob\r\n");
     }
 
     #[test]

@@ -3,8 +3,15 @@ name = "sanircd-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# The script test harness (`sanircd_core::testing`), for module crates' tests.
+testing = []
+
 [dependencies]
 sanirc-proto = { version = "0.1.0", path = "../../shared/sanirc-proto" }
+
+[dev-dependencies]
+sanircd-core = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

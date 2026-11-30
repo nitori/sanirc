@@ -11,8 +11,9 @@
 use std::any::Any;
 use std::fmt;
 use std::net::IpAddr;
+use std::time::Duration;
 
-use crate::caps::CapSpec;
+use crate::caps::{ACCOUNT_NOTIFY, CapSpec};
 use crate::core::{Core, key};
 use crate::rank;
 use crate::server::{JobId, SessionId, Time, UserId};
@@ -188,6 +189,11 @@ pub trait Module: Send {
     fn on_job_done(&mut self, ctx: &mut Ctx, job: JobId, result: JobResult) {
         let _ = (ctx, job, result);
     }
+
+    /// A timer set with [`Ctx::schedule`] is due.
+    fn on_timer(&mut self, ctx: &mut Ctx, token: u64) {
+        let _ = (ctx, token);
+    }
 }
 
 /// What a module may see of a user.
@@ -201,6 +207,8 @@ pub struct UserInfo {
     pub registered: bool,
     pub away: Option<String>,
     pub sessions: Vec<SessionId>,
+    /// A pseudo-user (of any module).
+    pub pseudo: bool,
 }
 
 /// A module's handle on the core during a hook or command.
@@ -239,6 +247,7 @@ impl<'a> Ctx<'a> {
             registered: u.registered,
             away: u.away.clone(),
             sessions: u.sessions.clone(),
+            pseudo: u.pseudo.is_some(),
         })
     }
 
@@ -320,10 +329,48 @@ impl<'a> Ctx<'a> {
     }
 
     /// Log in (`Some`) or out (`None`).
+    /// Everyone sharing a channel with the user and having `account-notify`
+    /// gets `ACCOUNT <name>` (or `ACCOUNT *`). The numerics (`900`, `901`)
+    /// are the module's to send.
     pub fn set_account(&mut self, user: UserId, account: Option<&str>) {
-        if let Some(u) = self.core.users.get_mut(&user) {
-            u.account = account.map(String::from);
+        let Some(u) = self.core.users.get_mut(&user) else {
+            return;
+        };
+        if u.account.as_deref() == account {
+            return;
         }
+        u.account = account.map(String::from);
+        let (registered, prefix) = (u.registered, u.prefix());
+        match account {
+            Some(name) => self.core.log(format!("{prefix} logged in as {name}")),
+            None => self.core.log(format!("{prefix} logged out")),
+        }
+        if !registered {
+            return;
+        }
+        let to: Vec<SessionId> = self
+            .core
+            .sessions_of(self.core.neighbours(user))
+            .into_iter()
+            .filter(|s| self.core.sessions[s].caps.has(ACCOUNT_NOTIFY))
+            .collect();
+        if !to.is_empty() {
+            let event = self
+                .core
+                .event_from(user, "ACCOUNT", [account.unwrap_or("*")]);
+            self.core.deliver(&event, to);
+        }
+    }
+
+    /// Run [`Module::on_timer`] with `token` after `after`.
+    pub fn schedule(&mut self, after: Duration, token: u64) {
+        let at = self.core.now.instant + after;
+        self.core.schedule(at, self.module, token);
+    }
+
+    /// Whether `nick` is a valid nick on this server (also for account names).
+    pub fn valid_nick(&self, nick: &str) -> bool {
+        crate::names::valid_nick(nick, self.core.config.limits.nick_len)
     }
 
     /// Grant (`on`) or take a rank (by its mode letter, `o`/`h`/`v`) in a

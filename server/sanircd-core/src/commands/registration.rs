@@ -57,7 +57,7 @@ pub fn change_nick(s: &mut Core, uid: UserId, new: &str) -> Result<bool, NickErr
     let old = u.nick.clone();
     if u.registered {
         let prefix = u.prefix();
-        let event = s.user_event(&prefix, "NICK", [new]);
+        let event = s.event_from(uid, "NICK", [new]);
         let mut to = s.sessions_of([uid]);
         to.extend(s.sessions_of(s.neighbours(uid)));
         s.deliver(&event, to);

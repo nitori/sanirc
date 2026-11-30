@@ -203,8 +203,9 @@ A capability is declared once, in a registry (`caps.rs`), with:
 | Value | Optional value advertised in `CAP LS 302` (e.g. `PLAIN,EXTERNAL`). |
 | Requires | Capabilities that must be enabled with it. |
 
-The built-in ones are `cap-notify`, `echo-message`, `message-tags`, `multi-prefix` and `server-time`. Modules
-register more at startup (`CapSpec`). At most 64 can be registered; each session holds its enabled set as a
+The built-in ones are `account-notify`, `account-tag`, `cap-notify`, `echo-message`, `extended-join`,
+`message-tags`, `multi-prefix` and `server-time`. Modules register more at startup (`CapSpec`), e.g. the
+services' `sasl` and `draft/account-registration`. At most 64 can be registered; each session holds its enabled set as a
 bitset, so "does this session have X" is a single bit test.
 
 Negotiation is implemented once, generically, on top of the registry. A new capability never touches it.
@@ -313,6 +314,7 @@ Hooks all have defaults that do nothing:
 | `on_session_closed` | After a session ended (the user may be gone with it) | Queued |
 | `on_pseudo_message` | A PRIVMSG or NOTICE to one of its pseudo-users | Queued |
 | `on_job_done` | A job it spawned finished | On the job's input |
+| `on_timer` | A timer it set with `Ctx::schedule` is due | From `Server::timeout` |
 
 Hooks that report something that happened are queued while an input is handled and run after it
 (`Server::run_hooks`), including those the hooks themselves cause, until none are left. So a module is never
@@ -324,10 +326,10 @@ memberships, delivery):
 
 | Area | What it offers |
 |---|---|
-| Lookups | A user's details, a nick's user, a session's user, its IP address, whether it has a capability; the time and server name |
+| Lookups | A user's details, a nick's user, a session's user, its IP address, whether it has a capability; whether a nick is valid; the time and server name |
 | Sending | A numeric or any line to one session; a NOTICE or PRIVMSG as one of its pseudo-users to all sessions of a user |
-| Changes | Log a user in or out (`set_account`), grant or take a rank (announced as MODE), force a nick change, disconnect a session |
-| Other | Spawn a [job](#jobs), write a log line |
+| Changes | Log a user in or out (`set_account`, which also sends `ACCOUNT` to `account-notify` sessions sharing a channel), grant or take a rank (announced as MODE), force a nick change, disconnect a session |
+| Other | Spawn a [job](#jobs), set a timer (`schedule`), write a log line |
 
 **Pseudo-users.** A module's pseudo-users are created at startup as registered users without sessions, with
 the host `services.<server name>`. Their nicks are reserved, they show up in WHOIS and WHO, and messages to
@@ -344,58 +346,68 @@ The core never runs a job itself. Tests run them on demand.
 
 ### Persistence
 
-Planned, not implemented. The rules:
+`sanircd-store`: SQLite (WAL, `synchronous=FULL`) behind a writer thread. The rules:
 
-- **All state is loaded before the server listens.** Reads (a SASL login, an access list on join) come from
-  memory, never from the store.
+- **All state is loaded before the server listens.** `Store::open` returns the store and a snapshot; the
+  binary hands the snapshot to the services before binding. Reads (a SASL login, an access list on join)
+  come from memory, never from the store.
 - **A write that confirms something to a user is confirmed only once it is durable**: an account registered,
-  a channel registered, an access change. The store is SQLite (`synchronous=FULL`, with group commit) on a
-  background thread.
+  a password changed, an account dropped (later: channels, access changes). These calls block until
+  committed, so they run inside jobs.
+- **Group commit:** the writer takes everything queued, runs it in one transaction (a savepoint per request,
+  so one failure doesn't fail the others), commits once, then answers each request.
 - **The flow:** the module reserves the name in memory as pending, spawns a job (hash the password, then
   insert), and confirms to the user when the job result arrives, or drops the reservation if it failed.
 - **Writes that confirm nothing** (last-seen times) are fire-and-forget.
+- **Schema versions** in `PRAGMA user_version`; a database newer than the server is refused.
 
 ### Room for built-in services
 
-The module API is the room; services themselves are the next step, in a `sanircd-services` crate:
+Services are one module, `Services` in the `sanircd-services` crate, with a submodule per service.
 
 - **Accounts in the data model.** Every user has an optional account, set only by modules (`set_account`).
-  WHOIS and later `account-tag`, `account-notify` and `extended-join` render it.
-- **NickServ** first: account registration, login (see [below](#login-and-sasl)), nick protection with
-  `force_nick`.
+  WHOIS (`330`), `account-tag`, `account-notify` and `extended-join` show it.
+- **NickServ** (done): `/msg NickServ` REGISTER (the nick becomes the account), IDENTIFY, LOGOUT, INFO,
+  SET PASSWORD, DROP, GHOST (disconnects someone else on your account's nick: `QUIT :Ghosted!`) and HELP. The
+  IRCv3 `REGISTER` command (`draft/account-registration`, value `before-connect`) shares the same flow:
+  the account is the nick, no email.
+- **Nick protection** (done): someone using a registered nick without being logged in to it is warned and,
+  unless they log in or change nick within 30 seconds, renamed to `Guest<n>` (a module timer and
+  `force_nick`).
+- **Passwords** are argon2id hashes, computed and checked in jobs.
 - **ChanServ** next: channel registration and access lists, turned into ranks on join through `can_join` and
   `on_join`. Registered channels give their founder a rank; the "first joiner gets operator" rule then applies
   only to unregistered channels.
-- **Storage** in a `sanircd-store` crate, following the [persistence rules](#persistence).
 
-Where an IRCv3 spec exists, it is preferred over a services command: `draft/account-registration`,
-`account-notify`, `account-tag`, `extended-join`.
+Where an IRCv3 spec exists, it is preferred over a services command.
 
 ### Login and SASL
 
 The NickServ module provides the `sasl` capability and the `AUTHENTICATE` command itself. The core only holds
 registration until `CAP END` and tells modules (`on_cap_end`), so SASL needs nothing special in the core.
 
-- **SASL is the main way to log in.**
+- **SASL is the main way to log in.** `PLAIN` for now (`sasl=PLAIN`); payloads in 400-byte chunks, at most
+  1600 bytes of base64. Before or after registration; `CAP END` during SASL aborts it (`906`).
 - In a session that negotiated `sasl`, NickServ refuses `IDENTIFY` and points to SASL.
 - Without `sasl`, `IDENTIFY` is the fallback.
 - If SASL fails, that session stays logged out. To retry, the client reconnects.
+- **Failed logins** (SASL, IDENTIFY, DROP): after five on one connection it is closed ("Too many failed
+  login attempts").
 
 ## Code layout
 
 The server's crates live in `server/` of the shared workspace, next to `client/` and `shared/`, with the same
-conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). `sanircd-core`,
-`sanircd-net` and `sanircd` exist. `sanircd-services`, `sanircd-store` and `sanircd-config` are planned.
-Until `sanircd-config` exists, the binary takes command-line flags (`--listen`, `--name`, `--network`,
-`--motd`).
+conventions (edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`). All but
+`sanircd-config` exist. Until it does, the binary takes command-line flags (`--listen`, `--name`, `--network`,
+`--motd`, `--db`, `--log-level`).
 
 | Crate | Folder | Role |
 |---|---|---|
 | `sanirc-proto` | `shared/` | The role-neutral message layer, shared with the client: parsing, encoding, tags, casemapping, ISUPPORT and mode types. Its ADR already anticipates reuse by a server. |
 | `sanircd-core` | `server/` | The sans-IO server: users and sessions, channels, registries (capabilities, commands, modes, ranks), events and per-session rendering, the module API (`Module`, `Ctx`, pseudo-users, jobs). No IO, no runtime, no clock. |
 | `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool. |
-| `sanircd-services` | `server/` | Planned. Built-in services as modules: NickServ (accounts, SASL, nick protection), then ChanServ. |
-| `sanircd-store` | `server/` | Planned. Persistence: SQLite on a background thread, loaded before listening, durable writes through jobs. |
+| `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection); ChanServ next. |
+| `sanircd-store` | `server/` | Persistence: SQLite on a writer thread with group commit, a snapshot loaded before listening, confirmed writes (called from jobs). |
 | `sanircd-config` | `server/` | Planned. The config file (TOML): listeners, TLS certificates, limits, operators, MOTD, which capabilities are enabled. Validation with useful errors. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
 
@@ -413,7 +425,8 @@ swappable.
 
 - **Core scripts.** Most tests drive the core directly with scripted sessions and a fake clock, asserting on the
   exact lines each client receives. Each capability gets its own scripts, with and without the capability
-  enabled.
+  enabled. The harness is `sanircd_core::testing` (feature `testing`), so module crates use it too:
+  `config module=<name>` picks modules, `J: run` runs pending jobs, `T:` advances the clock.
 - **Fuzzing.** The framer, the UTF-8 check and the parser see untrusted bytes and must never panic.
 - **Interop.** [irctest](https://github.com/progval/irctest) is a conformance suite for IRC servers; run the
   parts that cover implemented features. The sanirc headless client (`sanirc-cli`) serves for manual testing,
@@ -437,8 +450,12 @@ then 2 per second).
 The core has been restructured for modules: users and sessions are separate, handlers build events that
 `deliver` renders per session, capabilities and commands live in registries, and modules plug in through
 `Module` and `Ctx`, with pseudo-users and jobs. M2 is partly done: `server-time`, `message-tags` with `msgid`
-(client tags aren't relayed yet), `echo-message`, `multi-prefix` and `cap-notify`. Services are next (see
-[Room for built-in services](#room-for-built-in-services)).
+(client tags aren't relayed yet), `echo-message`, `multi-prefix`, `cap-notify`, `extended-join`, plus
+`account-notify` and `account-tag`.
+
+Services have started (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
+PLAIN, the IRCv3 `REGISTER` command, nick protection and durable accounts in `sanircd-store`. ChanServ is
+next.
 
 ## Open questions
 

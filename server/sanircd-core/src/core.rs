@@ -1,7 +1,8 @@
 //! The server's state and the helpers command handlers and modules share:
 //! lookups, delivery, joining and leaving, removing sessions and users.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,6 +24,12 @@ pub const CASEMAPPING: Casemapping = Casemapping::Ascii;
 
 pub fn key(name: &str) -> IrcKey {
     CASEMAPPING.key(name.as_bytes())
+}
+
+/// A nick or channel name folded under the server's casemapping, for
+/// modules that keep their own tables (accounts).
+pub fn casefold(name: &str) -> String {
+    String::from_utf8(CASEMAPPING.fold(name.as_bytes())).expect("ASCII folding keeps UTF-8 valid")
 }
 
 /// A hasher for the server's own IDs: sequential counters no client
@@ -79,6 +86,9 @@ pub struct Core {
     pub hooks: VecDeque<HookCall>,
     /// Which module started each pending job.
     pub jobs: HashMap<JobId, usize>,
+    /// Module timers: (when, sequence, module, token), earliest first.
+    timers: BinaryHeap<Reverse<(Instant, u64, usize, u64)>>,
+    next_timer: u64,
     next_user: u64,
     next_job: u64,
     next_msgid: u64,
@@ -106,6 +116,8 @@ impl Core {
             out: VecDeque::new(),
             hooks: VecDeque::new(),
             jobs: HashMap::new(),
+            timers: BinaryHeap::new(),
+            next_timer: 0,
             next_user: 1,
             next_job: 1,
             next_msgid: 1,
@@ -233,6 +245,26 @@ impl Core {
         id
     }
 
+    pub fn schedule(&mut self, at: Instant, module: usize, token: u64) {
+        self.timers
+            .push(Reverse((at, self.next_timer, module, token)));
+        self.next_timer += 1;
+    }
+
+    pub fn next_timer(&self) -> Option<Instant> {
+        self.timers.peek().map(|Reverse((at, ..))| *at)
+    }
+
+    /// The next timer due at `now`: (module, token).
+    pub fn pop_due_timer(&mut self, now: Instant) -> Option<(usize, u64)> {
+        let Reverse((at, _, module, token)) = *self.timers.peek()?;
+        if at > now {
+            return None;
+        }
+        self.timers.pop();
+        Some((module, token))
+    }
+
     pub fn spawn_job(&mut self, module: usize, job: Job) -> JobId {
         let id = JobId(self.next_job);
         self.next_job += 1;
@@ -328,7 +360,7 @@ impl Core {
         };
         if user.registered {
             let prefix = user.prefix();
-            let event = self.user_event(&prefix, "QUIT", [reason]);
+            let event = self.event_from(id, "QUIT", [reason]);
             let to = self.sessions_of(self.neighbours(id));
             self.deliver(&event, to);
             self.log(format!("{prefix} quit: {reason}"));
