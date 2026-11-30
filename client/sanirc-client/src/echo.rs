@@ -101,6 +101,19 @@ impl Echoes {
         }
     }
 
+    /// The label of the labeled batch `msg` is in, if any.
+    pub fn batch_label(&self, msg: &Message) -> Option<String> {
+        self.batches.get(msg.tags.get("batch")?).cloned()
+    }
+
+    /// The label of the batch a `BATCH -ref` line closes.
+    pub fn closing_label(&self, msg: &Message) -> Option<String> {
+        let reference = msg.param(0)?.strip_prefix(b"-")?;
+        self.batches
+            .get(String::from_utf8_lossy(reference).as_ref())
+            .cloned()
+    }
+
     /// The pending id a received line answers, by its label or its batch's.
     pub fn answering(&self, msg: &Message) -> Option<u64> {
         let label = match msg.tags.get("label") {
@@ -200,6 +213,16 @@ impl Echoes {
 /// The `label` tag value for pending `id`.
 pub fn label(id: u64) -> String {
     format!("sanirc-{id}")
+}
+
+/// The `label` tag value for request `id` ([`ClientCommand::Request`](crate::ClientCommand::Request)).
+pub fn request_label(id: u64) -> String {
+    format!("sanirc-r{id}")
+}
+
+/// The request id a `label` tag names, if it's one of ours.
+pub fn request_id(label: &str) -> Option<u64> {
+    label.strip_prefix("sanirc-r")?.parse().ok()
 }
 
 #[cfg(test)]

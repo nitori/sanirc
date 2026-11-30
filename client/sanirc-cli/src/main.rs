@@ -228,7 +228,7 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::SaslFailed { reason } => println!("{ts} ! SASL failed: {reason}"),
             Event::Message(m) => print_message(m, dec),
             // Our messages are printed when sent; only trouble is worth a line.
-            Event::Echo { .. } => {}
+            Event::Echo { .. } | Event::RequestDone { .. } => {}
             Event::EchoLate { id } => println!("{ts} * message #{id}: no echo yet"),
             Event::EchoFailed { id, reason } => {
                 println!("{ts} ! message #{id} not delivered: {reason}")

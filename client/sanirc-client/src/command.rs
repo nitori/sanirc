@@ -32,4 +32,12 @@ pub enum ClientCommand {
     Quit(Option<String>),
     /// A raw line typed by the user (`/quote`). Validated before sending.
     Raw(Vec<u8>),
+    /// A line typed by the user whose replies the application routes: with
+    /// `labeled-response` it is sent labeled, and the replies carry the label
+    /// (see [`request_id`](crate::request_id)); [`Event::RequestDone`](crate::Event::RequestDone)
+    /// says when they're complete. Validated like [`Raw`](Self::Raw).
+    Request {
+        line: Vec<u8>,
+        id: u64,
+    },
 }

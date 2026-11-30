@@ -12,7 +12,8 @@
 //! C: <line>        expect the client to transmit this line now (\xHH allowed)
 //! C!               expect nothing more to transmit right now
 //! C*               discard everything pending
-//! X: <cmd> …       client command: join, part, msg, notice, me, topic, nick, quit, raw (\n allowed)
+//! X: <cmd> …       client command: join, part, msg, notice, me, topic, nick, quit, raw,
+//!                  request <id> <line> (\n allowed)
 //! T: +5s           advance the clock; fire the timer once if due
 //! E: <summary>     next event (raw lines and ServerText skipped unless asked for)
 //! E!               no further (non-raw, non-ServerText) events
@@ -248,6 +249,10 @@ fn parse_command(spec: &str) -> Result<ClientCommand, String> {
         "nick" => ClientCommand::Nick(arg.into()),
         "quit" => ClientCommand::Quit(opt(rest)),
         "raw" => ClientCommand::Raw(rest.into()),
+        "request" => ClientCommand::Request {
+            line: text.into(),
+            id: arg.parse().map_err(|e| format!("request id: {e}"))?,
+        },
         _ => return Err(format!("unknown command {verb:?}")),
     };
     Ok(cmd)
@@ -336,6 +341,7 @@ fn summarize(conn: &Connection, e: &Event) -> String {
             format!("Echo {id} {}", msgid.as_deref().unwrap_or("-"))
         }
         Event::EchoLate { id } => format!("EchoLate {id}"),
+        Event::RequestDone { id } => format!("RequestDone {id}"),
         Event::EchoFailed { id, reason } => format!("EchoFailed {id} {reason}"),
         Event::EchoAbandoned { id } => format!("EchoAbandoned {id}"),
         Event::Joined {
@@ -442,7 +448,10 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         Event::Lag(rtt) => format!("Lag {}ms", rtt.as_millis()),
         Event::StsUpgrade { port } => format!("StsUpgrade {port}"),
         Event::StsPolicy { duration } => format!("StsPolicy {}s", duration.as_secs()),
-        Event::ServerText(m) => format!("ServerText {}", m.command),
+        Event::ServerText(m) => match m.tags.get("label") {
+            Some(label) => format!("ServerText {} [{label}]", m.command),
+            None => format!("ServerText {}", m.command),
+        },
         Event::Error(e) => format!("Error {e}"),
         Event::Disconnected {
             reason,

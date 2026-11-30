@@ -327,24 +327,32 @@ impl Connection {
                 let params: Vec<Vec<u8>> = reason.map(String::into_bytes).into_iter().collect();
                 self.enqueue(Message::new("QUIT", params), true);
             }
-            ClientCommand::Raw(line) => {
-                if line.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
-                    self.events
-                        .push_back(Event::Error("raw line contains CR, LF or NUL".into()));
-                    return;
+            ClientCommand::Raw(line) => self.send_raw(&line, None),
+            ClientCommand::Request { line, id } => self.send_raw(&line, Some(id)),
+        }
+    }
+
+    /// A line the user typed; labeled as request `request` if the server
+    /// can answer with labels.
+    fn send_raw(&mut self, line: &[u8], request: Option<u64>) {
+        if line.iter().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            self.events
+                .push_back(Event::Error("raw line contains CR, LF or NUL".into()));
+            return;
+        }
+        match Message::parse(line) {
+            Ok(mut msg) => {
+                if msg.command.is("QUIT") {
+                    self.quit_requested = true;
                 }
-                match Message::parse(&line) {
-                    Ok(msg) => {
-                        if msg.command.is("QUIT") {
-                            self.quit_requested = true;
-                        }
-                        self.enqueue(msg, false)
-                    }
-                    Err(e) => self
-                        .events
-                        .push_back(Event::Error(format!("invalid raw line: {e}"))),
+                if let Some(id) = request.filter(|_| self.state.has_cap("labeled-response")) {
+                    msg.tags.insert("label", Some(echo::request_label(id)));
                 }
+                self.enqueue(msg, false)
             }
+            Err(e) => self
+                .events
+                .push_back(Event::Error(format!("invalid raw line: {e}"))),
         }
     }
 
@@ -535,7 +543,7 @@ impl Connection {
         }
     }
 
-    fn handle_message(&mut self, msg: Message, now: Instant) {
+    fn handle_message(&mut self, mut msg: Message, now: Instant) {
         // NickServ is still talking (e.g. "This nickname is registered and
         // protected"): identify once it's done.
         if self.identify_due.is_some()
@@ -547,9 +555,31 @@ impl Connection {
         {
             self.identify_due = Some(now + NICKSERV_QUIET);
         }
+        // labeled-response: lines in a labeled batch carry its label, so the
+        // application sees it on every line; a request is done after its
+        // unbatched reply, its batch's end, or an ACK.
+        let closing = msg
+            .command
+            .is("BATCH")
+            .then(|| self.echoes.closing_label(&msg))
+            .flatten();
         if msg.command.is("BATCH") {
             self.echoes.batch(&msg);
         }
+        if !msg.tags.contains("label")
+            && let Some(label) = self.echoes.batch_label(&msg)
+        {
+            msg.tags.insert("label", Some(label));
+        }
+        let opens_batch =
+            msg.command.is("BATCH") && msg.param(0).is_some_and(|r| r.starts_with(b"+"));
+        let request_done = match closing {
+            Some(label) => echo::request_id(&label),
+            None if !opens_batch && !msg.tags.contains("batch") => {
+                msg.tags.get("label").and_then(echo::request_id)
+            }
+            None => None,
+        };
         // An answer to one of our pending messages (labeled-response)?
         let answering = self.echoes.answering(&msg);
         if let Command::Numeric(n) = msg.command
@@ -597,6 +627,9 @@ impl Connection {
                 "BATCH" => {}
                 _ => self.emit_text(msg),
             },
+        }
+        if let Some(id) = request_done {
+            self.events.push_back(Event::RequestDone { id });
         }
     }
 

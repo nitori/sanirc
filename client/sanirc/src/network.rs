@@ -106,6 +106,12 @@ pub struct Network {
     pub reconnect: Option<Task<()>>,
     /// Typed commands whose replies are still coming.
     pub replies: PendingReplies,
+    /// Typed commands sent as labeled requests (`labeled-response`): request
+    /// id → the buffer they were typed in (its target; `None`: not on this
+    /// network). Replies carrying the label go there.
+    pub requests: std::collections::HashMap<u64, Option<Vec<u8>>>,
+    /// The id for the next request.
+    pub next_request: u64,
     /// The received line whose events are being routed (see `router::route`).
     pub last_raw: Option<Vec<u8>>,
     /// Our messages shown before their echo, by echo id: where they go in
@@ -156,6 +162,8 @@ impl Network {
             attempts: 0,
             reconnect: None,
             replies: PendingReplies::default(),
+            requests: Default::default(),
+            next_request: 1,
             last_raw: None,
             unconfirmed: Default::default(),
         }

@@ -45,7 +45,7 @@
 | `standard-replies` | P1 | Render `FAIL`, `WARN` and `NOTE` with their command and code context. |
 | `extended-monitor` | P2 | Receive away/account/chghost updates for monitored nicks. |
 | `batch` | P1 | Group related messages. Needed by `chathistory` and netsplit/netjoin batches, which can then collapse into one line. |
-| `labeled-response` | P2 | Correlate our commands with their replies. Our messages are labeled, so their echo or refusal (an error, or `ACK` without an echo) is matched exactly (done). Routing other replies, e.g. a WHOIS reply to the buffer that asked, isn't done yet. |
+| `labeled-response` | P2 | Correlate our commands with their replies. Our messages are labeled, so their echo or refusal (an error, or `ACK` without an echo) is matched exactly. Commands the user types are labeled too (`sanirc-r<id>`), and their replies, including every line of a labeled batch, go to the buffer they were typed in. Without the cap, replies are matched by kind as before. Done. |
 
 ### Client tags
 

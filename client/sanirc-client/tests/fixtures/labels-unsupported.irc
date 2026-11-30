@@ -1,0 +1,9 @@
+# Without labeled-response, requests go out plain (the app guesses).
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+X: request 1 WHOIS bob
+C: WHOIS bob

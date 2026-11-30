@@ -2509,8 +2509,20 @@ impl Workspace {
             .current()
             .filter(|&(n, _)| n == ni)
             .map(|(_, bi)| self.networks[ni].buffers[bi].target.clone());
-        self.networks[ni].replies.sent(line, origin, Instant::now());
-        self.send(ni, ClientCommand::Raw(line.as_bytes().to_vec()), cx);
+        let net = &mut self.networks[ni];
+        let line = line.as_bytes().to_vec();
+        // With labels, the replies say where they belong; otherwise they're
+        // matched to the command by kind.
+        if net.conn.state().has_cap("labeled-response") {
+            let id = net.next_request;
+            net.next_request += 1;
+            net.requests.insert(id, origin);
+            self.send(ni, ClientCommand::Request { line, id }, cx);
+        } else {
+            net.replies
+                .sent(&String::from_utf8_lossy(&line), origin, Instant::now());
+            self.send(ni, ClientCommand::Raw(line), cx);
+        }
     }
 
     fn disconnect(&mut self, reason: Option<String>, cx: &mut Context<Self>) {

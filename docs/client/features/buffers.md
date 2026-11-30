@@ -81,7 +81,7 @@ land in `#foo` if it is open. **P2**
   kind, in order, until its end numeric (or an error naming the command); a command without any reply
   for 30 seconds is forgotten. Replies the server sends on its own (the MOTD on connect, the names on
   join) stay in the server buffer. CTCP replies follow the same setting. **P1**
-- When `labeled-response` is available, replies go to the buffer that issued the command. **P2**
+- When `labeled-response` is available, replies go to the buffer that issued the command. **P2**, done.
 - Error numerics for a channel (e.g. a 474 ban on join) go to that channel's buffer if it exists, otherwise the current buffer. **P1**
 
 ## Per-buffer state

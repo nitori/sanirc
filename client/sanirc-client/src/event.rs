@@ -172,6 +172,12 @@ pub enum Event {
         id: u64,
         reason: String,
     },
+    /// The replies to request `id` ([`ClientCommand::Request`](crate::ClientCommand::Request))
+    /// are complete: its labeled reply, the end of its labeled batch, or an
+    /// `ACK` (no reply at all).
+    RequestDone {
+        id: u64,
+    },
     /// No answer for `id` is coming any more (disconnected, or
     /// [`ECHO_GIVE_UP`](crate::ECHO_GIVE_UP) passed); it may or may not have
     /// been delivered. A very late echo is still reported with [`Event::Echo`].

@@ -514,6 +514,9 @@ impl Router<'_> {
                 }
             }
             Event::Lag(rtt) => self.net.lag = Some(rtt),
+            Event::RequestDone { id } => {
+                self.net.requests.remove(&id);
+            }
             Event::Echo { id, time, .. } => {
                 self.settle(id, Delivery::Sent, time);
                 // Logged now, as the server relayed it: in its order, with
@@ -586,6 +589,7 @@ impl Router<'_> {
                 net.out = None;
                 net.lag = None;
                 net.replies.clear();
+                net.requests.clear();
                 for b in &mut net.buffers {
                     b.joined = false;
                 }
@@ -840,13 +844,20 @@ impl Router<'_> {
 
     fn server_text(&mut self, msg: Message) {
         let params: Vec<String> = msg.params.iter().map(|p| self.d(p)).collect();
-        // A reply to a command the user typed goes where it was typed.
-        let reply_to = match &msg.command {
-            Command::Numeric(n) => self
+        // A reply to a command the user typed goes where it was typed: by
+        // its label (labeled-response), else matched by kind.
+        let labeled = msg
+            .tags
+            .get("label")
+            .and_then(sanirc_client::request_id)
+            .and_then(|id| self.net.requests.get(&id).cloned());
+        let reply_to = match (&msg.command, labeled) {
+            (_, Some(origin)) => Some(origin),
+            (Command::Numeric(n), None) => self
                 .net
                 .replies
                 .answer(*n, msg.params.get(1..).unwrap_or_default()),
-            Command::Verb(_) => None,
+            (Command::Verb(_), None) => None,
         };
         // MONITOR (730/731) and KNOCK (710): readable, and a knock goes to
         // its channel.
@@ -1411,6 +1422,33 @@ mod tests {
         let (buffer, line, _) = only_push(&actions);
         assert_eq!(buffer, 0);
         assert!(matches!(line.event, Some(TextEvent::ServerText { .. })));
+    }
+
+    #[test]
+    fn labeled_replies_go_where_typed() {
+        let mut h = Harness::new();
+        h.feed(
+            None,
+            ":srv CAP * LS :batch labeled-response
+             :srv CAP me ACK :batch labeled-response",
+        );
+        let bi = h.in_channel();
+        // Two requests in flight: one typed in #chan, one in the server buffer.
+        h.net.requests.insert(1, Some(b"#chan".to_vec()));
+        h.net.requests.insert(2, Some(Vec::new()));
+        let actions = h.feed(
+            None,
+            "@label=sanirc-r2 :srv BATCH +b labeled-response
+             @batch=b :srv 311 me bob ~b host * :Bob
+             @batch=b :srv 318 me bob :End of /WHOIS list
+             :srv BATCH -b
+             @label=sanirc-r1 :srv 311 me carol ~c host * :Carol",
+        );
+        let buffers: Vec<usize> = pushes(&actions).iter().map(|(b, ..)| *b).collect();
+        assert_eq!(buffers, [0, 0, bi]);
+        // Done: forgotten.
+        assert!(!h.net.requests.contains_key(&2));
+        assert!(!h.net.requests.contains_key(&1));
     }
 
     #[test]

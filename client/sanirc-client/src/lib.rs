@@ -22,7 +22,7 @@ pub use config::{
 };
 pub use connection::Connection;
 pub use decode::Decoder;
-pub use echo::{ECHO_GIVE_UP, ECHO_LATE};
+pub use echo::{ECHO_GIVE_UP, ECHO_LATE, request_id};
 pub use event::{Event, MessageEvent, MessageKind};
 pub use redact::{Redactor, redact};
 pub use state::{Channel, Member, State, User};

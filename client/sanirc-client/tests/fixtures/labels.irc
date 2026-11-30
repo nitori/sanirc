@@ -1,0 +1,39 @@
+# Requests (lines the user typed whose replies the app routes): labeled
+# with labeled-response; every line of a labeled batch carries the label;
+# RequestDone when the reply is complete.
+config nick=alice throttle=off
+connect
+C*
+S: :srv CAP * LS :batch labeled-response
+C: CAP REQ :batch labeled-response
+S: :srv CAP alice ACK :batch labeled-response
+C: CAP END
+E: Caps batch labeled-response
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+X: request 1 WHOIS bob
+C: @label=sanirc-r1 WHOIS bob
+S: @label=sanirc-r1 :srv BATCH +w labeled-response
+S: @batch=w :srv 311 alice bob ~b host * :Bob
+S: @batch=w :srv 318 alice bob :End of /WHOIS list
+S: :srv BATCH -w
+E: ServerText 311 [sanirc-r1]
+E: ServerText 318 [sanirc-r1]
+E: RequestDone 1
+
+# A single labeled line, and an ACK.
+X: request 2 TIME
+C: @label=sanirc-r2 TIME
+S: @label=sanirc-r2 :srv 391 alice srv :now
+E: ServerText 391 [sanirc-r2]
+E: RequestDone 2
+X: request 3 PONG x
+C: @label=sanirc-r3 PONG x
+S: @label=sanirc-r3 :srv ACK
+E: RequestDone 3
+E!
+# Raw lines stay unlabeled.
+X: raw TIME
+C: TIME
