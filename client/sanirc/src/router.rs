@@ -240,6 +240,16 @@ impl Router<'_> {
     }
 
     /// The selected buffer if it belongs to this network, else the server buffer.
+    /// Our user modes for display: `+ix`, or "none".
+    fn own_modes(&self) -> String {
+        let modes = self.net.conn.state().user_mode_string();
+        if modes.is_empty() {
+            "none".into()
+        } else {
+            modes
+        }
+    }
+
     fn current_or_server(&self) -> usize {
         self.current.unwrap_or(0)
     }
@@ -538,6 +548,16 @@ impl Router<'_> {
                 if let Some(bi) = self.net.find(&channel) {
                     self.push(bi, line, Activity::None);
                 }
+            }
+            // Our own user modes: all of them now, in the server buffer.
+            Event::Mode { target, .. }
+                if !self.net.conn.state().isupport.is_channel(&target)
+                    && self.net.conn.state().is_me(&target) =>
+            {
+                let line = self.line(TextEvent::UserModes {
+                    modes: self.own_modes(),
+                });
+                self.push(0, line, Activity::Events);
             }
             Event::Mode {
                 target,
@@ -1057,6 +1077,15 @@ impl Router<'_> {
             self.push(bi, line, level);
             return;
         }
+        // Our user modes, asked for: the core has them already.
+        if msg.command == Command::Numeric(221) {
+            let line = self.line(TextEvent::UserModes {
+                modes: self.own_modes(),
+            });
+            let bi = reply_to.map_or(0, |origin| self.reply_buffer(origin.as_deref()));
+            self.push(bi, line, Activity::Events);
+            return;
+        }
         let (text, error) = match &msg.command {
             // Numerics start with our own nick.
             Command::Numeric(n) => (
@@ -1515,6 +1544,35 @@ mod tests {
             .collect();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].body.text().contains("CTCP"));
+    }
+
+    #[test]
+    fn own_user_modes() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        let modes = |actions: &[Action]| {
+            let (buffer, line, _) = only_push(actions);
+            match &line.event {
+                Some(TextEvent::UserModes { modes }) => (buffer, modes.clone()),
+                other => panic!("{other:?}"),
+            }
+        };
+        // All of them after each change, in the server buffer.
+        let actions = h.feed(Some(bi), ":me!u@h MODE me +ix");
+        assert_eq!(modes(&actions), (0, "+ix".to_string()));
+        let actions = h.feed(Some(bi), ":me!u@h MODE me -x");
+        assert_eq!(modes(&actions), (0, "+i".to_string()));
+        let actions = h.feed(Some(bi), ":me!u@h MODE me -i");
+        assert_eq!(modes(&actions), (0, "none".to_string()));
+        // Asked for (221).
+        let actions = h.feed(Some(bi), ":srv 221 me +w");
+        assert_eq!(modes(&actions).1, "+w");
+        // Someone else's: still a mode change.
+        let actions = h.feed(Some(bi), ":srv MODE #chan +m");
+        assert!(matches!(
+            only_push(&actions).1.event,
+            Some(TextEvent::Mode { .. })
+        ));
     }
 
     #[test]

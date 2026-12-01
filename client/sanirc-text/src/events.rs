@@ -143,6 +143,11 @@ pub enum TextEvent {
         modes: String,
         target: String,
     },
+    /// Our own user modes, all of them (`+ix`, or "none"): after a change,
+    /// or asked for (`221`).
+    UserModes {
+        modes: String,
+    },
     // Server output.
     ServerText {
         text: String,
@@ -220,6 +225,7 @@ pub enum EventKind {
     TopicChange,
     TopicSetBy,
     Mode,
+    UserModes,
     ServerText,
     ServerError,
     Disconnected,
@@ -261,6 +267,7 @@ impl EventKind {
         Self::TopicChange,
         Self::TopicSetBy,
         Self::Mode,
+        Self::UserModes,
         Self::ServerText,
         Self::ServerError,
         Self::Disconnected,
@@ -303,6 +310,7 @@ impl EventKind {
             Self::TopicChange => "Topic change",
             Self::TopicSetBy => "Topic set by",
             Self::Mode => "Mode change",
+            Self::UserModes => "Own user modes",
             Self::ServerText => "Server text",
             Self::ServerError => "Server error",
             Self::Disconnected => "Disconnected",
@@ -342,6 +350,7 @@ impl EventKind {
             Self::TopicChange => &["nick", "topic", "channel"],
             Self::TopicSetBy => &["channel", "setter", "time"],
             Self::Mode => &["setter", "modes", "target"],
+            Self::UserModes => &["modes"],
             Self::ServerText | Self::ServerError | Self::Disconnected => &["text"],
             Self::StsUpgrade => &["host", "port"],
             Self::RealnameChange => &["nick", "real name"],
@@ -377,6 +386,7 @@ impl EventKind {
             Self::TopicChange => "*$t$1 changed the topic to: $2",
             Self::TopicSetBy => "*$tTopic set by $2 on $3",
             Self::Mode => "*$t$1 sets mode $2 on $3",
+            Self::UserModes => "*$tYour user modes: $1",
             Self::ServerText => "-$t$1",
             Self::ServerError => "!$t$1",
             Self::Disconnected => "!$tDisconnected: $1",
@@ -436,6 +446,7 @@ impl TextEvent {
             Self::TopicChange { .. } => EventKind::TopicChange,
             Self::TopicSetBy { .. } => EventKind::TopicSetBy,
             Self::Mode { .. } => EventKind::Mode,
+            Self::UserModes { .. } => EventKind::UserModes,
             Self::ServerText { .. } => EventKind::ServerText,
             Self::ServerError { .. } => EventKind::ServerError,
             Self::Disconnected { .. } => EventKind::Disconnected,
@@ -545,6 +556,7 @@ impl TextEvent {
                 plain(modes),
                 plain(target),
             ],
+            Self::UserModes { modes } => vec![plain(modes)],
             Self::ServerText { text: t } | Self::ServerError { text: t } => vec![text(t)],
             Self::Disconnected { reason } => vec![plain(reason)],
             Self::StsUpgrade { host, port } => vec![plain(host), plain(port)],
@@ -634,6 +646,9 @@ mod tests {
                 setter: None,
                 modes: "+o x".into(),
                 target: "#c".into(),
+            },
+            TextEvent::UserModes {
+                modes: "+ix".into(),
             },
             TextEvent::RawIn {
                 line: "PING".into(),

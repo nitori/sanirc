@@ -1,0 +1,30 @@
+# Our own user@host is known from 001 (and 900, 396) before any JOIN, so
+# long messages are split with our real prefix; the server's user modes
+# come from 004.
+config nick=alice throttle=off
+connect
+C*
+S: :srv 001 alice :Welcome to the Test IRC Network alice!~alice@host.example
+S: :srv 004 alice srv sanircd-0.1 ioswx Iabehiklmnoqstv Iabehkloqv
+S: :srv 376 alice :end
+E: Registered alice
+A: user alice ~alice@host.example
+A: umodes offered ioswx
+
+S: :alice!~alice@host.example MODE alice +ix
+E: Mode alice +i +x
+A: umodes +ix
+S: :srv 396 alice k3x9q2ab.mf7ttq2z.a2b3c4d5.ip :is now your displayed host
+A: user alice ~alice@k3x9q2ab.mf7ttq2z.a2b3c4d5.ip
+S: :alice!~alice@k3x9q2ab.mf7ttq2z.a2b3c4d5.ip MODE alice -x
+E: Mode alice -x
+A: umodes +i
+S: :srv 900 alice alice!~alice@real.example alice :You are now logged in as alice
+A: user alice ~alice@real.example
+
+# 474 bytes, split for our 25-byte prefix (alice!~alice@real.example) at
+# 470, not for a guessed one (80 bytes: at 415).
+X: msg bob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+C: PRIVMSG bob aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+C: PRIVMSG bob aaaa
+C!

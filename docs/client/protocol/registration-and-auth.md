@@ -90,6 +90,10 @@ The login method is set per network.
    line length allows (keyed channels first). **P1**
 4. **Rejoin.** After a reconnect, rejoin the channels that were open, using their stored keys. **P1**
 5. **User modes.** Optionally request `+i` (invisible) and `+w` (wallops) after connecting. **P2**
+   Changing them while connected is done: toggles for `+x` (where the server's `004` lists it) and `+i` in
+   the Server menu, the server buffer's menu and the [status strip](../features/input.md#the-status-strip).
+6. **Own host.** Known from registration on: the `nick!user@host` at the end of `001`, from `900` and `396`,
+   later from CHGHOST, so long messages are split for the real prefix before any JOIN. **Done.**
 
 ## Secret storage
 

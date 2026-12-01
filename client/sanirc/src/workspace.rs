@@ -113,6 +113,8 @@ const HISTORY_MAX: usize = 500;
 const PASTE_CONFIRM_LINES: usize = 3;
 /// Height of the buffer title row and the user count above the user list.
 const HEADER_HEIGHT: f32 = 30.;
+/// The strip below the header (typing, our modes and host).
+const STRIP_HEIGHT: f32 = 20.;
 /// Width of the grab area on a resizable pane border.
 const RESIZE_HANDLE: f32 = 6.;
 
@@ -1532,36 +1534,103 @@ impl Workspace {
         });
     }
 
-    /// "bob is typing…" below the header, for the current buffer. The
-    /// scrollback is bottom-aligned, so the strip only hides its top edge;
-    /// the newest lines stay where they are.
-    fn render_typing(&self) -> Option<impl IntoElement> {
-        if !self.config.settings.display.show_typing {
-            return None;
-        }
+    /// The strip below the header, for any buffer of a network, always there
+    /// (so nothing moves when someone starts typing): "bob is typing…" on
+    /// the left (channels and queries), our user modes and host on the right
+    /// while connected. Clicking those opens the mode toggles.
+    fn render_status_strip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let (ni, bi) = self.current()?;
         let net = &self.networks[ni];
         let b = &net.buffers[bi];
-        if !matches!(b.kind, BufferKind::Channel | BufferKind::Query) {
-            return None;
-        }
-        let typists = net.typists(&b.target, Instant::now());
-        if typists.is_empty() {
-            return None;
-        }
-        let names: Vec<&str> = typists.iter().map(|t| t.nick.as_str()).collect();
-        let verb = if names.len() == 1 { "is" } else { "are" };
+        let typing = (self.config.settings.display.show_typing
+            && matches!(b.kind, BufferKind::Channel | BufferKind::Query))
+        .then(|| net.typists(&b.target, Instant::now()))
+        .filter(|t| !t.is_empty())
+        .map(|typists| {
+            let names: Vec<&str> = typists.iter().map(|t| t.nick.as_str()).collect();
+            let verb = if names.len() == 1 { "is" } else { "are" };
+            format!("{} {verb} typing…", name_list(&names))
+        });
+        let own = net.is_online().then(|| own_status(net)).flatten();
         Some(
             div()
+                .flex()
                 .flex_none()
+                .flex_row()
+                .items_center()
+                .h(px(STRIP_HEIGHT))
                 .px_3()
-                .py(px(2.))
+                .gap_3()
                 .text_size(px(12.))
                 .text_color(theme::dim())
                 .border_b_1()
                 .border_color(theme::border())
-                .child(format!("{} {verb} typing…", name_list(&names))),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .children(typing),
+                )
+                .children(own.map(|text| {
+                    div()
+                        .id("own-status")
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::text()))
+                        .child(text)
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::status_menu))
+                        .on_mouse_down(MouseButton::Right, cx.listener(Self::status_menu))
+                })),
         )
+    }
+
+    /// The menu of the strip's modes and host: the mode toggles, copying the
+    /// host.
+    fn status_menu(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ni) = self.current_net() else {
+            return;
+        };
+        let net = &self.networks[ni];
+        let host = net
+            .conn
+            .state()
+            .me()
+            .and_then(|u| u.host.as_deref())
+            .map(|h| net.decode(h));
+        let mut items = self.mode_items(ni);
+        if let Some(host) = host {
+            items.push(MenuItem::separator());
+            items.push(MenuItem::action("Copy host", CopyText { text: host }));
+        }
+        cx.stop_propagation();
+        self.open_menu(items, ev.position, window, cx);
+    }
+
+    /// Checkable toggles for our user modes on network `ni`: `+x` (only
+    /// where the server has it) and `+i`. They act on the current network,
+    /// which is the one shown.
+    fn mode_items(&self, ni: usize) -> Vec<MenuItem> {
+        let net = &self.networks[ni];
+        let online = net.is_online();
+        let st = net.conn.state();
+        let nick = net.decode(&st.nick);
+        let toggle = |label: &str, mode: u8| {
+            let on = st.user_modes.contains(&mode);
+            let sign = if on { '-' } else { '+' };
+            let command = format!("/mode {nick} {sign}{}", mode as char);
+            MenuItem::action(label.to_string(), RunCommand { command })
+                .checked(on)
+                .disabled(!online)
+        };
+        let mut items = Vec::new();
+        if st.server_user_modes.contains(&b'x') {
+            items.push(toggle("Hide my host (+x)", b'x'));
+        }
+        items.push(toggle("Invisible (+i)", b'i'));
+        items
     }
 
     fn render_paste_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -3863,13 +3932,19 @@ impl Workspace {
             1 => {
                 let busy =
                     net.is_some_and(|n| n.is_online() || n.connecting || n.reconnect.is_some());
-                vec![
+                let mut items = vec![
                     MenuItem::action("Reconnect", Reconnect).disabled(net.is_none()),
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog).disabled(net.is_none()),
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::action("Become operator", run("/oper".into()))
                         .disabled(!net.is_some_and(Network::can_oper)),
+                ];
+                if let Some(ni) = self.current_net().filter(|_| online) {
+                    items.push(MenuItem::separator());
+                    items.extend(self.mode_items(ni));
+                }
+                items.extend([
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",
@@ -3886,7 +3961,8 @@ impl Workspace {
                     ),
                     MenuItem::separator(),
                     MenuItem::action("List networks", ListNetworks),
-                ]
+                ]);
+                items
             }
             2 => {
                 let buf = self.current_buffer();
@@ -4009,13 +4085,19 @@ impl Workspace {
         let mut items = match b.kind {
             BufferKind::Server => {
                 let busy = online || net.connecting || net.reconnect.is_some();
-                return vec![
+                let mut items = vec![
                     MenuItem::action("Reconnect", Reconnect),
                     MenuItem::action("Disconnect", Disconnect).disabled(!busy),
                     MenuItem::action("Raw log", ShowRawLog),
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::action("Become operator", run("/oper".into()))
                         .disabled(!net.can_oper()),
+                ];
+                if online {
+                    items.push(MenuItem::separator());
+                    items.extend(self.mode_items(ni));
+                }
+                items.extend([
                     MenuItem::separator(),
                     MenuItem::action(
                         "Join channel…",
@@ -4027,7 +4109,8 @@ impl Workspace {
                     clear(),
                     MenuItem::separator(),
                     MenuItem::action("Close network", CloseBuffer),
-                ];
+                ]);
+                return items;
             }
             BufferKind::Channel => {
                 let name = net.decode(&b.target);
@@ -4665,7 +4748,7 @@ impl Render for Workspace {
                                             .flex_1()
                                             .min_w_0()
                                             .child(self.render_header(cx))
-                                            .children(self.render_typing())
+                                            .children(self.render_status_strip(cx))
                                             .child(
                                                 div()
                                                     .relative()
@@ -4891,6 +4974,23 @@ fn os_name() -> &'static str {
         "linux" => "Linux",
         "freebsd" => "FreeBSD",
         other => other,
+    }
+}
+
+/// Our modes and host for the status strip: `+ix · host`, either alone, or
+/// `None` with neither known.
+fn own_status(net: &Network) -> Option<String> {
+    let st = net.conn.state();
+    let modes = st.user_mode_string();
+    let host = st
+        .me()
+        .and_then(|u| u.host.as_deref())
+        .map(|h| net.decode(h));
+    match (modes.is_empty(), host) {
+        (true, None) => None,
+        (true, Some(host)) => Some(host),
+        (false, None) => Some(modes),
+        (false, Some(host)) => Some(format!("{modes} · {host}")),
     }
 }
 

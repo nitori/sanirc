@@ -9,7 +9,7 @@
 | Lines starting with the command character (default `/`, configurable) are commands. A doubled character (`//text`) sends literal text. | P0 |
 | Text without a command goes to the current buffer's target. In the server buffer, show a hint. | P0 |
 | A per-buffer unsent draft is preserved when switching buffers | P1 |
-| Shows the own nick next to the input. Clicking it changes the nick. Optionally shows own channel status and user modes. | P1 |
+| Shows the own nick next to the input. Clicking it changes the nick. Optionally shows own channel status and user modes (user modes: shown in the [status strip](#the-status-strip) instead). | P1 |
 | Live length indicator when nearing the server's message limit; it shows how many messages the text will split into | P2 |
 
 ## Editing keys
@@ -99,9 +99,20 @@ it to the last word.
 - Show "alice is typing…" in the buffer, with entries timing out on their own.
 - **Done.** `active` is sent at most every 3 s while typing in a channel or query (not for commands), `paused`
   after 5 s without an edit, and `done` when the line is sent, emptied or left for another buffer.
-  - Received ones show in a thin line below the header ("bob is typing…", "bob and carol are typing…", "bob,
-    carol and 3 others are typing…"). The scrollback is bottom-aligned, so the newest lines don't move. An
-    entry lapses after 6 s and ends on `paused`, `done`, or when the person speaks or quits.
+  - Received ones show on the left of the status strip below the header ("bob is typing…", "bob and carol are
+    typing…", "bob, carol and 3 others are typing…"). An entry lapses after 6 s and ends on `paused`, `done`,
+    or when the person speaks or quits.
+
+## The status strip
+
+**Done.** A thin line below the header, always there for every buffer of a network (so nothing moves when
+someone starts typing):
+
+- **Left:** who is typing (channels and queries, `display.show_typing`).
+- **Right:** our user modes and host while connected, e.g. `+ix · lmrr4gf3.example.net`. The host is known
+  from registration on (`001`, `900`, `396`, CHGHOST), the modes from `221` and MODE lines.
+- Clicking the right part opens the mode toggles ("Hide my host (+x)" where the server has `x`, "Invisible
+  (+i)") and "Copy host". The same toggles are in the Server menu and the server buffer's context menu.
   - Two settings in Settings → Messages: `input.send_typing` and `display.show_typing`.
   - `/typing` isn't there.
 

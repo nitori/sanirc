@@ -118,6 +118,9 @@ op / deop, halfop / dehalfop, voice / devoice, ban / unban, quiet / unquiet, exe
 invite-exempt / remove, set key / remove key, set limit / remove limit, generic mode set/unset,
 raw mode string (when raw display is on).
 
+Own user modes (all of them, after a change of ours or asked with `/mode <nick>`, `221`): modes. **Done**
+("Your user modes: +ix").
+
 ### Lists
 | Event | Arguments |
 |---|---|

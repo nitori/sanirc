@@ -45,6 +45,8 @@ pub struct State {
     /// Capabilities offered by the server, with values.
     pub offered_caps: BTreeMap<String, Option<String>>,
     pub user_modes: BTreeSet<u8>,
+    /// User modes the server has (`004`).
+    pub server_user_modes: BTreeSet<u8>,
     pub(crate) channels: HashMap<IrcKey, Channel>,
     pub(crate) users: HashMap<IrcKey, User>,
 }
@@ -76,6 +78,21 @@ impl State {
 
     pub fn user(&self, nick: &[u8]) -> Option<&User> {
         self.users.get(&self.key(nick))
+    }
+
+    /// Ourselves, once known (user and host from `001`, `900`, `396`, our
+    /// own JOIN or CHGHOST).
+    pub fn me(&self) -> Option<&User> {
+        self.user(&self.nick)
+    }
+
+    /// Our user modes as `+ix`; empty without any.
+    pub fn user_mode_string(&self) -> String {
+        if self.user_modes.is_empty() {
+            return String::new();
+        }
+        let letters: String = self.user_modes.iter().map(|&m| m as char).collect();
+        format!("+{letters}")
     }
 
     /// Members of a channel as `(user, member)` pairs.

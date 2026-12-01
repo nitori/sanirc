@@ -20,7 +20,8 @@
 //! T: +5s           advance the clock; fire the timer once if due
 //! E: <summary>     next event (raw lines and ServerText skipped unless asked for)
 //! E!               no further (non-raw, non-ServerText) events
-//! A: <assertion>   nick, caps, members, topic, user, account, chanmodes, nochannel, closed, open
+//! A: <assertion>   nick, caps, members, topic, user, account, chanmodes, umodes [offered],
+//!                  nochannel, closed, open
 //! ```
 
 use std::path::Path;
@@ -620,6 +621,12 @@ fn assert_state(conn: &Connection, spec: &str) -> Result<(), String> {
             let u = st.user(arg.as_bytes()).ok_or(format!("no user {arg}"))?;
             check(u.account.as_deref().map_or("-".into(), d), value)
         }
+        // `A: umodes +ix` (ours) and `A: umodes offered ioswx` (the server's).
+        "umodes" if arg == "offered" => check(
+            st.server_user_modes.iter().map(|&m| m as char).collect(),
+            value,
+        ),
+        "umodes" => check(st.user_mode_string(), arg),
         _ => Err(format!("unknown assertion {what:?}")),
     }
 }

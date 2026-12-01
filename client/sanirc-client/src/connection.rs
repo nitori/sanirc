@@ -533,6 +533,23 @@ impl Connection {
         Source::new(raw)
     }
 
+    /// Our own `user@host` from a `nick!user@host` the server tells us
+    /// (`001`, `900`), so line splitting knows our prefix before any JOIN.
+    fn learn_own_mask(&mut self, mask: &[u8]) {
+        let src = Source::new(mask);
+        let (Some(user), Some(host)) = (src.user(), src.host()) else {
+            return;
+        };
+        if user.is_empty() || host.is_empty() || !self.state.is_me(src.nick()) {
+            return;
+        }
+        let (user, host) = (user.to_vec(), host.to_vec());
+        let nick = self.state.nick.clone();
+        let me = self.state.user_entry(&nick);
+        me.user = Some(user);
+        me.host = Some(host);
+    }
+
     fn own_prefix_len(&self) -> usize {
         let src = self.own_source();
         match (src.user(), src.host()) {
@@ -997,6 +1014,14 @@ impl Connection {
                 if let Some(nick) = msg.param(0) {
                     self.state.nick = nick.to_vec();
                 }
+                // "Welcome to … nick!user@host": our host, before any JOIN.
+                if let Some(mask) = msg
+                    .params
+                    .last()
+                    .and_then(|text| text.rsplit(|&b| b == b' ').next())
+                {
+                    self.learn_own_mask(mask);
+                }
                 if self.config.sasl.is_some()
                     && matches!(self.sasl, SaslState::Idle | SaslState::Started)
                 {
@@ -1118,6 +1143,25 @@ impl Connection {
                     source: None,
                     changes,
                 });
+            }
+            // The user modes the server has, for offering only those.
+            RPL_MYINFO => {
+                self.state.server_user_modes = param(&msg, 3).iter().copied().collect();
+                self.emit_text(msg);
+            }
+            RPL_LOGGEDIN => {
+                self.learn_own_mask(param(&msg, 1));
+                self.emit_text(msg);
+            }
+            // Our host changed (a cloak); also said when it was set at
+            // registration.
+            RPL_VISIBLEHOST => {
+                let host = param(&msg, 1).to_vec();
+                if !host.is_empty() {
+                    let nick = self.state.nick.clone();
+                    self.state.user_entry(&nick).host = Some(host);
+                }
+                self.emit_text(msg);
             }
             RPL_UMODEIS => {
                 self.state.user_modes.clear();

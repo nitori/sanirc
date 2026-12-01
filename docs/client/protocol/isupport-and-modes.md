@@ -43,7 +43,9 @@ Parse every `005` token. Keep unknown tokens available to plugins. Tokens we act
   - **Human-readable** (default): one event per meaningful change, e.g. "alice gives channel operator
     status to bob", "alice sets ban on *!*@spam.host".
   - **Raw**: show the mode string as received. This is a setting.
-- Show the current channel modes and own user modes (`221 RPL_UMODEIS`). **P1**
+- Show the current channel modes and own user modes (`221 RPL_UMODEIS`). **P1** Own user modes: **done**,
+  in the [status strip](../features/input.md#the-status-strip), and as "Your user modes: +ix" after each
+  change of ours and for `221`.
 - Mass mode operations are batched according to `MODES`, e.g. `MODE #c +ooo a b c`. **P1**
 
 ### Ban mask construction
