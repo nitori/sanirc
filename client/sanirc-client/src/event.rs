@@ -205,6 +205,10 @@ pub enum Event {
     RequestDone {
         id: u64,
     },
+    /// Too many CTCP requests came in: none are answered for `pause`.
+    CtcpFlood {
+        pause: std::time::Duration,
+    },
     /// No answer for `id` is coming any more (disconnected, or
     /// [`ECHO_GIVE_UP`](crate::ECHO_GIVE_UP) passed); it may or may not have
     /// been delivered. A very late echo is still reported with [`Event::Echo`].

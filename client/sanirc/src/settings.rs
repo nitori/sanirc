@@ -12,7 +12,8 @@ use gpui::{
 use sanirc_config::forms::{
     SecretWriter, check_network_name, identity_entry, identity_form, identity_values,
     logging_entry, logging_form, logging_values, messages_entry, messages_form, messages_values,
-    network_entry, network_form, network_values, secret_edits,
+    network_entry, network_form, network_values, privacy_entry, privacy_form, privacy_values,
+    secret_edits,
 };
 use sanirc_config::{
     Config, NetworkEntry, OsKeyring, Paths, SecretStore, Secrets, edit_networks, edit_settings,
@@ -43,6 +44,8 @@ pub enum Section {
     Messages,
     /// Chat logs, history and replay, the raw log (`settings.toml`).
     Logging,
+    /// CTCP answers and flood limits (`settings.toml`).
+    Privacy,
     /// An existing network, by name.
     Network(String),
     NewNetwork,
@@ -86,6 +89,7 @@ struct Forms {
     identity: Rc<Form>,
     messages: Rc<Form>,
     logging: Rc<Form>,
+    privacy: Rc<Form>,
 }
 
 /// A built-in layout is checked by a unit test; failing at runtime is a bug.
@@ -113,6 +117,7 @@ impl SettingsPanel {
             identity: built_in(identity_form()),
             messages: built_in(messages_form()),
             logging: built_in(logging_form()),
+            privacy: built_in(privacy_form()),
         };
         let store = OsKeyring::new().ok();
         let (view, events) = Self::make_view(&section, &config, store.as_ref(), &forms, window, cx);
@@ -146,6 +151,7 @@ impl SettingsPanel {
             identity: identity_form,
             messages: messages_form,
             logging: logging_form,
+            privacy: privacy_form,
         } = forms;
         let (form, draft) = match section {
             Section::Identity => (
@@ -159,6 +165,10 @@ impl SettingsPanel {
             Section::Logging => (
                 logging_form.clone(),
                 logging_form.draft(logging_values(&config.settings)),
+            ),
+            Section::Privacy => (
+                privacy_form.clone(),
+                privacy_form.draft(privacy_values(&config.settings)),
             ),
             Section::Network(name) => {
                 let entry = config
@@ -257,7 +267,7 @@ impl SettingsPanel {
     fn check_name(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.section,
-            Section::Identity | Section::Messages | Section::Logging
+            Section::Identity | Section::Messages | Section::Logging | Section::Privacy
         ) {
             return;
         }
@@ -324,6 +334,15 @@ impl SettingsPanel {
                     doc.set_log(&old.log, &new.log)
                 })
                 .map(|_| (Section::Logging, Vec::new()))
+            }
+            Section::Privacy => {
+                let old = &self.config.settings;
+                let (ctcp, flood) = privacy_entry(&draft, old);
+                edit_settings(&paths, |doc| {
+                    doc.set_ctcp(&old.ctcp, &ctcp)?;
+                    doc.set_flood(&old.flood, &flood)
+                })
+                .map(|_| (Section::Privacy, Vec::new()))
             }
             Section::Network(_) | Section::NewNetwork => {
                 let old = self
@@ -481,6 +500,7 @@ impl SettingsPanel {
             .child(self.nav_item("nav-identity", "Identity", Section::Identity, cx))
             .child(self.nav_item("nav-messages", "Messages", Section::Messages, cx))
             .child(self.nav_item("nav-logging", "Logging", Section::Logging, cx))
+            .child(self.nav_item("nav-privacy", "Privacy", Section::Privacy, cx))
             .child(heading("NETWORKS"))
             .children(networks.into_iter().enumerate().map(|(i, name)| {
                 self.nav_item(
@@ -679,6 +699,7 @@ impl SettingsPanel {
             Section::Identity => "Identity".into(),
             Section::Messages => "Messages".into(),
             Section::Logging => "Logging".into(),
+            Section::Privacy => "Privacy".into(),
             Section::Network(name) => name.clone(),
             Section::NewNetwork => "New network".into(),
         }

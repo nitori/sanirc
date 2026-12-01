@@ -23,6 +23,10 @@ pub struct SettingsFile {
     pub log: LogSettings,
     #[serde(default)]
     pub input: InputSettings,
+    #[serde(default)]
+    pub ctcp: CtcpSettings,
+    #[serde(default)]
+    pub flood: FloodSettings,
 }
 
 impl Default for SettingsFile {
@@ -33,6 +37,66 @@ impl Default for SettingsFile {
             buffers: BufferSettings::default(),
             log: LogSettings::default(),
             input: InputSettings::default(),
+            ctcp: CtcpSettings::default(),
+            flood: FloodSettings::default(),
+        }
+    }
+}
+
+/// `[ctcp]`: which CTCP requests are answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CtcpSettings {
+    pub version_reply: VersionReply,
+    /// Answer TIME with the local time (and so the timezone).
+    pub time_reply: bool,
+}
+
+/// `ctcp.version_reply`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionReply {
+    /// Name, major.minor version and OS: "sanirc 0.1 (Windows)".
+    #[default]
+    Full,
+    /// The name only.
+    Minimal,
+    /// Not answered.
+    #[serde(rename = "none")]
+    NoReply,
+}
+
+impl VersionReply {
+    pub const ALL: [Self; 3] = [Self::Full, Self::Minimal, Self::NoReply];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Minimal => "minimal",
+            Self::NoReply => "none",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
+/// `[flood]`: limits on what others can make us do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FloodSettings {
+    /// More than this many CTCP requests within `ctcp_seconds`, and none are
+    /// answered for that long.
+    pub ctcp_count: u32,
+    pub ctcp_seconds: u32,
+}
+
+impl Default for FloodSettings {
+    fn default() -> Self {
+        Self {
+            ctcp_count: 5,
+            ctcp_seconds: 30,
         }
     }
 }
@@ -117,6 +181,16 @@ pub const CHAT_KEEP_DAYS: IntRange = IntRange {
     min: 0,
     max: 36_500,
 };
+pub const CTCP_FLOOD_COUNT: IntRange = IntRange {
+    key: "flood.ctcp_count",
+    min: 1,
+    max: 1000,
+};
+pub const CTCP_FLOOD_SECONDS: IntRange = IntRange {
+    key: "flood.ctcp_seconds",
+    min: 1,
+    max: 3600,
+};
 
 impl SettingsFile {
     /// Problems worth telling the user about (out-of-range numbers).
@@ -128,6 +202,8 @@ impl SettingsFile {
         RAW_KEEP_DAYS.check(self.log.raw_keep_days, &mut out);
         CHAT_MAX_SIZE.check(self.log.chat_max_size, &mut out);
         CHAT_KEEP_DAYS.check(self.log.chat_keep_days, &mut out);
+        CTCP_FLOOD_COUNT.check(self.flood.ctcp_count, &mut out);
+        CTCP_FLOOD_SECONDS.check(self.flood.ctcp_seconds, &mut out);
         out
     }
 }

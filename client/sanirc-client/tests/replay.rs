@@ -5,7 +5,9 @@
 //! ```text
 //! config k=v …     nick, alt=a,b, user, real, pass, oper=name:password, notify=a,b, autojoin=#a,#b:key,
 //!                  throttle=off, ping_interval=30s, ping_timeout=120s,
-//!                  sasl=plain:user:pass | sasl=external, sasl_required=true
+//!                  sasl=plain:user:pass | sasl=external, sasl_required=true,
+//!                  ctcp_version=name_1.0 (_ = space), ctcp_time=on (fixed clock),
+//!                  ctcp_flood=5/30s
 //! connect [t]      transport connected; t = tls (default), plain, insecure
 //! closed <reason>  transport closed
 //! S: <line>        server sends a line (\xHH escapes allowed)
@@ -219,6 +221,22 @@ fn parse_config(spec: &str) -> Result<ConnectionConfig, String> {
             }
             "ping_interval" => cfg.ping_interval = parse_duration(v)?,
             "ping_timeout" => cfg.ping_timeout = parse_duration(v)?,
+            // `_` stands for a space.
+            "ctcp_version" => cfg.ctcp.version = Some(v.replace('_', " ")),
+            // A fixed clock: 2026-12-01 01:02:03 at +01:00.
+            "ctcp_time" if v == "on" => {
+                cfg.ctcp.clock = Some(|| {
+                    jiff::civil::date(2026, 12, 1)
+                        .at(1, 2, 3, 0)
+                        .to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::offset(1)))
+                        .unwrap()
+                })
+            }
+            "ctcp_flood" => {
+                let (count, window) = v.split_once('/').ok_or("ctcp_flood=<count>/<window>")?;
+                cfg.ctcp.flood_count = count.parse().map_err(|_| "bad ctcp_flood count")?;
+                cfg.ctcp.flood_window = parse_duration(window)?;
+            }
             _ => return Err(format!("unknown config key {k:?}")),
         }
     }
@@ -359,6 +377,7 @@ fn summarize(conn: &Connection, e: &Event) -> String {
         }
         Event::EchoLate { id } => format!("EchoLate {id}"),
         Event::RequestDone { id } => format!("RequestDone {id}"),
+        Event::CtcpFlood { pause } => format!("CtcpFlood {}s", pause.as_secs()),
         Event::Typing {
             source,
             target,

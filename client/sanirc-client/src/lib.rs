@@ -8,6 +8,7 @@
 mod command;
 mod config;
 mod connection;
+mod ctcp;
 mod decode;
 mod echo;
 mod event;
@@ -23,6 +24,7 @@ pub use config::{
     ThrottleConfig,
 };
 pub use connection::Connection;
+pub use ctcp::CtcpConfig;
 pub use decode::Decoder;
 pub use echo::{ECHO_GIVE_UP, ECHO_LATE, request_id};
 pub use event::{Event, MessageEvent, MessageKind};

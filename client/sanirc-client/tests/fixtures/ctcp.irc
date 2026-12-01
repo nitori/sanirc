@@ -1,0 +1,48 @@
+# CTCP requests are answered with a NOTICE (VERSION and TIME only when
+# configured), unknown ones aren't, and a flood stops all answers for a
+# while.
+config nick=alice throttle=off ctcp_version=sanirc_0.1_(Linux) ctcp_time=on ctcp_flood=4/10s
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+
+S: :bob!b@h PRIVMSG alice :\x01VERSION\x01
+C: NOTICE bob :\x01VERSION sanirc 0.1 (Linux)\x01
+E: Message CTCP:VERSION bob -> alice:
+S: :bob!b@h PRIVMSG alice :\x01PING 1733012345678\x01
+C: NOTICE bob :\x01PING 1733012345678\x01
+E: Message CTCP:PING bob -> alice: 1733012345678
+# Sent to a channel: answered to the sender.
+S: :bob!b@h PRIVMSG #c :\x01TIME\x01
+C: NOTICE bob :\x01TIME 2026-12-01T01:02:03+01:00\x01
+E: Message CTCP:TIME bob -> #c:
+S: :bob!b@h PRIVMSG alice :\x01CLIENTINFO\x01
+C: NOTICE bob :\x01CLIENTINFO ACTION CLIENTINFO PING TIME VERSION\x01
+E: Message CTCP:CLIENTINFO bob -> alice:
+# The fifth within 10 s: a flood. Shown, but not answered.
+S: :bob!b@h PRIVMSG alice :\x01FINGER\x01
+E: CtcpFlood 10s
+E: Message CTCP:FINGER bob -> alice:
+C!
+S: :carol!c@h PRIVMSG alice :\x01VERSION\x01
+E: Message CTCP:VERSION carol -> alice:
+C!
+# ACTION isn't a request; replies aren't answered either.
+S: :bob!b@h PRIVMSG alice :\x01ACTION waves\x01
+S: :bob!b@h NOTICE alice :\x01VERSION x\x01
+C!
+E: Message ACTION bob -> alice: waves
+E: Message CTCPREPLY:VERSION bob -> alice: x
+T: +10s
+S: :carol!c@h PRIVMSG alice :\x01VERSION\x01
+C: NOTICE carol :\x01VERSION sanirc 0.1 (Linux)\x01
+# Unknown: shown, not answered.
+S: :carol!c@h PRIVMSG alice :\x01FINGER\x01
+E: Message CTCP:VERSION carol -> alice:
+E: Message CTCP:FINGER carol -> alice:
+C!
+# The echo of our own answer (echo-message): not shown again.
+S: :alice!a@h NOTICE carol :\x01VERSION sanirc 0.1 (Linux)\x01
+E!

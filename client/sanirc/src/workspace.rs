@@ -14,11 +14,11 @@ use gpui::{
     prelude::*, px, relative, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
-use sanirc_client::{ClientCommand, Connection, Event, Typing};
+use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
 use sanirc_config::{
-    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, Config, Layout, NetworkEntry, NetworkSession, OsKeyring, Pane,
-    Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore, Secrets, Server, Session, StsPolicies,
-    edit_networks,
+    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config, Layout,
+    NetworkEntry, NetworkSession, OsKeyring, Pane, Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore,
+    Secrets, Server, Session, StsPolicies, VersionReply, edit_networks,
 };
 use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
 use sanirc_net::{TlsMode, TransportEvent};
@@ -86,12 +86,14 @@ const COMMANDS: &[&str] = &[
     "join",
     "me",
     "msg",
+    "nctcp",
     "networks",
     "nick",
     "notice",
     "notify",
     "oper",
     "part",
+    "ping",
     "query",
     "quit",
     "quote",
@@ -569,6 +571,38 @@ impl Workspace {
                 None => {}
             }
         }
+        // CTCP answers change at once, on open connections too.
+        let ctcp = self.ctcp_config();
+        for net in &mut self.networks {
+            net.spec.client.ctcp = ctcp.clone();
+            net.conn.set_ctcp(ctcp.clone());
+        }
+    }
+
+    /// How CTCP requests are answered (`[ctcp]` and `[flood]`).
+    fn ctcp_config(&self) -> CtcpConfig {
+        let s = &self.config.settings;
+        let version = match s.ctcp.version_reply {
+            VersionReply::Full => Some(format!(
+                "sanirc {}.{} ({})",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                env!("CARGO_PKG_VERSION_MINOR"),
+                os_name()
+            )),
+            VersionReply::Minimal => Some("sanirc".into()),
+            VersionReply::NoReply => None,
+        };
+        CtcpConfig {
+            version,
+            clock: s
+                .ctcp
+                .time_reply
+                .then_some(jiff::ZonedDateTime::now as fn() -> jiff::ZonedDateTime),
+            flood_count: CTCP_FLOOD_COUNT.clamp(s.flood.ctcp_count),
+            flood_window: Duration::from_secs(
+                CTCP_FLOOD_SECONDS.clamp(s.flood.ctcp_seconds).into(),
+            ),
+        }
     }
 
     fn networks_hint(&mut self) {
@@ -627,6 +661,7 @@ impl Workspace {
         );
         Some(client.map(|mut client| {
             client.notify = self.config.notify.nicks_for(Some(&entry.name));
+            client.ctcp = self.ctcp_config();
             NetworkSpec {
                 name: Some(entry.name.clone()),
                 servers: entry.servers.clone(),
@@ -644,6 +679,7 @@ impl Workspace {
         let mut client = self.config.networks.adhoc_config(&self.default_nick);
         client.nick = self.default_nick.clone();
         client.notify = self.config.notify.nicks_for(None);
+        client.ctcp = self.ctcp_config();
         NetworkSpec {
             name: None,
             servers: vec![Server {
@@ -2616,25 +2652,25 @@ impl Workspace {
                 ),
                 None => self.push_current(Line::error("/topic needs a channel")),
             },
-            "ctcp" => {
+            // `/ctcp` sends a request, `/nctcp` a reply.
+            "ctcp" | "nctcp" => {
                 let Some(ni) = self.require_net() else { return };
+                let reply = name.eq_ignore_ascii_case("nctcp");
                 let (cmd, cargs) = tail.split_once(' ').unwrap_or((tail, ""));
                 if arg1.is_empty() || cmd.is_empty() {
-                    return self
-                        .push_current(Line::error("Usage: /ctcp <target> <command> [args]"));
+                    let usage = if reply { "nctcp" } else { "ctcp" };
+                    return self.push_current(Line::error(format!(
+                        "Usage: /{usage} <target> <command> [args]"
+                    )));
                 }
-                let cmd = cmd.to_ascii_uppercase();
-                let mut cargs = cargs.trim().to_string();
-                if cmd == "PING" && cargs.is_empty() {
-                    cargs = jiff::Timestamp::now().as_millisecond().to_string();
+                self.send_ctcp(ni, arg1, cmd, cargs.trim(), reply, cx);
+            }
+            "ping" => {
+                let Some(ni) = self.require_net() else { return };
+                if arg1.is_empty() {
+                    return self.push_current(Line::error("Usage: /ping <nick|#channel>"));
                 }
-                let body = if cargs.is_empty() {
-                    cmd
-                } else {
-                    format!("{cmd} {cargs}")
-                };
-                let line = format!("PRIVMSG {arg1} :\x01{body}\x01");
-                self.send(ni, ClientCommand::Raw(line.into_bytes()), cx);
+                self.send_ctcp(ni, arg1, "PING", "", false, cx);
             }
             "quote" | "raw" => {
                 let Some(ni) = self.require_net() else { return };
@@ -2710,6 +2746,45 @@ impl Workspace {
                 let Some(ni) = self.require_net() else { return };
                 self.send_typed(ni, rest, cx);
             }
+        }
+    }
+
+    /// Send a CTCP request (with `reply`: a reply, as a NOTICE). A PING
+    /// without an argument gets a timestamp; its replies show the round trip.
+    fn send_ctcp(
+        &mut self,
+        ni: usize,
+        target: &str,
+        command: &str,
+        args: &str,
+        reply: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let command = command.to_ascii_uppercase();
+        let mut args = args.to_string();
+        if command == "PING" && !reply {
+            if args.is_empty() {
+                args = jiff::Timestamp::now().as_millisecond().to_string();
+            }
+            self.networks[ni].ping_sent(args.clone(), Instant::now());
+        }
+        let body = if args.is_empty() {
+            command.clone()
+        } else {
+            format!("{command} {args}")
+        };
+        let verb = if reply { "NOTICE" } else { "PRIVMSG" };
+        let line = format!("{verb} {target} :\x01{body}\x01");
+        self.send(ni, ClientCommand::Raw(line.into_bytes()), cx);
+        // A request's echo (echo-message) shows it, see the router; a reply's
+        // echo isn't shown, so it is shown here.
+        if reply || !self.networks[ni].conn.state().has_cap("echo-message") {
+            let event = TextEvent::CtcpSent {
+                target: target.to_string(),
+                command,
+                args,
+            };
+            self.push_current(Line::from_event(&self.templates, event));
         }
     }
 
@@ -4805,6 +4880,17 @@ fn default_nick() -> String {
     match nick.chars().next() {
         Some(c) if !c.is_ascii_digit() && c != '-' => nick,
         _ => "sanirc".into(),
+    }
+}
+
+/// The operating system as people name it, for the VERSION reply.
+fn os_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "freebsd" => "FreeBSD",
+        other => other,
     }
 }
 

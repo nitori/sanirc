@@ -9,7 +9,8 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 use crate::secret_store::SecretKind;
 use crate::settings::{
-    BufferSettings, DisplaySettings, InputSettings, LogSettings, SettingsFile, settings_template,
+    BufferSettings, CtcpSettings, DisplaySettings, FloodSettings, InputSettings, LogSettings,
+    SettingsFile, settings_template,
 };
 use crate::{NotifyFile, Paths, SecretsFile, networks_template, parse};
 
@@ -468,6 +469,34 @@ impl TomlDoc {
                 old.send_typing,
                 new.send_typing,
                 d.send_typing,
+            );
+        })
+    }
+
+    /// Write the `[ctcp]` keys that differ, like [`Self::set_display`].
+    pub fn set_ctcp(&mut self, old: &CtcpSettings, new: &CtcpSettings) -> Result<(), String> {
+        let d = CtcpSettings::default();
+        self.edit_table("ctcp", |s| {
+            s.key(
+                "version_reply",
+                old.version_reply != new.version_reply,
+                new.version_reply == d.version_reply,
+                || new.version_reply.name().into(),
+            );
+            s.bool("time_reply", old.time_reply, new.time_reply, d.time_reply);
+        })
+    }
+
+    /// Write the `[flood]` keys that differ, like [`Self::set_display`].
+    pub fn set_flood(&mut self, old: &FloodSettings, new: &FloodSettings) -> Result<(), String> {
+        let d = FloodSettings::default();
+        self.edit_table("flood", |s| {
+            s.int("ctcp_count", old.ctcp_count, new.ctcp_count, d.ctcp_count);
+            s.int(
+                "ctcp_seconds",
+                old.ctcp_seconds,
+                new.ctcp_seconds,
+                d.ctcp_seconds,
             );
         })
     }

@@ -1,0 +1,30 @@
+# Built-in layout of the privacy form ([ctcp] and [flood] in settings.toml).
+# The fields are defined in code: client/sanirc-config/src/forms.rs.
+id = "privacy.edit"
+version = 1
+title = "Privacy"
+
+[[fieldset]]
+label = "Answering CTCP requests"
+
+[[fieldset.item]]
+note = "Anyone on a network can ask your client a few questions (CTCP). Pings and the list of what is answered are always answered; these two are up to you."
+
+[[fieldset.item]]
+field = "version_reply"
+label = "When asked which client you use (VERSION)"
+widget = "radio"
+
+[[fieldset.item]]
+field = "time_reply"
+label = "Tell your local time when asked (TIME)"
+help = "It shows your timezone."
+
+[[fieldset]]
+label = "Flood protection"
+
+[[fieldset.item]]
+row = [
+  { field = "ctcp_count", label = "At most this many CTCP requests", help = "More, and none are answered for the same time." },
+  { field = "ctcp_seconds", label = "Within (seconds)" },
+]

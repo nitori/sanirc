@@ -168,6 +168,8 @@ pub struct ConnectionConfig {
     /// Channels (with optional keys) joined after registration. Bytes, so names
     /// learned from the server in a legacy encoding round-trip exactly.
     pub autojoin: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// How CTCP requests are answered.
+    pub ctcp: crate::CtcpConfig,
 }
 
 impl ConnectionConfig {
@@ -182,6 +184,7 @@ impl ConnectionConfig {
             sasl: None,
             nickserv: None,
             oper: None,
+            ctcp: crate::CtcpConfig::default(),
             notify: Vec::new(),
             wanted_caps: DEFAULT_CAPS.iter().map(|s| s.to_string()).collect(),
             throttle: Some(ThrottleConfig::default()),

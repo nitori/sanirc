@@ -11,20 +11,23 @@ use crate::edit::edit_secrets;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
-    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, DisplaySettings, InputSettings, IntRange,
-    LogSettings, NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget,
-    SCROLLBACK_LINES, ServerNoticeTarget, SettingsFile,
+    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
+    CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
+    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
+    ServerNoticeTarget, SettingsFile, VersionReply,
 };
 
 pub const NETWORK_FORM: &str = "network.edit";
 pub const IDENTITY_FORM: &str = "identity.edit";
 pub const MESSAGES_FORM: &str = "messages.edit";
 pub const LOGGING_FORM: &str = "logging.edit";
+pub const PRIVACY_FORM: &str = "privacy.edit";
 
 const NETWORK_LAYOUT: &str = include_str!("../forms/network.edit.toml");
 const IDENTITY_LAYOUT: &str = include_str!("../forms/identity.edit.toml");
 const MESSAGES_LAYOUT: &str = include_str!("../forms/messages.edit.toml");
 const LOGGING_LAYOUT: &str = include_str!("../forms/logging.edit.toml");
+const PRIVACY_LAYOUT: &str = include_str!("../forms/privacy.edit.toml");
 
 fn no_spaces(v: &Value) -> Result<(), String> {
     if v.as_str().trim().contains(char::is_whitespace) {
@@ -243,15 +246,81 @@ pub fn messages_entry(draft: &Draft, base: &SettingsFile) -> (DisplaySettings, I
 
 /// Chat logs, history and the raw log (`[log]` plus the scrollback keys of
 /// `[display]` in `settings.toml`).
-pub fn logging_contract() -> Contract {
-    let int = |r: IntRange| {
-        FieldDef::int(
-            r.key.rsplit('.').next().unwrap_or(r.key),
-            Some(r.min.into()),
-            Some(r.max.into()),
-        )
-        .constraint(Constraint::NonEmpty)
+/// An integer field for a setting, named after the last part of its key.
+fn int_field(r: IntRange) -> FieldDef {
+    FieldDef::int(
+        r.key.rsplit('.').next().unwrap_or(r.key),
+        Some(r.min.into()),
+        Some(r.max.into()),
+    )
+    .constraint(Constraint::NonEmpty)
+}
+
+/// What others may learn or make us do: `[ctcp]` and `[flood]`.
+pub fn privacy_contract() -> Contract {
+    let version: Vec<(&'static str, &'static str)> = VersionReply::ALL
+        .iter()
+        .map(|&v| {
+            let label = match v {
+                VersionReply::Full => "Name, version and system, e.g. \"sanirc 0.1 (Windows)\"",
+                VersionReply::Minimal => "Only the name: \"sanirc\"",
+                VersionReply::NoReply => "Don't answer",
+            };
+            (v.name(), label)
+        })
+        .collect();
+    Contract::new(
+        PRIVACY_FORM,
+        vec![
+            FieldDef::enumeration("version_reply", &version),
+            FieldDef::bool("time_reply", false),
+            int_field(CTCP_FLOOD_COUNT),
+            int_field(CTCP_FLOOD_SECONDS),
+        ],
+    )
+}
+
+/// The privacy form with its built-in layout.
+pub fn privacy_form() -> Result<Form, Vec<Finding>> {
+    Form::load(privacy_contract(), PRIVACY_LAYOUT)
+}
+
+pub fn privacy_values(s: &SettingsFile) -> Vec<(String, Value)> {
+    let int = |v: u32| Value::Int(v.into());
+    [
+        ("version_reply", Value::str(s.ctcp.version_reply.name())),
+        ("time_reply", Value::Bool(s.ctcp.time_reply)),
+        ("ctcp_count", int(s.flood.ctcp_count)),
+        ("ctcp_seconds", int(s.flood.ctcp_seconds)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v))
+    .collect()
+}
+
+/// The settings a draft of the privacy form describes.
+pub fn privacy_entry(draft: &Draft, base: &SettingsFile) -> (CtcpSettings, FloodSettings) {
+    let int = |field: &str, base: u32| {
+        draft
+            .get(field)
+            .as_int()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(base)
     };
+    let ctcp = CtcpSettings {
+        version_reply: VersionReply::from_name(draft.get("version_reply").as_str())
+            .unwrap_or(base.ctcp.version_reply),
+        time_reply: draft.get("time_reply").as_bool(),
+    };
+    let flood = FloodSettings {
+        ctcp_count: int("ctcp_count", base.flood.ctcp_count),
+        ctcp_seconds: int("ctcp_seconds", base.flood.ctcp_seconds),
+    };
+    (ctcp, flood)
+}
+
+pub fn logging_contract() -> Contract {
+    let int = int_field;
     Contract::new(
         LOGGING_FORM,
         // Fields named after their settings keys (`log.*`, the `display.*`
@@ -665,6 +734,7 @@ mod tests {
             identity_form(),
             messages_form(),
             logging_form(),
+            privacy_form(),
         ] {
             match form {
                 Ok(form) => assert!(form.findings.is_empty(), "{:?}", form.findings),
@@ -753,6 +823,30 @@ encoding = "latin1"
         let entry = network_entry(&draft);
         assert_eq!(entry.servers[0].port(), 6697);
         assert_eq!(entry.login, Login::SaslPlain);
+    }
+
+    #[test]
+    fn privacy_round_trip() {
+        let form = privacy_form().unwrap();
+        let s = SettingsFile {
+            ctcp: CtcpSettings {
+                version_reply: VersionReply::NoReply,
+                time_reply: true,
+            },
+            flood: FloodSettings {
+                ctcp_count: 3,
+                ctcp_seconds: 60,
+            },
+            ..SettingsFile::default()
+        };
+        let mut draft = form.draft(privacy_values(&s));
+        assert!(form.errors(&draft).is_empty());
+        assert_eq!(
+            privacy_entry(&draft, &SettingsFile::default()),
+            (s.ctcp, s.flood)
+        );
+        draft.set("ctcp_count", Value::Int(0));
+        assert!(!form.errors(&draft).is_empty());
     }
 
     #[test]

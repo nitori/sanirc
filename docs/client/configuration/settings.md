@@ -181,10 +181,10 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 ### Flood and privacy
 | Key | Type | Default | Description | Pri |
 |---|---|---|---|---|
-| `flood.ctcp_count` / `flood.ctcp_seconds` | int | 5 / 30 | CTCP flood threshold | P1 |
+| `flood.ctcp_count` / `flood.ctcp_seconds` | int | 5 / 30 | CTCP flood threshold (Settings → Privacy; done) | P1 |
 | `flood.msg_count` / `flood.msg_seconds` | int | 5 / 30 | PM flood threshold | P2 |
-| `ctcp.version_reply` | enum | minimal | full / minimal / none | P1 |
-| `ctcp.time_reply` | bool | false | Answer CTCP TIME | P2 |
+| `ctcp.version_reply` | enum | full | full ("sanirc 0.1 (Windows)") / minimal ("sanirc") / none (Settings → Privacy; done) | P1 |
+| `ctcp.time_reply` | bool | false | Answer CTCP TIME (Settings → Privacy; done) | P2 |
 
 ### DCC
 | Key | Type | Default | Description | Pri |

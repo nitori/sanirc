@@ -60,9 +60,9 @@ Operator commands are listed in [channels](channels.md#operator-actions).
 | `/me <action>` | Action (CTCP ACTION) | P0 |
 | `/notice <target> <text>` | Send a notice | P0 |
 | `/say <text>` | Send text literally, even if it starts with `/` | P1 |
-| `/ctcp <target> <cmd> [args]` | Send a CTCP | P1 |
-| `/nctcp <target> <cmd> [args]` | Send a CTCP reply | P2 |
-| `/ping <target>` | CTCP PING with round-trip time | P1 |
+| `/ctcp <target> <cmd> [args]` | Send a CTCP; done | P1 |
+| `/nctcp <target> <cmd> [args]` | Send a CTCP reply; done | P2 |
+| `/ping <target>` | CTCP PING with round-trip time; done | P1 |
 | `/reply <msgid> <text>` | Threaded reply | P2 |
 | `/typing [active\|paused\|done] [target]` | Manually send a typing notification | P2 |
 | `/wallchops <text>` | Message the channel operators | P2 |

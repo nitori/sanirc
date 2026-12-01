@@ -11,6 +11,7 @@ use sanirc_proto::{Command, IrcKey, LineBuffer, Message, ModeChange, Source, Sts
 
 use crate::command::ClientCommand;
 use crate::config::{ConnectionConfig, SaslMechanism, Security};
+use crate::ctcp::{FloodGuard, Verdict};
 use crate::decode::Decoder;
 use crate::echo::{self, EchoKind, Echoes, Expired};
 use crate::event::{Event, MessageEvent, MessageKind};
@@ -99,6 +100,8 @@ pub struct Connection {
     identify_due: Option<Instant>,
     /// The notify list: MONITOR or ISON polling.
     notify: Notify,
+    /// Notices CTCP floods.
+    ctcp_flood: FloodGuard,
 }
 
 /// IDENTIFY goes out once NickServ has been quiet this long. Sent before
@@ -156,6 +159,7 @@ impl Connection {
             sasl: SaslState::Idle,
             join_keys: HashMap::new(),
             redactor,
+            ctcp_flood: FloodGuard::default(),
             identify_due: None,
             notify,
         }
@@ -169,6 +173,11 @@ impl Connection {
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// Change how CTCP requests are answered, effective at once.
+    pub fn set_ctcp(&mut self, ctcp: crate::CtcpConfig) {
+        self.config.ctcp = ctcp;
     }
 
     pub fn config(&self) -> &ConnectionConfig {
@@ -647,7 +656,7 @@ impl Connection {
                 }
                 "CAP" => self.handle_cap(&msg),
                 "AUTHENTICATE" => self.handle_authenticate(&msg),
-                "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg, answering),
+                "PRIVMSG" | "NOTICE" => self.handle_privmsg(msg, answering, now),
                 // labeled-response: nothing came back for a labeled command.
                 // For a message of ours, not even the echo: refused.
                 "ACK" => {
@@ -1302,7 +1311,7 @@ impl Connection {
     // --------------------------------------------------------------- verbs
 
     /// `answering`: the pending message of ours its label names.
-    fn handle_privmsg(&mut self, msg: Message, answering: Option<u64>) {
+    fn handle_privmsg(&mut self, msg: Message, answering: Option<u64>, now: Instant) {
         let is_notice = msg.command.is("NOTICE");
         let target = param(&msg, 0).to_vec();
         let text = param(&msg, 1);
@@ -1349,6 +1358,16 @@ impl Connection {
             self.events.push_back(Event::Echo { id, time, msgid });
             return;
         }
+        if let MessageKind::Ctcp { command } = &kind
+            && !from_self
+        {
+            self.answer_ctcp(msg.source.as_ref(), command, &body, now);
+        }
+        // The echo of a CTCP reply of ours (an automatic answer, or
+        // `/nctcp`): nothing new to show.
+        if from_self && matches!(kind, MessageKind::CtcpReply { .. }) {
+            return;
+        }
         self.events.push_back(Event::Message(MessageEvent {
             kind,
             source: msg.source,
@@ -1359,6 +1378,39 @@ impl Connection {
             from_self,
             pending: None,
         }));
+    }
+
+    /// Answer a CTCP request from a user (to us or a channel) with a NOTICE,
+    /// through the normal send queue, unless it floods.
+    fn answer_ctcp(
+        &mut self,
+        source: Option<&Source>,
+        command: &[u8],
+        params: &[u8],
+        now: Instant,
+    ) {
+        let Some(src) = source.filter(|s| !s.is_server() && !s.nick().is_empty()) else {
+            return;
+        };
+        if self.phase != Phase::Registered {
+            return;
+        }
+        match self.ctcp_flood.check(&self.config.ctcp, now) {
+            Verdict::Answer => {}
+            Verdict::Flooded => {
+                let pause = self.config.ctcp.flood_window;
+                self.events.push_back(Event::CtcpFlood { pause });
+                return;
+            }
+            Verdict::Quiet => return,
+        }
+        let Some(reply) = self.config.ctcp.reply(command, params) else {
+            return;
+        };
+        let command = String::from_utf8_lossy(command);
+        let text = ctcp::encode(&command, &reply);
+        let msg = Message::new("NOTICE", [src.nick().to_vec(), text]);
+        self.enqueue(msg, false);
     }
 
     fn handle_join(&mut self, msg: Message) {

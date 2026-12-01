@@ -79,6 +79,15 @@ fn main() {
         });
     }
     cfg.notify = args.notify.clone();
+    cfg.ctcp.version = Some(
+        concat!(
+            "sanirc-cli ",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR")
+        )
+        .into(),
+    );
     cfg.autojoin = args
         .join
         .iter()
@@ -233,6 +242,10 @@ fn print_event(ev: &NetEvent, dec: &Decoder, raw: bool, current: &Mutex<Option<V
             Event::Message(m) => print_message(m, dec),
             // Our messages are printed when sent; only trouble is worth a line.
             Event::Echo { .. } | Event::RequestDone { .. } => {}
+            Event::CtcpFlood { pause } => println!(
+                "{ts} ! CTCP flood: not answering CTCP requests for {} s",
+                pause.as_secs()
+            ),
             Event::Typing {
                 source,
                 target,

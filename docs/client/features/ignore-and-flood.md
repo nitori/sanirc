@@ -51,7 +51,7 @@ server-enforced option for private messages.
 
 | Feature | Priority |
 |---|---|
-| **CTCP flood:** more than *N* CTCPs in *T* seconds (default 5 / 30 s) → stop answering CTCPs for a cooldown and warn once | P1 |
+| **CTCP flood:** more than *N* CTCPs in *T* seconds (default 5 / 30 s) → stop answering CTCPs for a cooldown and warn once. Done (see [CTCP](../protocol/ctcp.md#safety)). | P1 |
 | **Private message flood:** more than *N* private messages from different nicks in *T* seconds → stop auto-opening query buffers temporarily and route them to the server buffer, with a warning | P2 |
 | **Invite flood:** rate-limit invite notifications | P2 |
 | **Notification flood:** see [highlights](highlights-and-alerts.md#suppression-rules) | P1 |

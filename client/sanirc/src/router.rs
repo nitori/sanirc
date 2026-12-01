@@ -577,6 +577,13 @@ impl Router<'_> {
             Event::RequestDone { id } => {
                 self.net.requests.remove(&id);
             }
+            Event::CtcpFlood { pause } => {
+                let line = Line::error(format!(
+                    "Too many CTCP requests: none are answered for {} s.",
+                    pause.as_secs()
+                ));
+                self.push(0, line, Activity::Events);
+            }
             Event::Notify {
                 nick,
                 userhost,
@@ -869,6 +876,15 @@ impl Router<'_> {
                 },
                 Activity::Messages,
             ),
+            // Our own (the echo of `/ctcp` or `/ping`): what we sent.
+            MessageKind::Ctcp { command } if m.from_self => (
+                TextEvent::CtcpSent {
+                    target: self.d(&m.target),
+                    command: String::from_utf8_lossy(command).into_owned(),
+                    args: text,
+                },
+                Activity::None,
+            ),
             MessageKind::Ctcp { command } => (
                 TextEvent::CtcpRequest {
                     nick,
@@ -877,6 +893,19 @@ impl Router<'_> {
                 },
                 Activity::Events,
             ),
+            // The answer to a `/ping` of ours: the round trip.
+            MessageKind::CtcpReply { command }
+                if command == b"PING"
+                    && let Some(rtt) = self.net.ping_answered(&text, Instant::now()) =>
+            {
+                (
+                    TextEvent::CtcpPingReply {
+                        nick,
+                        seconds: format!("{:.3}", rtt.as_secs_f64()),
+                    },
+                    Activity::Events,
+                )
+            }
             MessageKind::CtcpReply { command } => (
                 TextEvent::CtcpReply {
                     nick,
@@ -1447,6 +1476,45 @@ mod tests {
         h.typed("WHOIS bob", bi);
         let actions = h.feed(Some(bi), ":srv 318 me bob :End of WHOIS");
         assert_eq!(only_push(&actions).0, 0);
+    }
+
+    #[test]
+    fn ping_round_trip_own_ctcp_and_flood() {
+        let mut h = Harness::new();
+        let bi = h.in_channel();
+        // A reply to our /ping: the round trip; another PING reply: as it is.
+        h.net.ping_sent("1733".into(), Instant::now());
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :\x01PING 1733\x01");
+        let (_, line, _) = only_push(&actions);
+        assert!(matches!(
+            &line.event,
+            Some(TextEvent::CtcpPingReply { nick, .. }) if nick == "bob"
+        ));
+        let actions = h.feed(Some(bi), ":bob!b@h NOTICE me :\x01PING 99\x01");
+        assert!(matches!(
+            only_push(&actions).1.event,
+            Some(TextEvent::CtcpReply { .. })
+        ));
+        // The echo of our own CTCP: what we sent, not a request to us.
+        let actions = h.feed(Some(bi), ":me!u@h PRIVMSG #chan :\x01PING 5\x01");
+        let (buffer, line, level) = only_push(&actions);
+        assert_eq!((buffer, level), (bi, Activity::None));
+        assert!(matches!(line.event, Some(TextEvent::CtcpSent { .. })));
+        // Six requests at once (more than the default 5): a warning in the
+        // server buffer.
+        let flood = ":bob!b@h PRIVMSG me :\x01VERSION\x01\n".repeat(6);
+        let actions = h.feed(Some(bi), &flood);
+        let warnings: Vec<&Line> = actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Push {
+                    buffer: 0, line, ..
+                } if line.kind == LineKind::Error => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].body.text().contains("CTCP"));
     }
 
     #[test]

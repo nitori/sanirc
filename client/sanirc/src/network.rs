@@ -114,6 +114,9 @@ pub struct Network {
     pub requests: std::collections::HashMap<u64, Option<Vec<u8>>>,
     /// The id for the next request.
     pub next_request: u64,
+    /// Our `/ping`s waiting for replies: the argument sent and when. Kept a
+    /// while, since a ping to a channel gets one reply per member.
+    pub pings: Vec<(String, std::time::Instant)>,
     /// Who is typing (`+typing`), by the buffer's folded target.
     pub typing: std::collections::HashMap<Vec<u8>, Vec<Typist>>,
     /// What the notify list knows on this network, by folded nick.
@@ -133,7 +136,30 @@ pub struct Typist {
     pub until: std::time::Instant,
 }
 
+/// Replies to a `/ping` count this long after it was sent.
+const PING_KEPT: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl Network {
+    /// A `/ping` with argument `stamp` was sent at `now`.
+    pub fn ping_sent(&mut self, stamp: String, now: std::time::Instant) {
+        self.pings
+            .retain(|(_, at)| now.duration_since(*at) < PING_KEPT);
+        self.pings.push((stamp, now));
+    }
+
+    /// A CTCP PING reply with `args`: the round trip, if it answers a
+    /// `/ping` of ours.
+    pub fn ping_answered(
+        &self,
+        args: &str,
+        now: std::time::Instant,
+    ) -> Option<std::time::Duration> {
+        self.pings
+            .iter()
+            .find(|(stamp, at)| stamp == args && now.duration_since(*at) < PING_KEPT)
+            .map(|(_, at)| now.duration_since(*at))
+    }
+
     /// Who is typing in the buffer for `target`, still current at `now`.
     pub fn typists(&self, target: &[u8], now: std::time::Instant) -> Vec<&Typist> {
         let key = self.conn.state().casemapping().fold(target);
@@ -221,6 +247,7 @@ impl Network {
             reconnect: None,
             replies: PendingReplies::default(),
             requests: Default::default(),
+            pings: Vec::new(),
             next_request: 1,
             notify: Default::default(),
             typing: Default::default(),
