@@ -9,7 +9,7 @@ pub struct ServerConfig {
     pub name: String,
     /// `NETWORK` in ISUPPORT and the welcome message.
     pub network: String,
-    /// Shown in `002`, `004`, WHOIS, VERSION and INFO: `sanircd-<major>`.
+    /// Shown in `002`, `004`, WHOIS, VERSION and INFO: `sanircd-<major>.<minor>`.
     pub version: String,
     /// Message of the day, one entry per line. Empty: `422 ERR_NOMOTD`.
     pub motd: Vec<String>,
@@ -127,9 +127,15 @@ impl ServerConfig {
         Self {
             name: name.into(),
             network: network.into(),
-            // The major version only: a minor or patch release with a known
+            // Without the patch version: a patch release fixing a known
             // weakness isn't advertised to clients.
-            version: concat!("sanircd-", env!("CARGO_PKG_VERSION_MAJOR")).into(),
+            version: concat!(
+                "sanircd-",
+                env!("CARGO_PKG_VERSION_MAJOR"),
+                ".",
+                env!("CARGO_PKG_VERSION_MINOR")
+            )
+            .into(),
             motd: Vec::new(),
             created_unix,
             limits: Limits::default(),

@@ -492,7 +492,7 @@ async fn main() -> ExitCode {
         let how = if tls { "TLS" } else { "plaintext" };
         log::info!("listening on {addr} ({how})");
     }
-    // The full version only here; clients see the major one.
+    // The full version only here; clients see major.minor.
     log::info!(
         "{} (sanircd {}) ready",
         server.config().name,

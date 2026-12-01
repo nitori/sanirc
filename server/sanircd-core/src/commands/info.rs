@@ -1,8 +1,8 @@
 //! Questions about the server: VERSION, TIME, ADMIN, INFO and HELP.
 //!
-//! The version shown is the major one only (`sanircd-0`, from
-//! `ServerConfig::version`): a minor or patch release with a known weakness
-//! isn't advertised.
+//! The version shown leaves out the patch version (`sanircd-0.1`, from
+//! `ServerConfig::version`): a patch release fixing a known weakness isn't
+//! advertised.
 
 use sanirc_proto::numeric::*;
 

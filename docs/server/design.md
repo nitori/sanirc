@@ -67,9 +67,9 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
   has room. The syntax comes from the HELP table, or from `CommandSpec::usage` for modules' commands.
   Operator commands answer non-operators with `481` before their parameters are looked at, so the syntax only
   reaches those who may use it.
-- **Version policy:** clients only ever see the major version (`sanircd-0`, in `002`, `004`, WHOIS, VERSION
-  and INFO), so a minor or patch release with a known weakness isn't advertised. The full version is only in
-  the server's own log.
+- **Version policy:** clients only ever see major.minor (`sanircd-0.1`, in `002`, `004`, WHOIS, VERSION and
+  INFO), so a patch release fixing a known weakness isn't advertised. The full version is only in the
+  server's own log.
 - Registration timeout, ping timeout, and a per-client send-queue limit: a client that cannot keep up is
   disconnected instead of making the server buffer without bound.
 - Per-IP connection limits and incoming flood limits.
