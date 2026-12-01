@@ -1090,11 +1090,14 @@ fn error_text(text: String) -> Div {
         .child(text)
 }
 
-/// A table cell: fixed width, or a share of the rest.
+/// A table cell: fixed width, or a share of the rest. A flex column, so an
+/// input box in it stretches to the cell's width like it does in a field; as
+/// a plain block the box sometimes kept its content width and collapsed.
 fn cell(width: Option<Pixels>) -> Div {
+    let cell = div().flex().flex_col();
     match width {
-        Some(w) => div().w(w).flex_none(),
-        None => div().flex_1().min_w_0(),
+        Some(w) => cell.w(w).flex_none(),
+        None => cell.flex_1().min_w_0(),
     }
 }
 
