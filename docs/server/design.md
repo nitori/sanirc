@@ -462,6 +462,16 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
 - **Nick protection** (done): someone using a registered nick without being logged in to it is warned and,
   unless they log in or change nick within 30 seconds, renamed to `Guest<n>` (a module timer and
   `force_nick`).
+- **Ghost replacement** (done, in the core): a client coming back while its old connection is still online
+  (the server notices a lost connection only at the ping timeout) gets its nick back.
+  - While CAP negotiation is open, a NICK that is taken by someone logged in to an account gets no 433: the
+    nick waits for registration, when the SASL result is known.
+  - At registration, if the holder is logged in to the same account, its sessions are closed
+    (`QUIT :Ghosted!`) and the new client takes the nick. Otherwise the client gets 433 then and registration
+    waits for another NICK.
+  - Without CAP negotiation, or when the holder isn't logged in, a taken nick is refused at once as before.
+  - The others see a quit and a join. Attaching the new connection to the old user instead (no quit, the
+    channels kept) is later work.
 - **Passwords** are argon2id hashes, computed and checked in jobs.
 - **ChanServ** (done): `/msg ChanServ` REGISTER (logged in and operator or above in the channel; you become
   its founder and get `~`), INFO, ACCESS LIST/ADD/DEL, SET FOUNDER (the old founder stays as admin), DROP and

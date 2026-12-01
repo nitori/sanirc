@@ -1,0 +1,99 @@
+# A client coming back while its ghost is still online: a taken nick waits
+# for registration during CAP negotiation, and a SASL login to the ghost's
+# account replaces the ghost.
+#   AGFsaWNlAGh1bnRlcjIy   \0alice\0hunter22
+#   AGJvYgBodW50ZXIyMg==   \0bob\0hunter22
+config module=services
+connect a 192.0.2.1
+register a alice
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a: JOIN #c
+connect c 192.0.2.3
+register c carol
+c: JOIN #c
+a*
+c*
+
+# The connection is gone, but the server doesn't know yet. The client
+# reconnects: no 433 while negotiating, SASL, then the ghost is replaced.
+connect b 192.0.2.2
+b: CAP LS 302
+b*
+b: CAP REQ sasl
+b< :irc.test CAP * ACK :sasl
+b: NICK alice
+b: USER alice 0 * :Alice
+b!
+b: AUTHENTICATE PLAIN
+b< :irc.test AUTHENTICATE +
+b: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+b< :irc.test 900 alice alice!~alice@192.0.2.2 alice :You are now logged in as alice
+b< :irc.test 903 alice :SASL authentication successful
+b: CAP END
+a< ERROR :Closing Link: 192.0.2.1 (Ghosted!)
+A: closed a
+c< :alice!~alice@192.0.2.1 QUIT :Ghosted!
+c!
+b< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.2
+b~ :irc.test 422 alice :MOTD File is missing
+b!
+b: JOIN #c
+c< :alice!~alice@192.0.2.2 JOIN #c
+b*
+
+# Someone else's account: 433 once negotiation ends, and registration waits
+# for another nick.
+connect d 192.0.2.4
+register d bob
+d: PRIVMSG NickServ :REGISTER hunter22
+J: run
+d*
+connect e 192.0.2.5
+e: CAP REQ sasl
+e*
+e: NICK alice
+e: USER bob 0 * :Bob
+e: AUTHENTICATE PLAIN
+e*
+e: AUTHENTICATE AGJvYgBodW50ZXIyMg==
+J: run
+e< :irc.test 900 alice alice!~bob@192.0.2.5 bob :You are now logged in as bob
+e< :irc.test 903 alice :SASL authentication successful
+e: CAP END
+e< :irc.test 433 * alice :Nickname is already in use
+e!
+b!
+e: NICK bob_
+e< :irc.test 001 bob_ :Welcome to the Test IRC Network bob_!~bob@192.0.2.5
+e*
+
+# Not logged in: 433 at CAP END as well.
+connect f 192.0.2.6
+f: CAP LS 302
+f*
+f: NICK alice
+f: USER alice 0 * :Alice
+f!
+f: CAP END
+f< :irc.test 433 * alice :Nickname is already in use
+f: NICK frank
+f< :irc.test 001 frank :Welcome to the Test IRC Network frank!~alice@192.0.2.6
+f*
+
+# Without CAP negotiation, a taken nick is refused at once.
+connect g 192.0.2.7
+g: NICK alice
+g< :irc.test 433 * alice :Nickname is already in use
+g!
+
+# A holder without an account: refused at once, even while negotiating.
+g: QUIT
+g*
+connect h 192.0.2.8
+h: CAP LS 302
+h*
+h: NICK carol
+h< :irc.test 433 * carol :Nickname is already in use
+h!

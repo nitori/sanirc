@@ -17,6 +17,12 @@ pub fn nick(srv: &mut Server, id: SessionId, p: &[String]) {
     let uid = s.session(id).user;
     match change_nick(s, uid, new) {
         Ok(_) => try_register(srv, id),
+        Err(NickError::InUse) if may_defer(s, id, new) => {
+            // Maybe a ghost of this client: decided at registration, once
+            // SASL is done (see `try_register`).
+            release_nick(s, uid);
+            s.user_mut(uid).nick = Some(new.to_string());
+        }
         Err(NickError::Erroneous) => {
             s.numeric(
                 id,
@@ -31,6 +37,30 @@ pub fn nick(srv: &mut Server, id: SessionId, p: &[String]) {
                 [new.as_str(), "Nickname is already in use"],
             );
         }
+    }
+}
+
+/// Whether a taken nick may wait for registration instead of a 433: the
+/// session is still negotiating CAP (so it may log in with SASL), and the
+/// holder is logged in to an account (so it may be this client's ghost).
+fn may_defer(s: &Core, id: SessionId, nick: &str) -> bool {
+    let session = s.session(id);
+    if !session.cap_negotiating || s.user(session.user).registered {
+        return false;
+    }
+    s.find_nick(nick).is_some_and(|holder| {
+        let h = s.user(holder);
+        h.registered && h.pseudo.is_none() && h.account.is_some()
+    })
+}
+
+/// Free the nick a user holds, if the nick table has it for this user (a
+/// deferred nick isn't in it).
+fn release_nick(s: &mut Core, uid: UserId) {
+    if let Some(old) = &s.user(uid).nick
+        && s.find_nick(old) == Some(uid)
+    {
+        s.nicks.remove(&key(old));
     }
 }
 
@@ -70,9 +100,7 @@ pub fn change_nick(s: &mut Core, uid: UserId, new: &str) -> Result<bool, NickErr
             new: new.to_string(),
         });
     }
-    if let Some(old) = &old {
-        s.nicks.remove(&key(old));
-    }
+    release_nick(s, uid);
     s.nicks.insert(key(new), uid);
     s.user_mut(uid).nick = Some(new.to_string());
     // MONITOR: the old nick is gone, the new one here (a change of case
@@ -140,6 +168,10 @@ pub fn try_register(srv: &mut Server, id: SessionId) {
         return;
     }
     let uid = session.user;
+    if !claim_nick(s, id, uid) {
+        return;
+    }
+    let (session, u) = (s.session(id), s.user(uid));
     // A server ban (K-line), unless the address is exempt.
     let (user, host) = (u.user.clone().unwrap_or_default(), u.host.clone());
     if !session.exempt
@@ -162,3 +194,43 @@ pub fn try_register(srv: &mut Server, id: SessionId) {
     s.monitor_notify(&nick, Some(&prefix));
     s.hooks.push_back(HookCall::Registered { user: uid });
 }
+
+/// Make sure the registering user holds its nick. A nick deferred during
+/// CAP negotiation (see `may_defer`) is still held by someone else: a ghost
+/// logged in to the same account as this (SASL) client is disconnected and
+/// the nick taken over; anyone else keeps it, and this client gets 433 and
+/// has to send another NICK. Whether registration can go on.
+fn claim_nick(s: &mut Core, id: SessionId, uid: UserId) -> bool {
+    let nick = s.user(uid).nick().to_string();
+    let Some(holder) = s.find_nick(&nick) else {
+        // The holder left in the meantime.
+        s.nicks.insert(key(&nick), uid);
+        return true;
+    };
+    if holder == uid {
+        return true;
+    }
+    let (h, u) = (s.user(holder), s.user(uid));
+    let ghost = h.registered
+        && h.pseudo.is_none()
+        && matches!((&h.account, &u.account), (Some(a), Some(b)) if key(a) == key(b));
+    if !ghost {
+        s.user_mut(uid).nick = None;
+        s.numeric(
+            id,
+            ERR_NICKNAMEINUSE,
+            [nick.as_str(), "Nickname is already in use"],
+        );
+        return false;
+    }
+    let text = format!("{} replaced by a new connection", h.prefix());
+    for session in h.sessions.clone() {
+        s.remove_session(session, GHOSTED, Some(GHOSTED));
+    }
+    s.log(text);
+    s.nicks.insert(key(&nick), uid);
+    true
+}
+
+/// The quit reason of a ghost replaced by a returning client.
+const GHOSTED: &str = "Ghosted!";
