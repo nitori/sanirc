@@ -81,6 +81,9 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `testbuffer.rs` | `/testbuffer`: sample lines for checking rendering |
 | `window_state.rs` | `state/window.toml`: restores the window's placement and pane widths on start, tracks them, saves on quit |
 
+The app icon (a white bunny in a speech bubble on orange) is `client/sanirc/assets/carrot.svg`, rendered
+into `carrot.ico`, which `build.rs` embeds into `sanirc.exe` (resource 1, where GPUI looks for the window icon).
+
 ### Server: `server/`
 
 | Crate | Role |
