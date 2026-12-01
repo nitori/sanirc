@@ -7,7 +7,7 @@
 //!                  throttle=off, ping_interval=30s, ping_timeout=120s,
 //!                  sasl=plain:user:pass | sasl=external, sasl_required=true,
 //!                  ctcp_version=name_1.0 (_ = space), ctcp_time=on (fixed clock),
-//!                  ctcp_flood=5/30s
+//!                  ctcp_flood=5/30s, user_modes=+iw, hold_autojoin=on
 //! connect [t]      transport connected; t = tls (default), plain, insecure
 //! closed <reason>  transport closed
 //! S: <line>        server sends a line (\xHH escapes allowed)
@@ -15,7 +15,7 @@
 //! C!               expect nothing more to transmit right now
 //! C*               discard everything pending
 //! X: <cmd> …       client command: join, part, msg, notice, me, topic, nick, quit, raw,
-//!                  request <id> <line>, oper, notify+ <nick>, notify- <nick>,
+//!                  request <id> <line>, oper, autojoin, notify+ <nick>, notify- <nick>,
 //!                  typing <target> <state> (\n allowed)
 //! T: +5s           advance the clock; fire the timer once if due
 //! E: <summary>     next event (raw lines and ServerText skipped unless asked for)
@@ -202,6 +202,8 @@ fn parse_config(spec: &str) -> Result<ConnectionConfig, String> {
                     .collect()
             }
             "throttle" if v == "off" => cfg.throttle = None,
+            "user_modes" => cfg.user_modes = Some(v.into()),
+            "hold_autojoin" if v == "on" => cfg.hold_autojoin = true,
             "sasl" => {
                 let mechanism = match v.split(':').collect::<Vec<_>>().as_slice() {
                     ["plain", user, pass] => SaslMechanism::Plain {
@@ -278,6 +280,7 @@ fn parse_command(spec: &str) -> Result<ClientCommand, String> {
         "quit" => ClientCommand::Quit(opt(rest)),
         "raw" => ClientCommand::Raw(rest.into()),
         "oper" => ClientCommand::Oper,
+        "autojoin" => ClientCommand::Autojoin,
         "notify+" => ClientCommand::NotifyAdd(arg.into()),
         "typing" => ClientCommand::Typing {
             target: arg.into(),

@@ -1201,6 +1201,7 @@ mod tests {
                 log: true,
                 restore_session: None,
                 log_folder: None,
+                connect_commands: Vec::new(),
             };
             let mut net = Network::new(1, spec);
             net.port = 6697;

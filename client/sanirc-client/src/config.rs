@@ -168,6 +168,13 @@ pub struct ConnectionConfig {
     /// Channels (with optional keys) joined after registration. Bytes, so names
     /// learned from the server in a legacy encoding round-trip exactly.
     pub autojoin: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// Hold the auto-join after registration until
+    /// [`ClientCommand::Autojoin`](crate::ClientCommand::Autojoin), so the
+    /// application's connect commands go first.
+    pub hold_autojoin: bool,
+    /// User modes to set once registered, e.g. `+iw` or `-x` (sent as they
+    /// are, before the auto-join).
+    pub user_modes: Option<String>,
     /// How CTCP requests are answered.
     pub ctcp: crate::CtcpConfig,
 }
@@ -192,6 +199,8 @@ impl ConnectionConfig {
             ping_timeout: Duration::from_secs(120),
             fallback_encoding: encoding_rs::WINDOWS_1252,
             autojoin: Vec::new(),
+            hold_autojoin: false,
+            user_modes: None,
         }
     }
 }

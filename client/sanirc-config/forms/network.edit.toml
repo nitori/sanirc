@@ -74,9 +74,26 @@ row = [
 note = "With both set, \"Become operator\" in the Server menu logs in with OPER."
 
 [[page]]
-title = "Channels"
+title = "On connect"
 
 [[page.fieldset]]
+
+[[page.fieldset.item]]
+field = "user_modes"
+label = "User modes"
+placeholder = "+iw"
+width = 12
+help = "Set once connected, e.g. +w for wallops or -x to show your real host."
+
+[[page.fieldset.item]]
+repeat = "connect_commands"
+label = "Commands"
+help = "Run in order once connected (after the MOTD, before joining channels), as typed in the input line. $nick is your nick."
+style = "table"
+add_label = "Add command"
+columns = [
+  { field = "command", label = "Command", placeholder = "/msg HostServ ON" },
+]
 
 [[page.fieldset.item]]
 repeat = "autojoin"

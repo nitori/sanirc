@@ -13,7 +13,8 @@ then just connect.
 | Login method and credentials | P1 | See [registration-and-auth](../protocol/registration-and-auth.md#login-methods). Credentials live in the keyring. |
 | Client certificate | P1 | For SASL EXTERNAL or CertFP. Generate, import, inspect or delete. |
 | Auto-join channels | P1 | A list of channels with optional keys. Kept in order. |
-| Connect commands | P1 | Ordered commands run after registration. |
+| Connect commands | P1 | Ordered commands run after registration. **Done** (the "On connect" tab, with the user modes and the auto-join list; see [registration](../protocol/registration-and-auth.md#post-registration)). |
+| User modes on connect | P2 | E.g. `+iw` or `-x`, set at the end of the MOTD. **Done.** |
 | Fallback encoding | P1 | See [connection](../protocol/connection.md#character-encoding). |
 | Auto-connect on startup | P1 | |
 | Favourite | P2 | Pin to the top of the list, or filter to favourites. |

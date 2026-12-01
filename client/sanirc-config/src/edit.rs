@@ -330,6 +330,13 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
             (!n.autojoin.is_empty()).then(|| inline_array(n.autojoin.iter().map(autojoin_value)));
         set(t, "autojoin", v);
     }
+    if changed!(user_modes) {
+        set(t, "user_modes", opt_str(&n.user_modes));
+    }
+    if changed!(connect_commands) {
+        let v = (!n.connect_commands.is_empty()).then(|| string_array(&n.connect_commands));
+        set(t, "connect_commands", v);
+    }
     if changed!(reconnect) {
         set(t, "reconnect", flag(n.reconnect, true));
     }

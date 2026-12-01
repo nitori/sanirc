@@ -46,6 +46,10 @@ fn channel_name(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn user_modes(v: &Value) -> Result<(), String> {
+    crate::networks::valid_user_modes(v.as_str())
+}
+
 fn encoding_label(v: &Value) -> Result<(), String> {
     let label = v.as_str().trim();
     if !label.is_empty() && encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {
@@ -113,6 +117,11 @@ pub fn network_contract() -> Contract {
                         .constraint(Custom(channel_name)),
                     FieldDef::string("key").constraint(Custom(no_spaces)),
                 ],
+            ),
+            FieldDef::string("user_modes").constraint(Custom(user_modes)),
+            FieldDef::records(
+                "connect_commands",
+                vec![FieldDef::string("command").constraint(NonEmpty)],
             ),
             FieldDef::bool("reconnect", true),
             FieldDef::bool("throttle", true),
@@ -500,6 +509,17 @@ pub fn network_values(entry: &NetworkEntry, secrets: &Secrets) -> Vec<(String, V
         ("oper_password", stored(SecretKind::OperPassword)),
         ("server_password", stored(SecretKind::ServerPassword)),
         ("autojoin", Value::Records(autojoin)),
+        ("user_modes", opt_str(&entry.user_modes)),
+        (
+            "connect_commands",
+            Value::Records(
+                entry
+                    .connect_commands
+                    .iter()
+                    .map(|c| record([("command", Value::str(c))]))
+                    .collect(),
+            ),
+        ),
         ("reconnect", Value::Bool(entry.reconnect)),
         ("throttle", Value::Bool(entry.throttle)),
         ("log", Value::Bool(entry.log)),
@@ -565,6 +585,14 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
         sasl_required: draft.get("sasl_required").as_bool(),
         oper_name: text(draft, "oper_name"),
         autojoin,
+        user_modes: text(draft, "user_modes"),
+        connect_commands: draft
+            .get("connect_commands")
+            .as_records()
+            .iter()
+            .map(|r| cell_text(r, "command"))
+            .filter(|c| !c.is_empty())
+            .collect(),
         reconnect: draft.get("reconnect").as_bool(),
         throttle: draft.get("throttle").as_bool(),
         log: draft.get("log").as_bool(),
@@ -776,6 +804,8 @@ login = "sasl-plain"
 sasl_username = "acct"
 sasl_required = true
 autojoin = ["#one", { channel = "#two", key = "k" }]
+user_modes = "+iw-x"
+connect_commands = ["/msg HostServ ON", "/mode $nick +R"]
 reconnect = false
 throttle = false
 log = false
@@ -799,9 +829,14 @@ encoding = "latin1"
             .set("example", SecretKind::SaslPassword, "pw")
             .unwrap();
         let values = network_values(entry, &Secrets::new(Some(&store), &empty));
-        let draft = form.draft(values);
+        let mut draft = form.draft(values);
         assert!(form.errors(&draft).is_empty(), "{:?}", form.errors(&draft));
         assert_eq!(&network_entry(&draft), entry);
+        assert_eq!(entry.connect_commands.len(), 2);
+        // User modes need signs.
+        draft.set("user_modes", Value::str("iw"));
+        assert_eq!(form.errors(&draft)[0].field, "user_modes");
+        draft.set("user_modes", Value::str("+iw"));
         assert_eq!(
             draft.get("sasl_password"),
             &Value::Secret(SecretEdit::Unchanged { stored: true })

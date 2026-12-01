@@ -85,12 +85,16 @@ The login method is set per network.
    before it completes. Where cloaks or registered-only channels matter, SASL logs in during registration
    instead. Auto-join starts at the end of the MOTD (376/422), once ISUPPORT is known.
 2. **Connect commands.** A per-network ordered list of commands (any client command, e.g. `/mode $nick +x`
-   or `/msg HostServ ON`) runs after registration. **P1**
+   or `/msg HostServ ON`) runs after registration. **P1** **Done** (network settings → On connect): at the
+   end of the MOTD, as if typed in the network's server buffer, `$nick` being the current nick; a line
+   without `/` is sent as it is. The connection holds the auto-join until they've run
+   (`hold_autojoin`, released by `ClientCommand::Autojoin`), so they come before any JOIN.
 3. **Auto-join.** The per-network channel list, with optional keys, is joined in as few `JOIN` lines as the
    line length allows (keyed channels first). **P1**
 4. **Rejoin.** After a reconnect, rejoin the channels that were open, using their stored keys. **P1**
-5. **User modes.** Optionally request `+i` (invisible) and `+w` (wallops) after connecting. **P2**
-   Changing them while connected is done: toggles for `+x` (where the server's `004` lists it) and `+i` in
+5. **User modes.** Optionally request `+i` (invisible) and `+w` (wallops) after connecting. **P2** **Done**
+   as one field per network (On connect → User modes, e.g. `+iw` or `-x`), sent as `MODE <nick> …` at the
+   end of the MOTD, before the connect commands and the auto-join. Changing them while connected is done: toggles for `+x` (where the server's `004` lists it) and `+i` in
    the Server menu, the server buffer's menu and the [status strip](../features/input.md#the-status-strip).
 6. **Own host.** Known from registration on: the `nick!user@host` at the end of `001`, from `900` and `396`,
    later from CHGHOST, so long messages are split for the real prefix before any JOIN. **Done.**

@@ -40,6 +40,9 @@ pub struct NetworkSpec {
     pub restore_session: Option<bool>,
     /// The name logs and history are filed under, if not `name`.
     pub log_folder: Option<String>,
+    /// Commands run once registered, before the auto-join (see
+    /// `ConnectionConfig::hold_autojoin`).
+    pub connect_commands: Vec<String>,
 }
 
 impl NetworkSpec {

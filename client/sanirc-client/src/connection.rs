@@ -98,6 +98,9 @@ pub struct Connection {
     /// When to send the NickServ IDENTIFY: armed at registration, pushed back
     /// by every line from NickServ (see [`NICKSERV_QUIET`]).
     identify_due: Option<Instant>,
+    /// Registered with `hold_autojoin`: the auto-join waits for
+    /// [`ClientCommand::Autojoin`].
+    autojoin_held: bool,
     /// The notify list: MONITOR or ISON polling.
     notify: Notify,
     /// Notices CTCP floods.
@@ -161,6 +164,7 @@ impl Connection {
             redactor,
             ctcp_flood: FloodGuard::default(),
             identify_due: None,
+            autojoin_held: false,
             notify,
         }
     }
@@ -344,6 +348,11 @@ impl Connection {
                 self.quit_requested = true;
                 let params: Vec<Vec<u8>> = reason.map(String::into_bytes).into_iter().collect();
                 self.enqueue(Message::new("QUIT", params), true);
+            }
+            ClientCommand::Autojoin => {
+                if std::mem::take(&mut self.autojoin_held) {
+                    self.autojoin();
+                }
             }
             ClientCommand::Oper => match &self.config.oper {
                 Some(oper) => {
@@ -1219,7 +1228,18 @@ impl Connection {
         if self.config.nickserv.is_some() {
             self.identify_due = Some(now + NICKSERV_FALLBACK);
         }
-        self.autojoin();
+        // The user modes first (a server ignores those set already), then
+        // the channels, unless the application runs its connect commands
+        // in between (`ClientCommand::Autojoin`).
+        if let Some(modes) = self.config.user_modes.clone().filter(|m| !m.is_empty()) {
+            let nick = self.state.nick.clone();
+            self.enqueue(Message::new("MODE", [nick, modes.into_bytes()]), false);
+        }
+        if self.config.hold_autojoin {
+            self.autojoin_held = true;
+        } else {
+            self.autojoin();
+        }
         let monitor = self
             .state
             .isupport

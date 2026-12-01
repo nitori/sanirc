@@ -70,6 +70,10 @@ pub enum ClientCommand {
     /// Log in as an IRC operator with the configured login
     /// ([`ConnectionConfig::oper`](crate::ConnectionConfig::oper)).
     Oper,
+    /// Join the auto-join channels now, if
+    /// [`ConnectionConfig::hold_autojoin`](crate::ConnectionConfig::hold_autojoin)
+    /// held them after registration (once; otherwise nothing).
+    Autojoin,
     /// A raw line typed by the user (`/quote`). Validated before sending.
     Raw(Vec<u8>),
     /// A line typed by the user whose replies the application routes: with

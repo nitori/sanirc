@@ -145,6 +145,12 @@ pub struct NetworkEntry {
     pub oper_name: Option<String>,
     #[serde(default)]
     pub autojoin: Vec<AutoJoin>,
+    /// User modes to set once connected, e.g. `+iw` or `-x`.
+    pub user_modes: Option<String>,
+    /// Commands run once connected (after the MOTD, before the auto-join),
+    /// as typed in the input line; `$nick` is the current nick.
+    #[serde(default)]
+    pub connect_commands: Vec<String>,
     /// Reconnect automatically after an unexpected disconnect.
     #[serde(default = "yes")]
     pub reconnect: bool,
@@ -201,6 +207,11 @@ impl NetworksFile {
             if n.servers.iter().any(|s| s.host.trim().is_empty()) {
                 problems.push(format!("network `{}` has a server without host", n.name));
             }
+            if let Some(modes) = &n.user_modes
+                && let Err(e) = valid_user_modes(modes)
+            {
+                problems.push(format!("network `{}`: user_modes `{modes}`: {e}", n.name));
+            }
         }
         problems
     }
@@ -227,6 +238,8 @@ impl NetworkEntry {
             sasl_required: false,
             oper_name: None,
             autojoin: Vec::new(),
+            user_modes: None,
+            connect_commands: Vec::new(),
             reconnect: true,
             throttle: true,
             log: true,
@@ -328,7 +341,29 @@ impl NetworkEntry {
             .iter()
             .map(|a| (a.channel().into(), a.key().map(Into::into)))
             .collect();
+        cfg.user_modes = self
+            .user_modes
+            .clone()
+            .filter(|m| valid_user_modes(m).is_ok());
+        // The application runs the connect commands, then releases the
+        // auto-join.
+        cfg.hold_autojoin = self.connect_commands.iter().any(|c| !c.trim().is_empty());
         Ok(cfg)
+    }
+}
+
+/// User modes to set: groups of `+` or `-` and letters (`+iw`, `-x+w`).
+pub fn valid_user_modes(modes: &str) -> Result<(), String> {
+    let modes = modes.trim();
+    let groups_ok = modes.starts_with(['+', '-'])
+        && modes
+            .split(['+', '-'])
+            .skip(1)
+            .all(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_alphabetic()));
+    if modes.is_empty() || groups_ok {
+        Ok(())
+    } else {
+        Err("Signs and letters, e.g. +iw or -x+w.".into())
     }
 }
 

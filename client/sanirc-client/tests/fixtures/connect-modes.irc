@@ -1,0 +1,39 @@
+# After the MOTD: the configured user modes, then the auto-join; held for
+# the application's connect commands until it says so.
+config nick=alice throttle=off user_modes=+iw autojoin=#a
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+C: MODE alice +iw
+C: JOIN #a
+C!
+
+# Held: the modes, then nothing until the commands ran.
+config nick=alice throttle=off user_modes=-x autojoin=#a,#b:key hold_autojoin=on
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+C: MODE alice -x
+C!
+X: raw PRIVMSG NickServ :INFO
+C: PRIVMSG NickServ INFO
+X: autojoin
+C: JOIN #b,#a key
+C!
+# Only once.
+X: autojoin
+C!
+
+# Nothing configured: just the auto-join.
+config nick=alice throttle=off autojoin=#a
+connect
+C*
+S: :srv 001 alice :hi
+S: :srv 376 alice :end
+E: Registered alice
+C: JOIN #a
+C!

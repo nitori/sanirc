@@ -42,8 +42,8 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `irc.quit_reason` *(net)* | string | client name | Default QUIT reason | P1 |
 | `irc.part_reason` *(net)* | string | empty | Default PART reason | P1 |
 | `irc.away_reason` | string | "Away" | Default away reason | P1 |
-| `irc.usermode_invisible` *(net)* | bool | false | Request `+i` on connect | P2 |
-| `irc.usermode_wallops` *(net)* | bool | false | Request `+w` on connect | P2 |
+| `user_modes` *(net, networks.toml)* | string | empty | User modes set on connect, e.g. `+iw` or `-x` (replaces the planned `usermode_invisible` / `usermode_wallops`). Done. | P2 |
+| `connect_commands` *(net, networks.toml)* | list | empty | Commands run on connect, before the auto-join. Done. | P1 |
 
 ### Network and connection
 | Key | Type | Default | Description | Pri |

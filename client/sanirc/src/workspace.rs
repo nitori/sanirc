@@ -194,6 +194,9 @@ pub struct Workspace {
     show_menubar: bool,
     /// A multi-line paste waiting for the user's choice.
     paste: Option<Vec<String>>,
+    /// While a network's connect commands run: that network, whose server
+    /// buffer then counts as the current buffer.
+    exec_net: Option<usize>,
     /// Telling others we are typing.
     typing: crate::typing::TypingSender,
     /// When to say `paused`.
@@ -336,6 +339,7 @@ impl Workspace {
             menu: None,
             show_menubar: true,
             paste: None,
+            exec_net: None,
             typing: Default::default(),
             typing_timer: None,
             typing_flush: false,
@@ -678,6 +682,7 @@ impl Workspace {
                 log: entry.log,
                 restore_session: entry.restore_session,
                 log_folder: entry.log_folder.clone(),
+                connect_commands: entry.connect_commands.clone(),
             }
         }))
     }
@@ -700,6 +705,7 @@ impl Workspace {
             log: true,
             restore_session: None,
             log_folder: None,
+            connect_commands: Vec::new(),
         }
     }
 
@@ -714,6 +720,9 @@ impl Workspace {
     }
 
     fn current_net(&self) -> Option<usize> {
+        if let Some(ni) = self.exec_net {
+            return Some(ni);
+        }
         match &self.selected {
             Selection::Status | Selection::Test => None,
             Selection::Buffer { net, .. } => self.net_index(*net),
@@ -722,6 +731,10 @@ impl Workspace {
 
     /// `(network index, buffer index)` of the selected buffer.
     fn current(&self) -> Option<(usize, usize)> {
+        // Connect commands run as if typed in their network's server buffer.
+        if let Some(ni) = self.exec_net {
+            return Some((ni, 0));
+        }
         match &self.selected {
             Selection::Status | Selection::Test => None,
             Selection::Buffer { net, target } => {
@@ -1998,10 +2011,44 @@ impl Workspace {
             }
         }
         for ev in events {
+            let registered = matches!(ev, Event::Registered { .. });
             self.apply_event(ni, ev, cx);
+            if registered {
+                self.run_connect_commands(ni, cx);
+            }
         }
         self.schedule_timer(ni, cx);
         cx.notify();
+    }
+
+    /// Once registered: the network's connect commands, in order, as if typed
+    /// in its server buffer (`$nick` is the current nick; a line without `/`
+    /// is sent as it is), then the auto-join the connection held for them.
+    fn run_connect_commands(&mut self, ni: usize, cx: &mut Context<Self>) {
+        let commands: Vec<String> = self.networks[ni]
+            .spec
+            .connect_commands
+            .iter()
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if !commands.is_empty() {
+            let n = commands.len();
+            let plural = if n == 1 { "" } else { "s" };
+            self.conn_note(ni, &format!("Running {n} connect command{plural}"));
+            let nick = self.networks[ni].decode(&self.networks[ni].conn.state().nick);
+            let outer = self.exec_net.replace(ni);
+            for command in commands {
+                let line = command.replace("$nick", &nick);
+                if line.starts_with('/') {
+                    self.execute(&line, cx);
+                } else {
+                    self.send(ni, ClientCommand::Raw(line.into_bytes()), cx);
+                }
+            }
+            self.exec_net = outer;
+        }
+        self.send(ni, ClientCommand::Autojoin, cx);
     }
 
     fn schedule_timer(&mut self, ni: usize, cx: &mut Context<Self>) {
