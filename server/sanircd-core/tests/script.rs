@@ -200,6 +200,26 @@ fn fixtures() {
     );
 }
 
+/// The harness's leak guard fails a script when a cloaked user's real
+/// address reaches someone else (here: a channel operator typing it into a
+/// ban, which the server can't help, but the guard must notice).
+#[test]
+fn leak_guard_catches_real_hosts() {
+    let script = "\
+config cloak=fixture-key-fixture-key-fixture-key umodes=ix
+connect a 192.0.2.1
+register a alice
+connect b 192.0.2.2
+register b bob
+a: JOIN #c
+b: JOIN #c
+a: MODE #c +b *!*@192.0.2.2
+";
+    let (line, msg) = sanircd_core::testing::run_script(script, &make_module).expect_err("a leak");
+    assert_eq!(line, 8);
+    assert!(msg.contains("bob's real host 192.0.2.2 leaked"), "{msg}");
+}
+
 /// A module that declares whatever it is given.
 struct Declares {
     caps: Vec<CapSpec>,

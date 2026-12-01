@@ -123,9 +123,11 @@ impl Channel {
         self.bans.len() + self.excepts.len() + self.invex.len()
     }
 
-    /// Matches a `+I` entry: gets past `+i` without an invite.
-    pub fn invite_exempt(&self, prefix: &str) -> bool {
-        self.invex.iter().any(|e| e.parsed.matches_prefix(prefix))
+    /// Matches a `+I` entry: gets past `+i` without an invite. `prefixes`
+    /// are the user's [`ban_prefixes`](crate::user::User::ban_prefixes).
+    pub fn invite_exempt(&self, prefixes: &[String]) -> bool {
+        let hit = |e: &ListEntry| prefixes.iter().any(|p| e.parsed.matches_prefix(p));
+        self.invex.iter().any(hit)
     }
 
     pub fn has(&self, flag: u8) -> bool {
@@ -140,9 +142,11 @@ impl Channel {
         self.members.contains_key(&id)
     }
 
-    pub fn is_banned(&self, prefix: &str) -> bool {
-        self.bans.iter().any(|b| b.parsed.matches_prefix(prefix))
-            && !self.excepts.iter().any(|e| e.parsed.matches_prefix(prefix))
+    /// Banned (`+b`) and not excepted (`+e`), with any of the user's
+    /// [`ban_prefixes`](crate::user::User::ban_prefixes).
+    pub fn is_banned(&self, prefixes: &[String]) -> bool {
+        let hit = |e: &ListEntry| prefixes.iter().any(|p| e.parsed.matches_prefix(p));
+        self.bans.iter().any(hit) && !self.excepts.iter().any(hit)
     }
 
     /// `+imnst` plus `k`/`l` and their parameters, as for `324`. The key is

@@ -13,6 +13,10 @@ pub(crate) enum Op {
         key: String,
         password: String,
     },
+    SetCloak {
+        key: String,
+        cloak: bool,
+    },
     DropAccount {
         key: String,
     },
@@ -101,14 +105,15 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
     match op {
         Op::CreateAccount(record) => {
             let n = conn.execute(
-                "INSERT INTO accounts (key, name, password, registered, last_seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (key) DO NOTHING",
+                "INSERT INTO accounts (key, name, password, registered, last_seen, cloak)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (key) DO NOTHING",
                 params![
                     crate::key(&record.name),
                     record.name,
                     record.password,
                     record.registered,
-                    record.last_seen
+                    record.last_seen,
+                    record.cloak
                 ],
             )?;
             if n == 0 {
@@ -119,6 +124,15 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
             let n = conn.execute(
                 "UPDATE accounts SET password = ?2 WHERE key = ?1",
                 params![key, password],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
+            }
+        }
+        Op::SetCloak { key, cloak } => {
+            let n = conn.execute(
+                "UPDATE accounts SET cloak = ?2 WHERE key = ?1",
+                params![key, cloak],
             )?;
             if n == 0 {
                 return Err(StoreError::NotFound);

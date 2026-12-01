@@ -21,6 +21,12 @@ pub struct User {
     pub real_host: String,
     /// The address connected from; `None` for pseudo-users.
     pub ip: Option<IpAddr>,
+    /// User mode `+x`: others see a cloak instead of the real host.
+    pub cloaked: bool,
+    /// The cloaks this user has (with cloaking configured): of its address
+    /// and of its host name (if it has one). Channel bans match both.
+    pub ip_cloak: Option<String>,
+    pub host_cloak: Option<String>,
     /// The account logged into, set by a module (services).
     pub account: Option<String>,
     /// Registration is complete: the user is visible to others.
@@ -60,6 +66,9 @@ impl User {
             real_host: host.clone(),
             host,
             ip: None,
+            cloaked: false,
+            ip_cloak: None,
+            host_cloak: None,
             account: None,
             registered: false,
             away: None,
@@ -89,6 +98,43 @@ impl User {
     /// `nick!user@host`, the source of the user's lines.
     pub fn prefix(&self) -> String {
         format!("{}!{}@{}", self.nick(), self.user(), self.host)
+    }
+
+    /// `+` and the user's mode letters, as in `221`.
+    pub fn mode_letters(&self) -> String {
+        let mut letters = String::from("+");
+        for (on, letter) in [
+            (self.invisible, 'i'),
+            (self.oper.is_some(), 'o'),
+            (self.snotices, 's'),
+            (self.wallops, 'w'),
+            (self.cloaked, 'x'),
+        ] {
+            if on {
+                letters.push(letter);
+            }
+        }
+        letters
+    }
+
+    /// `nick!user@host` with every host the user can be known by: the shown
+    /// one, the real host and address, and each cloak. Channel bans,
+    /// exceptions and invite exceptions match any of them, so a ban on an
+    /// address or a cloak works whatever the user shows.
+    pub fn ban_prefixes(&self) -> Vec<String> {
+        let mut hosts: Vec<String> = vec![self.host.clone(), self.real_host.clone()];
+        hosts.extend(self.ip.map(host_of));
+        hosts.extend(self.ip_cloak.iter().cloned());
+        hosts.extend(self.host_cloak.iter().cloned());
+        let mut seen = Vec::new();
+        for h in hosts {
+            if !seen.contains(&h) {
+                seen.push(h);
+            }
+        }
+        seen.into_iter()
+            .map(|h| format!("{}!{}@{h}", self.nick(), self.user()))
+            .collect()
     }
 
     /// Whether a strict `user@host` mask (K-line, operator host) matches

@@ -71,7 +71,7 @@ fn deliver(srv: &mut Server, id: SessionId, p: &[String], kind: Kind) {
     let uid = s.session(id).user;
     let now = s.now.instant;
     s.user_mut(uid).last_active = now;
-    let prefix = s.user(uid).prefix();
+    let masks = s.user(uid).ban_prefixes();
     let max = s.config.limits.max_targets;
     for (i, target) in items(targets).enumerate() {
         if i >= max {
@@ -91,7 +91,7 @@ fn deliver(srv: &mut Server, id: SessionId, p: &[String], kind: Kind) {
             let ranks = ch.ranks(uid);
             let voiced = ranks.is_some_and(|r| r.at_least(VOICE));
             let outside = ranks.is_none() && ch.has(modes::NO_EXTERNAL);
-            let muted = !voiced && (ch.has(modes::MODERATED) || ch.is_banned(&prefix));
+            let muted = !voiced && (ch.has(modes::MODERATED) || ch.is_banned(&masks));
             let name = ch.name.clone();
             if outside || muted {
                 if errors {

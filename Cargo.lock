@@ -5505,9 +5505,11 @@ name = "sanircd-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "hmac 0.12.1",
  "password-hash",
  "sanirc-proto",
  "sanircd-core",
+ "sha2 0.10.9",
 ]
 
 [[package]]

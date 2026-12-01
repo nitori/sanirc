@@ -255,9 +255,16 @@ impl Server {
     pub fn connected(&mut self, id: SessionId, ip: IpAddr, tls: bool, now: Time) {
         self.core.now = now;
         let user = self.core.new_user(host_of(ip));
+        // The connect modes apply from the very start, and the cloak with
+        // them: the real host is never what others see first.
+        let modes = self.core.config.connections.user_modes;
+        let cloaking = self.core.config.cloak.is_some();
         let u = self.core.user_mut(user);
         u.sessions.push(id);
         u.ip = Some(ip);
+        u.invisible = modes.invisible;
+        u.cloaked = modes.cloaked && cloaking;
+        self.core.refresh_host(user);
         let mut session = Session::new(id, user, ip, tls, now.instant);
         let limits = &self.core.config.connections;
         session.exempt = limits.exempt.iter().any(|e| e.matches(&ip.to_string()));
@@ -292,9 +299,8 @@ impl Server {
         let uid = session.user;
         match name.as_deref().and_then(crate::names::host_name) {
             Some(host) => {
-                let u = self.core.user_mut(uid);
-                u.real_host = host.clone();
-                u.host = host;
+                self.core.user_mut(uid).real_host = host;
+                self.core.refresh_host(uid);
                 self.core.notice_to(id, "*** Found your hostname");
             }
             None => self

@@ -87,6 +87,49 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
   disconnected instead of making the server buffer without bound.
 - Per-IP connection limits and incoming flood limits.
 
+### Host cloaking
+
+Done. Others see a cloak instead of a user's address or host name, while bans keep working.
+
+- **Connect modes** (`[connections] user_modes`, default `+ix`): every connection has them the moment it
+  exists, before NICK, USER or CAP, and its cloak is computed in the same step. So the real host is never
+  what anyone sees first, whatever happens later (a host name lookup, a SASL login, a ghost replacement).
+  After the MOTD the client is told: `MODE alice +ix`, and `396 alice <cloak> :is now your displayed host`.
+  These only report what applied from the first line.
+- **Cloaks** (`cloak.rs`) are keyed hashes: HMAC-SHA256 with the `[cloak] key`, 40 bits per segment as 8
+  base32 characters. The same input always gives the same cloak; without the key nobody can compute one (a
+  plain hash of all 2³² IPv4 addresses could simply be looked up). The server refuses to start with `x` in
+  `user_modes` and no key; `sanircd --gen-cloak-key` makes one.
+  - **IPv4:** `S(/32).S(/24).S(/16).ip`, e.g. `k3x9q2ab.mf7ttq2z.a2b3c4d5.ip`, so `*.mf7ttq2z.a2b3c4d5.ip` bans
+    the /24 and `*.a2b3c4d5.ip` the /16.
+  - **IPv6:** `S(/64):S(/48):S(/32):ip` (privacy addresses change within a /64).
+  - **Host names** keep their domain: `foo.bar.example.net` → `S(name).example.net`, with three labels kept
+    under a two-label suffix from our own list (`example.co.uk`), and at least one label always hashed
+    (`mybouncer.net` → `S(name).net`). The list is ours so cloaks don't change with a dependency update.
+  - Logging in doesn't change the host: no account-based cloaks (`user/<account>` elsewhere). Hosts that
+    aren't derived from the connection would be vhosts, later.
+- **The shown host** is decided in one place (`Core::refresh_host`): with `+x` the host name's cloak, else
+  the address's; without `+x` the real host. Everything that can change it goes through that function (the
+  connection, the lookup's answer, `MODE ±x`, `SET CLOAK`). Before registration it just applies; after, it
+  goes out as `CHGHOST` (or a quit and rejoin without the capability) and the user gets `396`.
+- **Opting out:** `MODE <nick> -x` shows the real host (e.g. a bouncer on one's own domain); `+x` brings the
+  cloak back. For an account, `NickServ SET CLOAK OFF|ON` (saved; INFO shows it to the account's users) turns
+  it off for everyone logged in to it, and on every later login. With SASL that is before registration, so
+  such a user is never shown cloaked; a late IDENTIFY changes the host once.
+- **Bans see through cloaks:** `+b`, `+e` and `+I` match the user by every host it can be known by: the shown
+  host, the real host and address, and both cloaks (address, host name). A ban on an address works on a
+  cloaked user, a ban on a cloak on one showing the real host. K-lines and operator hosts match the real
+  host and address. Channel masks with a `/` are only ranges when an address comes before it.
+- **Who sees the real host:** the user and operators, in WHOIS (`378 … :is connecting from *@<host> <ip>`,
+  when it adds something), and operators in server notices. `004` lists `x` only with cloaking configured;
+  without it `+x` is an unknown flag.
+- **Tests:** the script harness fails any line that shows a cloaked user's real host or address to anyone but
+  them or an operator, in every fixture with cloaking on.
+- **Later, attaching a returning connection to its ghost** (instead of replacing it) must follow the same
+  rule: the existing user keeps its modes, the new connection brings none, only what depends on the
+  connection is recomputed, and a `CHGHOST` goes out only when the result really differs (usually it does:
+  a new address after a router restart).
+
 ### Channels
 
 Channels are created by joining them and disappear when the last member leaves. A registered channel's
@@ -469,7 +512,8 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
 - **Accounts in the data model.** Every user has an optional account, set only by modules (`set_account`).
   WHOIS (`330`), `account-tag`, `account-notify` and `extended-join` show it.
 - **NickServ** (done): `/msg NickServ` REGISTER (the nick becomes the account), IDENTIFY, LOGOUT, INFO,
-  SET PASSWORD, DROP, GHOST (disconnects someone else on your account's nick: `QUIT :Ghosted!`) and HELP. The
+  SET PASSWORD, SET CLOAK (see [Host cloaking](#host-cloaking)), DROP, GHOST (disconnects someone else on your
+  account's nick: `QUIT :Ghosted!`) and HELP. The
   IRCv3 `REGISTER` command (`draft/account-registration`, value `before-connect`) shares the same flow:
   the account is the nick, no email.
 - **Nick protection** (done): someone using a registered nick without being logged in to it is warned and,
@@ -484,7 +528,7 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
     waits for another NICK.
   - Without CAP negotiation, or when the holder isn't logged in, a taken nick is refused at once as before.
   - The others see a quit and a join. Attaching the new connection to the old user instead (no quit, the
-    channels kept) is later work.
+    channels kept) is later work; see [Host cloaking](#host-cloaking) for the rule it must follow.
 - **Passwords** are argon2id hashes, computed and checked in jobs.
 - **ChanServ** (done): `/msg ChanServ` REGISTER (logged in and operator or above in the channel; you become
   its founder and get `~`), INFO, ACCESS LIST/ADD/DEL, SET FOUNDER (the old founder stays as admin), DROP and
@@ -591,8 +635,8 @@ The core has been restructured for modules: users and sessions are separate, han
 client-only tags relayed as they are on PRIVMSG, NOTICE and `TAGMSG`; no `CLIENTTAGDENY`), `echo-message`,
 `multi-prefix`, `cap-notify`, `extended-join`, `away-notify`, `userhost-in-names`, `setname` (`NAMELEN`,
 default 150), `invite-notify` (to members who could have sent the invite: `%` and up in `+i` channels) and
-`chghost` (with the quit-and-rejoin fallback for clients without it; `Ctx::set_userhost`, unused until vhosts
-or cloaking exist), `batch` and `labeled-response` (what a command sends back to its sender is labeled after
+`chghost` (with the quit-and-rejoin fallback for clients without it; used by [host cloaking](#host-cloaking),
+and `Ctx::set_userhost` for vhosts later), `batch` and `labeled-response` (what a command sends back to its sender is labeled after
 the command ran: `ACK`, one tagged line, or a `labeled-response` batch; a command that answers through a job
 hands the label to the job), plus `account-notify` and `account-tag`. Standard replies (`FAIL`) are used by the
 commands specced with them (`REGISTER`, `SETNAME`); `batch` has no other users yet (no `chathistory`,

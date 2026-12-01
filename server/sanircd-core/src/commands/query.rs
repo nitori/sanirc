@@ -11,7 +11,7 @@ use crate::names::{is_channel, truncate};
 use crate::rank::Ranks;
 use crate::reply::{MAX_LINE, pack};
 use crate::server::{Server, SessionId};
-use crate::user::User;
+use crate::user::{User, host_of};
 
 pub fn away(srv: &mut Server, id: SessionId, p: &[String]) {
     let s = &mut srv.core;
@@ -176,6 +176,13 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
     };
     let idle = idle.to_string();
     let signon = u.signon.to_string();
+    // The real host and address: for the user themselves and operators,
+    // when `311` doesn't show them already.
+    let may_see = t == uid || s.user(uid).oper.is_some();
+    let real =
+        u.ip.map(host_of)
+            .filter(|ip| may_see && (u.host != u.real_host || u.real_host != *ip));
+    let real = real.map(|ip| format!("is connecting from *@{} {ip}", u.real_host));
     let server = s.config.name.clone();
     let info = s.config.version.clone();
 
@@ -191,6 +198,9 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
     );
     if oper {
         s.numeric(id, RPL_WHOISOPERATOR, [nick.as_str(), "is an IRC operator"]);
+    }
+    if let Some(real) = real {
+        s.numeric(id, RPL_WHOISHOST, [nick.as_str(), real.as_str()]);
     }
     if secure {
         s.numeric(

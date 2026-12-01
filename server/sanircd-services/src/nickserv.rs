@@ -26,8 +26,8 @@ const HELP: &[(&str, &str, &str)] = &[
     ),
     (
         "SET",
-        "SET PASSWORD <new password>",
-        "Change your password (logged in).",
+        "SET PASSWORD <new password> | SET CLOAK ON|OFF",
+        "Change your password, or whether your host is cloaked (logged in).",
     ),
     (
         "DROP",
@@ -152,11 +152,19 @@ impl Services {
         } else {
             utc_date(account.last_seen)
         };
-        let lines = [
+        let mut lines = vec![
             format!("Account: {}", account.name),
             format!("Registered: {}", utc_date(account.registered)),
             format!("Last seen: {last_seen}"),
         ];
+        // Settings: only for the account's own users.
+        if self
+            .account_of(user)
+            .is_some_and(|a| casefold(a) == casefold(&account.name))
+        {
+            let cloak = if account.cloak { "on" } else { "off" };
+            lines.push(format!("Cloak: {cloak}"));
+        }
         for line in lines {
             notice(ctx, user, &line);
         }
@@ -166,6 +174,9 @@ impl Services {
         let [option, new] = args else {
             return syntax(ctx, user, "SET");
         };
+        if option.eq_ignore_ascii_case("CLOAK") {
+            return self.ns_set_cloak(ctx, user, new);
+        }
         if !option.eq_ignore_ascii_case("PASSWORD") {
             return syntax(ctx, user, "SET");
         }
@@ -185,6 +196,63 @@ impl Services {
             let hash = password::hash(&new, cost);
             Outcome::PasswordSet(store.set_password(&target, &hash).map(|()| hash))
         });
+    }
+
+    /// `SET CLOAK ON|OFF`: saved first, then applied to everyone logged in
+    /// to the account (user mode `+x`).
+    fn ns_set_cloak(&mut self, ctx: &mut Ctx, user: UserId, value: &str) {
+        let cloak = match value.to_ascii_uppercase().as_str() {
+            "ON" => true,
+            "OFF" => false,
+            _ => return syntax(ctx, user, "SET"),
+        };
+        let Some(name) = self.account_of(user).map(String::from) else {
+            return notice(ctx, user, "You must be logged in to change that.");
+        };
+        let store = self.store.clone();
+        let target = name.clone();
+        let pending = Pending::SetCloak { user, name, cloak };
+        self.spawn(ctx, pending, move || {
+            Outcome::Stored(store.set_cloak(&target, cloak))
+        });
+    }
+
+    pub(crate) fn cloak_set(
+        &mut self,
+        ctx: &mut Ctx,
+        user: UserId,
+        name: &str,
+        cloak: bool,
+        result: Result<(), StoreError>,
+    ) {
+        if let Err(e) = result {
+            ctx.log(format!("NickServ: SET CLOAK for {name} failed: {e}"));
+            if ctx.user(user).is_some() {
+                notice(ctx, user, "That didn't work. Please try again later.");
+            }
+            return;
+        }
+        if let Some(account) = self.accounts.get_mut(name) {
+            account.cloak = cloak;
+        }
+        let mut users: Vec<UserId> = self
+            .logged_in
+            .iter()
+            .filter(|(_, a)| casefold(a) == casefold(name))
+            .map(|(u, _)| *u)
+            .collect();
+        users.sort_unstable();
+        for u in users {
+            ctx.set_cloaked(u, cloak);
+        }
+        if ctx.user(user).is_some() {
+            let text = if cloak {
+                "Your host is hidden behind a cloak when you log in."
+            } else {
+                "Your real host is shown when you log in."
+            };
+            notice(ctx, user, text);
+        }
     }
 
     pub(crate) fn password_set(

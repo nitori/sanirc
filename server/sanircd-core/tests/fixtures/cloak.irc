@@ -1,0 +1,150 @@
+# Host cloaks (user mode +x): connections start with +ix, the cloak applies
+# from the first line anyone sees, the client is told after the MOTD. The
+# harness fails any line that shows a cloaked user's real host to others.
+#   192.0.2.1     btz2sqlp.n34eks32.5ecbfek3.ip
+#   192.0.2.2     5g5n3xwu.n34eks32.5ecbfek3.ip   (same /24 and /16)
+#   192.0.2.3     vf6v3sgr.n34eks32.5ecbfek3.ip
+#   198.51.100.7  onhm7d3m.jxopjdry.ap52fo5o.ip
+#   2001:db8::5   juemlenh:mkrsuaym:2qwxzqks:ip
+config cloak=fixture-key-fixture-key-fixture-key umodes=ix oper=admin:pw:*@203.0.113.9
+connect a 192.0.2.1
+a: NICK alice
+a: USER alice 0 * :Alice
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip
+a< :irc.test 002 alice :Your host is irc.test, running version sanircd-test
+a< :irc.test 003 alice :This server was created 2027-01-15 08:00:00 UTC
+a< :irc.test 004 alice irc.test sanircd-test ioswx Iabehiklmnoqstv Iabehkloqv
+a~ :irc.test 422 alice :MOTD File is missing
+a< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip MODE alice +ix
+a< :irc.test 396 alice btz2sqlp.n34eks32.5ecbfek3.ip :is now your displayed host
+a!
+a: MODE alice
+a< :irc.test 221 alice :+ix
+# The user themselves sees the real host in WHOIS.
+a: WHOIS alice
+a< :irc.test 311 alice alice ~alice btz2sqlp.n34eks32.5ecbfek3.ip * :Alice
+a< :irc.test 312 alice alice irc.test :sanircd-test
+a< :irc.test 378 alice alice :is connecting from *@192.0.2.1 192.0.2.1
+a*
+
+connect b 192.0.2.2
+register b bob
+connect c 198.51.100.7
+c: CAP REQ chghost
+c: NICK carol
+c: USER carol 0 * :carol
+c: CAP END
+c~ :irc.test 396 carol onhm7d3m.jxopjdry.ap52fo5o.ip :is now your displayed host
+connect o 203.0.113.9
+register o oscar
+o: OPER admin pw
+J: run
+o*
+a: JOIN #c
+b: JOIN #c
+c: JOIN #c
+a*
+b*
+c*
+# Others see the cloak; only operators see the real host.
+b: WHOIS alice
+b< :irc.test 311 bob alice ~alice btz2sqlp.n34eks32.5ecbfek3.ip * :Alice
+b< :irc.test 319 bob alice :@#c
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b~ :irc.test 318 bob alice :End of /WHOIS list
+o: WHOIS alice
+o< :irc.test 311 oscar alice ~alice btz2sqlp.n34eks32.5ecbfek3.ip * :Alice
+o< :irc.test 319 oscar alice :@#c
+o< :irc.test 312 oscar alice irc.test :sanircd-test
+o< :irc.test 378 oscar alice :is connecting from *@192.0.2.1 192.0.2.1
+o*
+b: WHO #c
+b< :irc.test 352 bob #c ~alice btz2sqlp.n34eks32.5ecbfek3.ip irc.test alice H@ :0 Alice
+b< :irc.test 352 bob #c ~bob 5g5n3xwu.n34eks32.5ecbfek3.ip irc.test bob H :0 bob
+b< :irc.test 352 bob #c ~carol onhm7d3m.jxopjdry.ap52fo5o.ip irc.test carol H :0 carol
+b< :irc.test 315 bob #c :End of WHO list
+
+# -x shows the real host: CHGHOST with the capability, otherwise a quit and
+# rejoin; the user gets the MODE line and 396. +x brings the cloak back.
+a: MODE alice -x
+a< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip MODE alice -x
+a< :irc.test 396 alice 192.0.2.1 :is now your displayed host
+a!
+b< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip QUIT :Changing host
+b< :alice!~alice@192.0.2.1 JOIN #c
+b< :irc.test MODE #c +o alice
+c< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip CHGHOST ~alice 192.0.2.1
+a: MODE alice +x
+a< :alice!~alice@192.0.2.1 MODE alice +x
+a< :irc.test 396 alice btz2sqlp.n34eks32.5ecbfek3.ip :is now your displayed host
+c< :alice!~alice@192.0.2.1 CHGHOST ~alice btz2sqlp.n34eks32.5ecbfek3.ip
+b*
+
+# Bans see through cloaks: on the cloak, on part of it (the /24), on the
+# address (set by an operator, who may know it).
+a: MODE #c +b *!*@5g5n3xwu.n34eks32.5ecbfek3.ip
+b: PART #c
+a*
+b*
+c*
+b: JOIN #c
+b< :irc.test 474 bob #c :Cannot join channel (+b)
+a: MODE #c -b+b *!*@5g5n3xwu.n34eks32.5ecbfek3.ip *!*@*.n34eks32.5ecbfek3.ip
+a*
+c*
+b: JOIN #c
+b< :irc.test 474 bob #c :Cannot join channel (+b)
+a: MODE #c -b *!*@*.n34eks32.5ecbfek3.ip
+a*
+c*
+o: JOIN #c
+c: PART #c
+a*
+o*
+c*
+o: MODE #c +b *!*@192.0.2.0/24
+a*
+o*
+b: JOIN #c
+b< :irc.test 474 bob #c :Cannot join channel (+b)
+# Not banned: carol, elsewhere.
+c: JOIN #c
+c~ :irc.test 366 carol #c :End of /NAMES list
+
+# x without cloaking is unknown; IPv6 cloaks.
+config umodes=ix
+connect a 192.0.2.1
+register a alice
+a: MODE alice +x
+a< :irc.test 501 alice :Unknown MODE flag
+a: MODE alice
+a< :irc.test 221 alice :+i
+config cloak=fixture-key-fixture-key-fixture-key umodes=x
+connect d 2001:db8::5
+register d dave
+d: WHOIS dave
+d< :irc.test 311 dave dave ~dave juemlenh:mkrsuaym:2qwxzqks:ip * :dave
+d< :irc.test 312 dave dave irc.test :sanircd-test
+d< :irc.test 378 dave dave :is connecting from *@2001:db8::5 2001:db8::5
+
+# A host name's cloak keeps the domain; bans on the name and the address
+# still match.
+config cloak=fixture-key-fixture-key-fixture-key umodes=ix resolve=5
+connect a 192.0.2.1
+a*
+dns a host-1.example.org
+register a alice
+a: JOIN #h
+a*
+connect e 198.51.100.7
+e*
+e: NICK erin
+e: USER erin 0 * :Erin
+dns e dsl-7.isp.example
+e< :irc.test NOTICE erin :*** Found your hostname
+e< :irc.test 001 erin :Welcome to the Test IRC Network erin!~erin@bchqdu53.isp.example
+e*
+a: MODE #h +b *!*@*.isp.example
+a*
+e: JOIN #h
+e< :irc.test 474 erin #h :Cannot join channel (+b)

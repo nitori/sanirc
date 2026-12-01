@@ -85,15 +85,16 @@ Main modules in the GUI app (`client/sanirc/src/`):
 
 | Crate | Role |
 |---|---|
-| `sanircd-core` | Sans-IO server (`Server`): users and sessions (separate), nicks, channels, the command, rank and mode tables, events rendered per session (`Core::deliver`), the capability registry and CAP negotiation, the module API (`Module` hooks, `Ctx`, pseudo-users, jobs), operators (OPER, KILL, WALLOPS, REHASH through a reloader the binary gives, DIE, channel override, server notices), argon2 passwords (`password`), replies, timers. Tested with scripts in `tests/fixtures/*.irc`; load benchmark in `examples/load.rs`. |
+| `sanircd-core` | Sans-IO server (`Server`): users and sessions (separate), nicks, channels, the command, rank and mode tables, events rendered per session (`Core::deliver`), the capability registry and CAP negotiation, the module API (`Module` hooks, `Ctx`, pseudo-users, jobs), operators (OPER, KILL, WALLOPS, REHASH through a reloader the binary gives, DIE, channel override, server notices), connect modes and host cloaking (`cloak`, `refresh_host`), host name lookups through the driver, argon2 passwords (`password`), replies, timers. Tested with scripts in `tests/fixtures/*.irc`; load benchmark in `examples/load.rs`. |
 | `sanircd-net` | Tokio driver: plaintext and TLS listeners (rustls, ring; PEM certificate files), one task per connection (TLS handshake, framing, UTF-8 check, length limits, fakelag, send queue), the core task, jobs on the blocking pool, host name lookups (hickory-resolver, confirmed forward), shutdown. |
 | `sanircd-store` | Durable state for services (accounts, registered channels, access lists, bans) and K-lines: SQLite on a writer thread (group commit), a snapshot loaded before listening, confirmed writes called from jobs. |
-| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), passwords hashed with the core's `password` module. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
+| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SET CLOAK, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), passwords hashed with the core's `password` module. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
 | `sanircd-config` | `sanircd.toml`: settings with defaults, strict parsing (unknown keys are errors, with line numbers), MOTD from a file or inline text, paths relative to the file. |
 | `sanircd` | The server binary: reads `sanircd.toml` from the working directory (or `--config`; see `sanircd.example.toml`), flags override single settings (`--listen`, `--tls-listen`, `--tls-cert`, `--tls-key`, `--db`, …), logging to stderr (`--log-level`, `$SANIRCD_LOG`, `[log] level`), Ctrl-C shuts down. `--hash-password` makes an `[[oper]]` password hash. |
 
 Run it locally with `cargo run -p sanircd` (settings: copy `sanircd.example.toml` to `sanircd.toml`, which git
-ignores) and connect with
+ignores, and put a key from `cargo run -p sanircd -- --gen-cloak-key` under `[cloak] key`; without one the
+server won't start while cloaked hosts are on) and connect with
 `cargo run -p sanirc-cli -- 127.0.0.1 --plain --nick alice --join '#test'`. For TLS on 6697, make a self-signed
 certificate where sanircd runs (`openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes
 -days 365 -subj /CN=localhost -keyout sanircd-key.pem -out sanircd-cert.pem`) and connect with `--insecure`

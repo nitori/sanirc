@@ -94,8 +94,11 @@ pub const CHANNEL_MODES: &[ModeDef] = &[
 /// Modes a new channel gets.
 pub const DEFAULT_MODES: &[u8] = &[NO_EXTERNAL, TOPIC_LOCK];
 
-/// User modes: only invisible so far.
-pub const USER_MODES: &str = "iosw";
+/// User modes, as `004` lists them: invisible, operator, server notices,
+/// wallops; and `x` (cloaked host) when cloaking is configured.
+pub fn user_modes(cloaking: bool) -> &'static str {
+    if cloaking { "ioswx" } else { "iosw" }
+}
 
 pub fn by_letter(letter: u8) -> Option<&'static ModeDef> {
     CHANNEL_MODES.iter().find(|m| m.letter == letter)

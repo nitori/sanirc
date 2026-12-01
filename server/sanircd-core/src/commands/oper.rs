@@ -21,15 +21,22 @@ pub(super) fn require_oper(s: &mut Core, id: SessionId) -> bool {
     false
 }
 
-/// `nick (~user@host)`, for notices.
+/// `nick (~user@host)` with the real host, and the address if that's a
+/// name (`nick (~user@name) [ip]`), for notices to operators.
 pub(super) fn who(s: &Core, id: SessionId) -> String {
     let u = s.user_of(id);
-    format!(
+    let mut text = format!(
         "{} ({}@{})",
         u.nick(),
         u.user.as_deref().unwrap_or("*"),
-        u.host
-    )
+        u.real_host
+    );
+    if let Some(ip) = u.ip.map(crate::user::host_of)
+        && ip != u.real_host
+    {
+        text.push_str(&format!(" [{ip}]"));
+    }
+    text
 }
 
 /// `OPER <name> <password>`: an entry with that name and a host mask

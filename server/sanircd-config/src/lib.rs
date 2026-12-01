@@ -26,6 +26,7 @@ pub struct Config {
     pub motd: Option<MotdSection>,
     pub limits: LimitsSection,
     pub connections: ConnectionsSection,
+    pub cloak: CloakSection,
     pub admin: AdminSection,
     pub services: ServicesSection,
     pub log: LogSection,
@@ -151,6 +152,48 @@ pub struct ConnectionsSection {
     pub resolve_hosts: bool,
     /// Seconds registration waits for that lookup.
     pub resolve_timeout: u64,
+    /// User modes every connection starts with: `i` (invisible) and `x`
+    /// (cloaked host, needs a `[cloak] key`), e.g. `+ix`.
+    pub user_modes: String,
+}
+
+impl ConnectionsSection {
+    /// `user_modes` as (invisible, cloaked); `None` if it has other letters.
+    pub fn modes(&self) -> Option<(bool, bool)> {
+        let letters = self
+            .user_modes
+            .strip_prefix('+')
+            .unwrap_or(&self.user_modes);
+        let (mut invisible, mut cloaked) = (false, false);
+        for letter in letters.chars() {
+            match letter {
+                'i' => invisible = true,
+                'x' => cloaked = true,
+                _ => return None,
+            }
+        }
+        Some((invisible, cloaked))
+    }
+}
+
+/// `[cloak]`: how hosts are cloaked (user mode `+x`).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CloakSection {
+    /// The secret the cloaks are made with (at least 30 characters). Without
+    /// it there is no cloaking. Changing it changes every cloak.
+    pub key: Option<String>,
+    /// The last label of address cloaks.
+    pub ip_suffix: String,
+}
+
+impl Default for CloakSection {
+    fn default() -> Self {
+        Self {
+            key: None,
+            ip_suffix: "ip".into(),
+        }
+    }
 }
 
 impl Default for ConnectionsSection {
@@ -162,6 +205,7 @@ impl Default for ConnectionsSection {
             exempt: vec!["127.0.0.1".into(), "::1".into()],
             resolve_hosts: true,
             resolve_timeout: 5,
+            user_modes: "+ix".into(),
         }
     }
 }
@@ -305,6 +349,13 @@ impl Config {
         if !(1..=30).contains(&conn.resolve_timeout) {
             return Err("[connections] resolve_timeout must be 1 to 30 seconds".into());
         }
+        if conn.modes().is_none() {
+            return Err(format!(
+                "[connections] user_modes {:?}: only i (invisible) and x (cloaked host)",
+                conn.user_modes
+            ));
+        }
+        self.check_cloak()?;
         if self.services.max_failed_logins == 0 {
             return Err("services.max_failed_logins must be at least 1".into());
         }
@@ -329,6 +380,42 @@ impl Config {
                     "[[oper]] {name:?}: host mask {mask:?} needs a user part, e.g. \"*@{mask}\""
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Why the server can't start with this config's cloaking: `x` in
+    /// `user_modes` without a `[cloak] key`. (Not a parse error, so a config
+    /// without a key can still be read and checked.)
+    pub fn cloak_problem(&self) -> Option<String> {
+        let cloaked = self.connections.modes().is_some_and(|(_, x)| x);
+        (cloaked && self.cloak.key.is_none()).then(|| {
+            "[connections] user_modes has x (cloaked hosts), which needs a [cloak] key: \
+             make one with `sanircd --gen-cloak-key`, or remove the x"
+                .to_string()
+        })
+    }
+
+    /// `[cloak]`: a long enough key if there is one, a suffix that is one
+    /// host label.
+    fn check_cloak(&self) -> Result<(), String> {
+        let c = &self.cloak;
+        if c.key.as_ref().is_some_and(|k| k.chars().count() < 30) {
+            return Err(
+                "[cloak] key must be at least 30 characters (`sanircd --gen-cloak-key` makes one)"
+                    .into(),
+            );
+        }
+        let label = |s: &str| {
+            !s.is_empty()
+                && !s.starts_with('-')
+                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        };
+        if !label(&c.ip_suffix) {
+            return Err(format!(
+                "[cloak] ip_suffix {:?}: letters, digits and hyphens",
+                c.ip_suffix
+            ));
         }
         Ok(())
     }
@@ -421,6 +508,30 @@ mod tests {
         assert!(err.message.contains("ping_interval"), "{err}");
         let err = Config::parse("[tls]\ncert = \"c.pem\"\n").unwrap_err();
         assert!(err.message.contains("key"), "{err}");
+    }
+
+    #[test]
+    fn cloaking() {
+        // The defaults want cloaked hosts, which need a key to start.
+        let config = Config::parse("").unwrap();
+        assert_eq!(config.connections.modes(), Some((true, true)));
+        assert!(config.cloak_problem().unwrap().contains("--gen-cloak-key"));
+        let config = Config::parse("[connections]\nuser_modes = \"+i\"\n").unwrap();
+        assert_eq!(config.cloak_problem(), None);
+        let key = "k".repeat(30);
+        let config = Config::parse(&format!("[cloak]\nkey = \"{key}\"\n")).unwrap();
+        assert_eq!(config.cloak_problem(), None);
+        assert_eq!(config.cloak.ip_suffix, "ip");
+
+        let bad = [
+            "[connections]\nuser_modes = \"+iw\"\n",
+            "[cloak]\nkey = \"short\"\n",
+            "[cloak]\nip_suffix = \"i.p\"\n",
+            "[cloak]\naccount = \"user/{account}\"\n",
+        ];
+        for text in bad {
+            assert!(Config::parse(text).is_err(), "{text}");
+        }
     }
 
     #[test]

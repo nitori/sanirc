@@ -30,6 +30,8 @@ pub struct AccountRecord {
     pub registered: i64,
     /// Unix seconds.
     pub last_seen: i64,
+    /// Its users get their host cloaked (user mode `+x`) when they log in.
+    pub cloak: bool,
 }
 
 /// A channel topic.
@@ -186,6 +188,14 @@ impl Store {
         self.call(Op::SetPassword {
             key: key(name),
             password: password.to_owned(),
+        })
+    }
+
+    /// Blocks until committed. `Err(NotFound)` if no such account.
+    pub fn set_cloak(&self, name: &str, cloak: bool) -> Result<(), StoreError> {
+        self.call(Op::SetCloak {
+            key: key(name),
+            cloak,
         })
     }
 

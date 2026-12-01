@@ -53,7 +53,6 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
         );
         return;
     }
-    let prefix = user.prefix();
 
     // A new channel: a module (ChanServ) may know it as registered and give
     // its saved topic, modes and bans, which apply to this first joiner too.
@@ -70,9 +69,10 @@ fn join_one(srv: &mut Server, id: SessionId, uid: UserId, name: &str, given_key:
     }
 
     let s = &mut srv.core;
+    let masks = s.user(uid).ban_prefixes();
     let ch = &s.channels[&k];
-    let invited = ch.invites.contains(&uid) || ch.invite_exempt(&prefix);
-    let refusal = if ch.is_banned(&prefix) {
+    let invited = ch.invites.contains(&uid) || ch.invite_exempt(&masks);
+    let refusal = if ch.is_banned(&masks) {
         Some((ERR_BANNEDFROMCHAN, "Cannot join channel (+b)"))
     } else if ch.has(modes::INVITE_ONLY) && !invited {
         Some((ERR_INVITEONLYCHAN, "Cannot join channel (+i)"))
@@ -452,11 +452,12 @@ pub fn knock(srv: &mut Server, id: SessionId, p: &[String]) {
     };
     let name = ch.name.clone();
     let prefix = s.user(uid).prefix();
+    let masks = s.user(uid).ban_prefixes();
     let refusal = if ch.is_member(uid) {
         Some((ERR_KNOCKONCHAN, "You're already on that channel"))
     } else if !ch.has(modes::INVITE_ONLY) {
         Some((ERR_CHANOPEN, "Channel is open"))
-    } else if ch.is_banned(&prefix) {
+    } else if ch.is_banned(&masks) {
         Some((ERR_BANNEDFROMCHAN, "Cannot knock: you are banned"))
     } else {
         None

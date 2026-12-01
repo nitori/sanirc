@@ -431,9 +431,19 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Turn the user's cloak (user mode `+x`) on or off, e.g. from an
+    /// account's setting. After registration the user's sessions get the
+    /// MODE line and the host changes; before, it just applies. Nothing
+    /// without cloaking.
+    pub fn set_cloaked(&mut self, user: UserId, on: bool) {
+        self.core.set_cloaked(user, on);
+    }
+
     /// Change a user's user name (as shown, e.g. with `~`) and host, e.g.
     /// for a vhost. Clients see `CHGHOST`, or a quit and rejoin without
     /// `chghost`. `false` if either value can't be part of a hostmask.
+    /// The host is set as given: the next cloak change (`+x`/`-x`) replaces
+    /// it, as vhosts aren't part of the shown-host rules yet.
     pub fn set_userhost(&mut self, user: UserId, username: &str, host: &str) -> bool {
         self.core.change_userhost(user, username, host)
     }

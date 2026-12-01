@@ -8,10 +8,11 @@ use std::time::{Duration, SystemTime};
 
 use clap::Parser;
 use sanircd_config::{Config, MotdSection, TlsSection};
+use sanircd_core::cloak::Cloaker;
 use sanircd_core::password::{self, HashCost};
 use sanircd_core::{
-    AdminInfo, BanChange, BanStore, ConnectionLimits, HostMask, Kline, Limits, Mask, OperConfig,
-    Reload, Reloader, Server, ServerConfig,
+    AdminInfo, BanChange, BanStore, ConnectModes, ConnectionLimits, HostMask, Kline, Limits, Mask,
+    OperConfig, Reload, Reloader, Server, ServerConfig,
 };
 use sanircd_services::{Services, ServicesConfig};
 use sanircd_store::{KlineRecord, Store};
@@ -25,6 +26,9 @@ struct Args {
     /// entry's password) and exit.
     #[arg(long)]
     hash_password: bool,
+    /// Print a random key for [cloak] key and exit.
+    #[arg(long)]
+    gen_cloak_key: bool,
     /// The config file. Default: sanircd.toml in the working directory, if
     /// there is one (otherwise the defaults are used).
     #[arg(long)]
@@ -222,7 +226,11 @@ fn connections(config: &Config) -> Result<ConnectionLimits, String> {
         .map(|e| HostMask::parse(e))
         .collect::<Result<_, _>>()
         .map_err(|e| format!("[connections] exempt: {e}"))?;
+    let (invisible, cloaked) = c
+        .modes()
+        .ok_or_else(|| format!("[connections] user_modes {:?}", c.user_modes))?;
     Ok(ConnectionLimits {
+        user_modes: ConnectModes { invisible, cloaked },
         per_ip: c.per_ip,
         per_ip_per_minute: c.per_ip_per_minute,
         ipv6_prefix: c.ipv6_prefix,
@@ -287,10 +295,14 @@ fn reloader(args: Args, startup: Config) -> Reloader {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         apply_flags(&mut fresh, &args, &dir);
         let motd = fresh.motd_lines().map_err(|e| e.to_string())?;
+        if let Some(problem) = fresh.cloak_problem() {
+            return Err(problem);
+        }
         let restart_needed = [
             ("[server]", fresh.server != startup.server),
             ("[listen]", fresh.listen != startup.listen),
             ("[tls]", fresh.tls != startup.tls),
+            ("[cloak]", fresh.cloak != startup.cloak),
             ("[services]", fresh.services != startup.services),
             ("[log]", fresh.log != startup.log),
         ]
@@ -383,6 +395,10 @@ async fn main() -> ExitCode {
     if args.hash_password {
         return hash_password();
     }
+    if args.gen_cloak_key {
+        println!("{}", sanircd_core::cloak::generate_key());
+        return ExitCode::SUCCESS;
+    }
     // Before logging starts: its level may come from the file.
     let (mut config, config_path) = match load_config(&args) {
         Ok(loaded) => loaded,
@@ -412,6 +428,10 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if let Some(problem) = config.cloak_problem() {
+        log::error!("{problem}");
+        return ExitCode::FAILURE;
+    }
     // A bad certificate stops the start before anything else happens.
     let Some((tls_addrs, tls)) = tls_setup(&config, &dir) else {
         return ExitCode::FAILURE;
@@ -427,6 +447,11 @@ async fn main() -> ExitCode {
     server_config.motd = motd;
     server_config.limits = limits(&config);
     server_config.admin = admin(&config);
+    server_config.cloak = config
+        .cloak
+        .key
+        .as_deref()
+        .map(|key| Cloaker::new(key, &config.cloak.ip_suffix));
     match (opers(&config), connections(&config)) {
         (Ok(opers), Ok(limits)) => {
             server_config.opers = opers;

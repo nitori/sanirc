@@ -11,6 +11,10 @@
 //!                    per_ip, per_minute, ipv6_prefix, exempt=ip,cidr,…;
 //!                    resolve=<seconds> looks up host names (answered with
 //!                    `dns`), registration waiting up to that long;
+//!                    cloak=<key> turns cloaking on, umodes=ix sets the modes
+//!                    connections start with. With cloaking, a line showing
+//!                    a cloaked user's real host to anyone but them or an
+//!                    operator fails the script;
 //!                    whowas, monitor; admin=location|organisation|email;
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
@@ -104,6 +108,10 @@ pub struct Harness {
     jobs: VecDeque<(JobId, Job)>,
     /// Sessions whose host name lookup was asked for and not answered.
     lookups: HashSet<SessionId>,
+    /// Real hosts shown to others while cloaked (see `check_leak`).
+    leaks: Vec<String>,
+    /// Users whose real host was shown on purpose (`-x`) at some point.
+    exposed: HashSet<crate::server::UserId>,
     /// The server asked to be shut down (`DIE`), with this reason.
     pub shutdown_requested: Option<String>,
 }
@@ -147,6 +155,18 @@ impl Harness {
                     };
                 }
                 "per_minute" => config.connections.per_ip_per_minute = num()?,
+                // cloak=<key>: cloaking, with the `ip` suffix.
+                "cloak" => config.cloak = Some(crate::cloak::Cloaker::new(v, "ip")),
+                // umodes=ix: user modes every connection starts with.
+                "umodes" => {
+                    for letter in v.chars() {
+                        match letter {
+                            'i' => config.connections.user_modes.invisible = true,
+                            'x' => config.connections.user_modes.cloaked = true,
+                            _ => return Err(format!("umodes: unknown {letter:?}")),
+                        }
+                    }
+                }
                 // resolve=<seconds>: look up host names, with this timeout.
                 "resolve" => {
                     config.connections.resolve_hosts = true;
@@ -202,6 +222,8 @@ impl Harness {
             closed: HashSet::new(),
             jobs: VecDeque::new(),
             lookups: HashSet::new(),
+            leaks: Vec::new(),
+            exposed: HashSet::new(),
             shutdown_requested: None,
         }
     }
@@ -226,6 +248,7 @@ impl Harness {
                 Output::Send { to, line } => {
                     let text = String::from_utf8(line.to_vec()).expect("UTF-8 out");
                     let text = text.strip_suffix("\r\n").expect("CRLF").to_string();
+                    self.check_leak(to, &text);
                     self.received.entry(to).or_default().push_back(text);
                 }
                 Output::Close { session } => {
@@ -260,6 +283,50 @@ impl Harness {
 
     /// Run one script directive (anything but `config`).
     pub fn step(&mut self, line: &str) -> Result<(), String> {
+        self.step_inner(line)?;
+        match self.leaks.drain(..).next() {
+            Some(leak) => Err(leak),
+            None => Ok(()),
+        }
+    }
+
+    /// A line to `to` that shows another user's real host or address while
+    /// others are meant to see a cloak: noted as a leak (the recipient being
+    /// that user or an operator is fine).
+    fn check_leak(&mut self, to: SessionId, line: &str) {
+        let core = &self.server.core;
+        let Some(recipient) = core.sessions.get(&to).map(|s| s.user) else {
+            return;
+        };
+        if core.users[&recipient].oper.is_some() {
+            return;
+        }
+        for u in core.users.values() {
+            // Shown on purpose (`-x`) once: public from then on, e.g. in the
+            // CHGHOST back to the cloak.
+            if u.registered && u.host == u.real_host {
+                self.exposed.insert(u.id);
+            }
+            if u.id == recipient || self.exposed.contains(&u.id) || u.host == u.real_host {
+                continue;
+            }
+            let ip = u.ip.map(crate::user::host_of);
+            let shown = [Some(&u.real_host), ip.as_ref()];
+            if let Some(secret) = shown
+                .into_iter()
+                .flatten()
+                .find(|s| line.contains(s.as_str()))
+            {
+                self.leaks.push(format!(
+                    "{}'s real host {secret} leaked to session {}: {line}",
+                    u.nick(),
+                    to.0
+                ));
+            }
+        }
+    }
+
+    fn step_inner(&mut self, line: &str) -> Result<(), String> {
         let mut words = line.split_whitespace();
         match words.next().unwrap_or_default() {
             "connect" => {

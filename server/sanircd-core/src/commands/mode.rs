@@ -64,23 +64,14 @@ fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
         return;
     }
     let Some(modestr) = p.get(1) else {
-        let u = s.user(uid);
-        let mut current = String::from("+");
-        for (on, letter) in [
-            (u.invisible, 'i'),
-            (u.oper.is_some(), 'o'),
-            (u.snotices, 's'),
-            (u.wallops, 'w'),
-        ] {
-            if on {
-                current.push(letter);
-            }
-        }
+        let current = s.user(uid).mode_letters();
         s.numeric(id, RPL_UMODEIS, [current]);
         return;
     };
     let mut out = ModeLine::default();
     let mut unknown = false;
+    let mut host_changes = false;
+    let cloaking = s.config.cloak.is_some();
     for change in parse_user_modes(modestr.as_bytes()) {
         if change.mode == b'i' {
             if s.user(uid).invisible != change.set {
@@ -113,6 +104,14 @@ fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
                     out.push(set, b'w', None);
                 }
             }
+            // The cloak; the host changes after the MODE line went out.
+            (b'x', set) if cloaking => {
+                if u.cloaked != set {
+                    u.cloaked = set;
+                    out.push(set, b'x', None);
+                    host_changes = true;
+                }
+            }
             _ => unknown = true,
         }
     }
@@ -123,6 +122,9 @@ fn user_mode(s: &mut Core, id: SessionId, p: &[String]) {
         let event = s.event_from(uid, "MODE", [me, out.letters]);
         let to = s.sessions_of([uid]);
         s.deliver(&event, to);
+    }
+    if host_changes {
+        s.refresh_host(uid);
     }
 }
 

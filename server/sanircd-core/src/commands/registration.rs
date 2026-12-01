@@ -193,9 +193,33 @@ pub fn try_register(srv: &mut Server, id: SessionId) {
     let text = format!("{} registered", s.user(uid).prefix());
     s.log(text);
     s.welcome(id);
+    report_modes(s, uid);
     let (nick, prefix) = (s.user(uid).nick().to_string(), s.user(uid).prefix());
     s.monitor_notify(&nick, Some(&prefix));
     s.hooks.push_back(HookCall::Registered { user: uid });
+}
+
+/// After the welcome burst: the user modes the connection has had from the
+/// start (`MODE alice +ix`), and the cloaked host (`396`). Both only report
+/// what applied already.
+fn report_modes(s: &mut Core, uid: UserId) {
+    let u = s.user(uid);
+    let (nick, letters) = (u.nick().to_string(), u.mode_letters());
+    let hidden = (u.host != u.real_host).then(|| u.host.clone());
+    let to = s.sessions_of([uid]);
+    if letters.len() > 1 {
+        let event = s.event_from(uid, "MODE", [nick, letters]);
+        s.deliver(&event, to.clone());
+    }
+    if let Some(host) = hidden {
+        for session in to {
+            s.numeric(
+                session,
+                RPL_VISIBLEHOST,
+                [host.as_str(), "is now your displayed host"],
+            );
+        }
+    }
 }
 
 /// Make sure the registering user holds its nick. A nick deferred during

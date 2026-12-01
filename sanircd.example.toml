@@ -88,6 +88,25 @@ Be nice. Have fun.
 #resolve_hosts = true
 ## Seconds registration waits for the lookup before going on with the address.
 #resolve_timeout = 5
+## User modes every connection has from the start: i (invisible: not found by
+## WHO with wildcards or channel lists from outside) and x (a cloaked host,
+## which needs a [cloak] key). Users can change their own with /mode.
+#user_modes = "+ix"
+
+## Cloaked hosts (user mode +x): others see a cloak instead of the address or
+## host name, made with a secret key, so the same address always gives the
+## same cloak and channel bans still work (also on parts of it: the last
+## segments stand for the /24 and /16). Operators and the user see the real
+## host in WHOIS. Users turn it off with /mode <nick> -x, or for their account
+## with /msg NickServ SET CLOAK OFF.
+[cloak]
+## The secret (at least 30 characters). Required while user_modes has x; make
+## one with `sanircd --gen-cloak-key`. Keep it secret: with it, cloaks of
+## addresses can be worked out. Changing it changes every cloak (and makes
+## bans on cloaks useless).
+#key = ""
+## The last label of address cloaks: k3x9q2ab.mf7ttq2z.a2b3c4d5.ip
+#ip_suffix = "ip"
 
 ## What /ADMIN shows: who runs this server. All optional; without any,
 ## ADMIN says there's no information.

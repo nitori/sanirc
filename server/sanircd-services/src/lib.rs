@@ -101,6 +101,11 @@ enum Pending {
         user: UserId,
         name: String,
     },
+    SetCloak {
+        user: UserId,
+        name: String,
+        cloak: bool,
+    },
     Drop {
         session: SessionId,
         user: UserId,
@@ -220,6 +225,7 @@ impl Services {
                 password: password::hash(&password, cost),
                 registered: now,
                 last_seen: now,
+                cloak: true,
             };
             Outcome::Registered(store.create_account(record.clone()).map(|()| record))
         });
@@ -252,12 +258,20 @@ impl Services {
     }
 
     /// Log `user` in to account `name`: account-notify, `900` to the
-    /// session that asked.
+    /// session that asked. An account that doesn't want a cloak (SET CLOAK
+    /// OFF) turns `+x` off; with SASL that's before registration, so the
+    /// user is never shown cloaked.
     fn log_in(&mut self, ctx: &mut Ctx, session: SessionId, user: UserId, name: &str) {
+        if ctx.user(user).is_none() {
+            return;
+        }
+        if self.accounts.get(name).is_some_and(|a| !a.cloak) {
+            ctx.set_cloaked(user, false);
+        }
+        ctx.set_account(user, Some(name));
         let Some(info) = ctx.user(user) else {
             return;
         };
-        ctx.set_account(user, Some(name));
         let mask = format!("{}!{}@{}", info.nick, info.user, info.host);
         let text = format!("You are now logged in as {name}");
         ctx.numeric(session, RPL_LOGGEDIN, [mask.as_str(), name, text.as_str()]);
@@ -454,6 +468,9 @@ impl Module for Services {
                 },
                 Outcome::Dropped(result),
             ) => self.dropped(ctx, session, user, &name, result),
+            (Pending::SetCloak { user, name, cloak }, Outcome::Stored(result)) => {
+                self.cloak_set(ctx, user, &name, cloak, result);
+            }
             (pending, Outcome::Stored(result)) => self.chan_stored(ctx, pending, result),
             _ => {}
         }

@@ -1,0 +1,141 @@
+# Cloaks and accounts: logging in doesn't change the host; NickServ SET
+# CLOAK OFF shows an account's real host (with SASL from the first line, a
+# late login changes it once). The harness fails any line that shows a
+# cloaked user's real host to others.
+#   192.0.2.1     btz2sqlp.n34eks32.5ecbfek3.ip
+#   192.0.2.2     5g5n3xwu.n34eks32.5ecbfek3.ip
+#   192.0.2.3     vf6v3sgr.n34eks32.5ecbfek3.ip
+#   AGFsaWNlAGh1bnRlcjIy   \0alice\0hunter22
+config module=services cloak=fixture-key-fixture-key-fixture-key umodes=ix
+connect b 192.0.2.2
+b: CAP REQ chghost
+b: NICK bob
+b: USER bob 0 * :bob
+b: CAP END
+b: JOIN #c
+b*
+connect a 192.0.2.1
+register a alice
+a: JOIN #c
+a*
+b*
+
+# Registering logs in; the host stays.
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a< :irc.test 900 alice alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip alice :You are now logged in as alice
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Account alice registered. You are now logged in.
+b!
+a: QUIT
+b*
+
+# SET CLOAK OFF: the real host from now on, for everyone on the account.
+connect c 192.0.2.3
+c: CAP REQ sasl
+c*
+c: NICK alice
+c: USER alice 0 * :Alice
+c: AUTHENTICATE PLAIN
+c*
+c: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+c< :irc.test 900 alice alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip alice :You are now logged in as alice
+c< :irc.test 903 alice :SASL authentication successful
+c: CAP END
+c~ :irc.test 422 alice :MOTD File is missing
+c< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip MODE alice +ix
+c< :irc.test 396 alice vf6v3sgr.n34eks32.5ecbfek3.ip :is now your displayed host
+c: JOIN #c
+b< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip JOIN #c
+c*
+c: PRIVMSG NickServ :SET CLOAK OFF
+J: run
+c< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip MODE alice -x
+c< :irc.test 396 alice 192.0.2.3 :is now your displayed host
+c< :NickServ!NickServ@services.irc.test NOTICE alice :Your real host is shown when you log in.
+b< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip CHGHOST ~alice 192.0.2.3
+b!
+c: PRIVMSG NickServ :INFO
+c~ :NickServ!NickServ@services.irc.test NOTICE alice :Cloak: off
+c: QUIT
+b*
+
+# With SASL the opt-out applies before registration: never cloaked.
+connect d 192.0.2.1
+d: CAP REQ sasl
+d*
+d: NICK alice
+d: USER alice 0 * :Alice
+d: AUTHENTICATE PLAIN
+d*
+d: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+d< :irc.test 900 alice alice!~alice@192.0.2.1 alice :You are now logged in as alice
+d< :irc.test 903 alice :SASL authentication successful
+d: CAP END
+d< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.1
+d~ :irc.test 422 alice :MOTD File is missing
+d< :alice!~alice@192.0.2.1 MODE alice +i
+d!
+d: QUIT
+d*
+
+# A late IDENTIFY with the opt-out: one change, cloak to real host.
+connect e 192.0.2.3
+register e eve
+e: JOIN #c
+e*
+b*
+e: PRIVMSG NickServ :IDENTIFY alice hunter22
+J: run
+e< :eve!~eve@vf6v3sgr.n34eks32.5ecbfek3.ip MODE eve -x
+e< :irc.test 396 eve 192.0.2.3 :is now your displayed host
+e< :irc.test 900 eve eve!~eve@192.0.2.3 alice :You are now logged in as alice
+e*
+b< :eve!~eve@vf6v3sgr.n34eks32.5ecbfek3.ip CHGHOST ~eve 192.0.2.3
+b!
+# SET CLOAK ON: the cloak again.
+e: PRIVMSG NickServ :SET CLOAK ON
+J: run
+e< :eve!~eve@192.0.2.3 MODE eve +x
+e< :irc.test 396 eve vf6v3sgr.n34eks32.5ecbfek3.ip :is now your displayed host
+e< :NickServ!NickServ@services.irc.test NOTICE eve :Your host is hidden behind a cloak when you log in.
+b< :eve!~eve@192.0.2.3 CHGHOST ~eve vf6v3sgr.n34eks32.5ecbfek3.ip
+b!
+# Logging out changes nothing.
+e: PRIVMSG NickServ :LOGOUT
+e*
+b!
+e: QUIT
+b*
+
+# A ghost replaced by its returning client, cloaked: the old cloak quits,
+# the new one joins, no real address anywhere.
+connect g 192.0.2.1
+g: CAP REQ sasl
+g: NICK alice
+g: USER alice 0 * :Alice
+g: AUTHENTICATE PLAIN
+g: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+g: CAP END
+g: JOIN #c
+g*
+b< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip JOIN #c
+connect h 192.0.2.3
+h: CAP REQ sasl
+h: NICK alice
+h: USER alice 0 * :Alice
+h: AUTHENTICATE PLAIN
+h: AUTHENTICATE AGFsaWNlAGh1bnRlcjIy
+J: run
+h*
+h: CAP END
+g< ERROR :Closing Link: btz2sqlp.n34eks32.5ecbfek3.ip (Ghosted!)
+A: closed g
+b< :alice!~alice@btz2sqlp.n34eks32.5ecbfek3.ip QUIT :Ghosted!
+h< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip
+h*
+h: JOIN #c
+b< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip JOIN #c
+b!

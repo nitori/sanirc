@@ -60,6 +60,9 @@ const MIGRATIONS: &[&str] = &[
     );",
     // v4: ban exceptions and invite exceptions next to bans
     "ALTER TABLE channel_bans ADD COLUMN kind TEXT NOT NULL DEFAULT 'b';",
+    // v5: whether the account's users get their host cloaked (NickServ SET
+    // CLOAK)
+    "ALTER TABLE accounts ADD COLUMN cloak INTEGER NOT NULL DEFAULT 1;",
 ];
 
 /// Opens (creating it if missing), configures and migrates the database.
@@ -104,8 +107,9 @@ fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
 
 /// Reads everything the server keeps in memory.
 pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
-    let mut stmt =
-        conn.prepare("SELECT name, password, registered, last_seen FROM accounts ORDER BY key")?;
+    let mut stmt = conn.prepare(
+        "SELECT name, password, registered, last_seen, cloak FROM accounts ORDER BY key",
+    )?;
     let accounts = stmt
         .query_map([], |r| {
             Ok(AccountRecord {
@@ -113,6 +117,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
                 password: r.get(1)?,
                 registered: r.get(2)?,
                 last_seen: r.get(3)?,
+                cloak: r.get(4)?,
             })
         })?
         .collect::<Result<_, _>>()?;

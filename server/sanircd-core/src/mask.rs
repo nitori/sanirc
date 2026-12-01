@@ -120,12 +120,16 @@ impl HostMask {
     }
 
     /// Read a host part for a channel list: CIDR (normalized) or a single
-    /// address if it is one, otherwise a wildcard pattern as written.
+    /// address if it is one, otherwise a wildcard pattern as written (also
+    /// with `/`, as in vhosts like `user/alice`: only an address before the
+    /// `/` makes a range).
     pub fn parse_lenient(text: &str) -> Result<HostMask, MaskError> {
         if text.is_empty() || text.contains([' ', ',', '!', '@']) {
             return Err(MaskError(format!("{text:?}: not a host")));
         }
-        if text.contains('/') {
+        if let Some((addr, _)) = text.split_once('/')
+            && addr.parse::<IpAddr>().is_ok()
+        {
             return Self::parse(text);
         }
         match text.parse::<IpAddr>() {
@@ -454,6 +458,10 @@ mod tests {
         let m = Mask::parse_channel("*!*@*.51.100.*").unwrap();
         assert!(m.matches_prefix("bob!~b@198.51.100.7"));
         assert!(m.matches_prefix("bob!~b@cloak.51.100.x"));
+        // Hosts with a `/` that aren't ranges (vhosts).
+        assert_eq!(chan("*!*@user/alice").unwrap(), "*!*@user/alice");
+        let m = Mask::parse_channel("*!*@user/*").unwrap();
+        assert!(m.matches_prefix("bob!~b@user/bob"));
     }
 
     #[test]

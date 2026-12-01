@@ -11,6 +11,7 @@
 
 mod caps;
 mod channel;
+pub mod cloak;
 mod commands;
 mod config;
 mod core;
@@ -31,8 +32,8 @@ pub mod testing;
 
 pub use caps::CapSpec;
 pub use config::{
-    AdminInfo, BanChange, BanStore, ConnectionLimits, Kline, Limits, OperConfig, Reload, Reloader,
-    ServerConfig,
+    AdminInfo, BanChange, BanStore, ConnectModes, ConnectionLimits, Kline, Limits, OperConfig,
+    Reload, Reloader, ServerConfig,
 };
 pub use core::casefold;
 pub use mask::{HostMask, Mask, MaskError};

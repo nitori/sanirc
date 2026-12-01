@@ -10,7 +10,7 @@ a< :NickServ!NickServ@services.irc.test NOTICE alice :REGISTER <password>: Regis
 a< :NickServ!NickServ@services.irc.test NOTICE alice :IDENTIFY [account] <password>: Log in. Connections that use SASL log in with SASL instead.
 a< :NickServ!NickServ@services.irc.test NOTICE alice :LOGOUT: Log out of your account.
 a< :NickServ!NickServ@services.irc.test NOTICE alice :INFO [account]: Show when an account was registered and last seen.
-a< :NickServ!NickServ@services.irc.test NOTICE alice :SET PASSWORD <new password>: Change your password (logged in).
+a< :NickServ!NickServ@services.irc.test NOTICE alice :SET PASSWORD <new password> | SET CLOAK ON|OFF: Change your password, or whether your host is cloaked (logged in).
 a< :NickServ!NickServ@services.irc.test NOTICE alice :DROP <password>: Delete your account (logged in).
 a< :NickServ!NickServ@services.irc.test NOTICE alice :GHOST <nick>: Disconnect someone else using your account's nick (logged in).
 a< :NickServ!NickServ@services.irc.test NOTICE alice :HELP [command]: This help, or help on one command.
@@ -43,6 +43,7 @@ a: PRIVMSG NickServ :INFO
 a< :NickServ!NickServ@services.irc.test NOTICE alice :Account: alice
 a< :NickServ!NickServ@services.irc.test NOTICE alice :Registered: 2027-01-15 08:00:00 UTC
 a< :NickServ!NickServ@services.irc.test NOTICE alice :Last seen: online now
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Cloak: on
 a: PRIVMSG NickServ :INFO nobody
 a< :NickServ!NickServ@services.irc.test NOTICE alice :nobody is not registered.
 a: WHOIS alice
@@ -74,7 +75,7 @@ a< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged in as a
 a: PRIVMSG NickServ :SET PASSWORD tiny
 a< :NickServ!NickServ@services.irc.test NOTICE alice :Your password must be at least 8 characters long.
 a: PRIVMSG NickServ :SET COLOUR blue
-a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: SET PASSWORD <new password>
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: SET PASSWORD <new password> | SET CLOAK ON|OFF
 a: PRIVMSG NickServ :SET PASSWORD correcthorse
 a!
 J: run

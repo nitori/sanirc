@@ -8,6 +8,7 @@ fn record(name: &str, password: &str) -> AccountRecord {
         password: password.into(),
         registered: 1000,
         last_seen: 1000,
+        cloak: true,
     }
 }
 
@@ -56,6 +57,11 @@ fn reopen_shows_committed_state() {
     store.create_account(record("Alice", "p1")).unwrap();
     store.create_account(record("Bob", "b1")).unwrap();
     store.set_password("ALICE", "p2").unwrap();
+    store.set_cloak("alice", false).unwrap();
+    assert!(matches!(
+        store.set_cloak("nobody", false),
+        Err(StoreError::NotFound)
+    ));
     store.touch("alice", 5000);
     store.drop_account("bob").unwrap();
     store.flush().unwrap();
@@ -69,6 +75,7 @@ fn reopen_shows_committed_state() {
             password: "p2".into(),
             registered: 1000,
             last_seen: 5000,
+            cloak: false,
         }]
     );
 }
@@ -393,7 +400,7 @@ fn v1_database_is_migrated() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]

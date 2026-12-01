@@ -14,6 +14,8 @@ pub struct Account {
     pub password: String,
     pub registered: i64,
     pub last_seen: i64,
+    /// Users logged in to it get their host cloaked (SET CLOAK).
+    pub cloak: bool,
 }
 
 impl From<AccountRecord> for Account {
@@ -23,6 +25,7 @@ impl From<AccountRecord> for Account {
             password: r.password,
             registered: r.registered,
             last_seen: r.last_seen,
+            cloak: r.cloak,
         }
     }
 }
@@ -90,6 +93,7 @@ mod tests {
             password: "x".into(),
             registered: 1,
             last_seen: 2,
+            cloak: true,
         }
     }
 

@@ -366,6 +366,75 @@ impl Core {
         }
     }
 
+    /// Recompute a user's cloaks (address, host name) and bring the host
+    /// others see in line: with `+x` the host name's cloak, else the
+    /// address's; without `+x` (or without cloaking) the real host. The only
+    /// place that decides the shown host, so it never passes through an
+    /// uncloaked state. Before registration it just sets it; after, the
+    /// change goes out as CHGHOST (or quit and rejoin), and the user's own
+    /// sessions get `396`.
+    pub(crate) fn refresh_host(&mut self, uid: UserId) {
+        let Some(u) = self.users.get(&uid) else {
+            return;
+        };
+        let (mut ip_cloak, mut host_cloak) = (None, None);
+        if let (Some(c), Some(ip)) = (&self.config.cloak, u.ip) {
+            ip_cloak = Some(c.ip(ip));
+            if u.real_host != crate::user::host_of(ip) {
+                host_cloak = Some(c.host(&u.real_host));
+            }
+        }
+        let cloak = host_cloak.clone().or_else(|| ip_cloak.clone());
+        let shown = match cloak {
+            Some(cloak) if u.cloaked => cloak,
+            _ => u.real_host.clone(),
+        };
+        let (registered, username, changed) = (u.registered, u.user().to_string(), u.host != shown);
+        let u = self.user_mut(uid);
+        u.ip_cloak = ip_cloak;
+        u.host_cloak = host_cloak;
+        if !changed {
+            return;
+        }
+        if !registered {
+            u.host = shown;
+            return;
+        }
+        if self.change_userhost(uid, &username, &shown) {
+            for session in self.user(uid).sessions.clone() {
+                self.numeric(
+                    session,
+                    RPL_VISIBLEHOST,
+                    [shown.as_str(), "is now your displayed host"],
+                );
+            }
+        }
+    }
+
+    /// Turn user mode `+x` on or off for a module (services): the user's
+    /// sessions get the MODE line, then the host changes. Nothing without
+    /// cloaking.
+    pub(crate) fn set_cloaked(&mut self, uid: UserId, on: bool) {
+        if self.config.cloak.is_none() {
+            return;
+        }
+        let Some(u) = self.users.get_mut(&uid) else {
+            return;
+        };
+        if u.cloaked == on {
+            return;
+        }
+        u.cloaked = on;
+        if u.registered {
+            let nick = u.nick().to_string();
+            let letters = if on { "+x" } else { "-x" };
+            let event = self.event_from(uid, "MODE", [nick.as_str(), letters]);
+            let to = self.sessions_of([uid]);
+            self.deliver(&event, to);
+        }
+        self.refresh_host(uid);
+    }
+
     /// `NOTICE <nick> :<text>` from the server to one session (`*` before a
     /// nick is set).
     pub(crate) fn notice_to(&mut self, to: SessionId, text: &str) {
@@ -482,7 +551,7 @@ impl Core {
             [
                 name,
                 version,
-                modes::USER_MODES.into(),
+                modes::user_modes(self.config.cloak.is_some()).into(),
                 modes::all_letters(),
                 modes::param_letters(),
             ],

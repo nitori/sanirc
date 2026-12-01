@@ -21,6 +21,19 @@ pub struct ServerConfig {
     pub connections: ConnectionLimits,
     /// What ADMIN shows.
     pub admin: AdminInfo,
+    /// Makes host cloaks (user mode `+x`); `None`: no cloaking, `+x` is
+    /// unknown.
+    pub cloak: Option<crate::cloak::Cloaker>,
+}
+
+/// User modes set on every new connection at once (the moment it exists,
+/// so its host is never shown uncloaked).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConnectModes {
+    /// `+i`.
+    pub invisible: bool,
+    /// `+x` (needs a [`ServerConfig::cloak`]).
+    pub cloaked: bool,
 }
 
 /// What ADMIN shows; all optional.
@@ -37,9 +50,12 @@ impl AdminInfo {
     }
 }
 
-/// Connections per address. IPv6 addresses count per network prefix.
+/// New connections: limits per address (IPv6 addresses count per network
+/// prefix), the host name lookup, the user modes they start with.
 #[derive(Clone, Debug)]
 pub struct ConnectionLimits {
+    /// User modes every connection has from the start, before registration.
+    pub user_modes: ConnectModes,
     /// Open at once from one address.
     pub per_ip: usize,
     /// New ones from one address per minute.
@@ -59,6 +75,7 @@ impl Default for ConnectionLimits {
     fn default() -> Self {
         let local = |ip: &str| crate::mask::HostMask::parse(ip).expect("valid address");
         Self {
+            user_modes: ConnectModes::default(),
             per_ip: 5,
             per_ip_per_minute: 10,
             ipv6_prefix: 64,
@@ -149,6 +166,7 @@ impl ServerConfig {
             opers: Vec::new(),
             connections: ConnectionLimits::default(),
             admin: AdminInfo::default(),
+            cloak: None,
         }
     }
 }
