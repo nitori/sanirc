@@ -64,6 +64,17 @@ configurable. **P1**
 
 If the hostmask is unknown, do a `USERHOST`/`WHO` first, or fall back to `nick!*@*` with a notice.
 
+**Done** (`banmask.rs`), except the account type (no extbans yet) and the lookup (the fallback with a note is
+used):
+
+- The user part drops the `~` of a missing ident: `~bob` becomes `*bob`.
+- "Domain" of an IPv4 address is its /24 (`198.51.100.*`), of an IPv6 address its /64 (`2001:db8:1:2::/64`),
+  of a name everything after the first label (`*.isp.example`); a two-label name or a vhost like `user/bob`
+  stays whole.
+- Cloaks need nothing special: an address cloak (`btz2sqlp.n34eks32.5ecbfek3.ip`) gives its /24
+  (`*.n34eks32.5ecbfek3.ip`), a colon-separated IPv6 cloak drops its first segment (`*:mkrsuaym:2qwxzqks:ip`).
+- The default type is `input.ban_type`; the nick menu's Ban submenu lists every type's mask.
+
 ## Numerics we handle explicitly
 
 Anything not listed is shown in the server buffer (or the current buffer, by setting) as generic server text.

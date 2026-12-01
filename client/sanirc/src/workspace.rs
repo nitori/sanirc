@@ -16,7 +16,7 @@ use gpui::{
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
 use sanirc_config::{
-    CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config, Layout,
+    BanType, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config, Layout,
     NetworkEntry, NetworkSession, OsKeyring, Pane, Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore,
     Secrets, Server, Session, StsPolicies, VersionReply, edit_networks,
 };
@@ -25,6 +25,7 @@ use sanirc_net::{TlsMode, TransportEvent};
 use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
 
 use crate::actions::*;
+use crate::banmask;
 use crate::buffer::{Activity, Buffer, BufferKind, Delivery, Line, LineKind};
 use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
@@ -76,6 +77,7 @@ impl NotifyRow {
 }
 
 const COMMANDS: &[&str] = &[
+    "ban",
     "caps",
     "clear",
     "close",
@@ -84,6 +86,8 @@ const COMMANDS: &[&str] = &[
     "disconnect",
     "help",
     "join",
+    "kick",
+    "kickban",
     "me",
     "msg",
     "nctcp",
@@ -106,6 +110,7 @@ const COMMANDS: &[&str] = &[
     "settings",
     "testbuffer",
     "topic",
+    "unban",
     "whois",
 ];
 const HISTORY_MAX: usize = 500;
@@ -2710,6 +2715,10 @@ impl Workspace {
                 ),
                 None => self.push_current(Line::error("/me needs a channel or query")),
             },
+            "ban" | "unban" | "kick" | "kickban" => {
+                let command = name.to_ascii_lowercase();
+                self.ban_command(&command, arg1, tail, cx);
+            }
             "topic" => match self.current_target() {
                 Some((ni, channel)) => self.send(
                     ni,
@@ -2816,6 +2825,82 @@ impl Workspace {
                 self.send_typed(ni, rest, cx);
             }
         }
+    }
+
+    /// `/ban <nick|mask> [type]`, `/unban <mask|nick>`, `/kick <nick>
+    /// [reason]` and `/kickban <nick> [reason]`, in the current channel. A
+    /// nick's mask is built by `input.ban_type` (or the type given to /ban);
+    /// with its host unknown, `nick!*@*`.
+    fn ban_command(&mut self, name: &str, arg: &str, rest: &str, cx: &mut Context<Self>) {
+        let usage = match name {
+            "ban" => "/ban <nick|mask> [host|domain|user-host|user-domain|nick]",
+            "unban" => "/unban <mask|nick>",
+            "kick" => "/kick <nick> [reason]",
+            _ => "/kickban <nick> [reason]",
+        };
+        let channel = self
+            .current()
+            .filter(|&(ni, bi)| self.networks[ni].buffers[bi].kind == BufferKind::Channel);
+        let Some((ni, bi)) = channel else {
+            return self.push_current(Line::error(format!("/{name} works in a channel")));
+        };
+        if arg.is_empty() {
+            return self.push_current(Line::error(format!("Usage: {usage}")));
+        }
+        let chan = self.networks[ni].decode(&self.networks[ni].buffers[bi].target);
+        let is_mask = arg.contains(['!', '@', '*']);
+        let mut ty = self.config.settings.input.ban_type;
+        if name == "ban" && !rest.is_empty() {
+            match BanType::from_name(rest) {
+                Some(t) => ty = t,
+                None => return self.push_current(Line::error(format!("Usage: {usage}"))),
+            }
+        }
+        let mut lines = Vec::new();
+        if name != "kick" {
+            let mask = if is_mask && name != "kickban" {
+                arg.to_string()
+            } else {
+                match self.mask_for(ni, arg, ty) {
+                    Ok(mask) => mask,
+                    Err(e) => return self.push_current(Line::error(e)),
+                }
+            };
+            let sign = if name == "unban" { '-' } else { '+' };
+            lines.push(format!("MODE {chan} {sign}b {mask}"));
+        }
+        if name == "kick" || name == "kickban" {
+            let reason = if rest.is_empty() { arg } else { rest };
+            lines.push(format!("KICK {chan} {arg} :{reason}"));
+        }
+        for line in lines {
+            self.send(ni, ClientCommand::Raw(line.into_bytes()), cx);
+        }
+    }
+
+    /// The ban mask of `ty` for `nick` on network `ni`; with its host unknown
+    /// `nick!*@*`, said in a note. An error for a nick nobody knows.
+    fn mask_for(&mut self, ni: usize, nick: &str, ty: BanType) -> Result<String, String> {
+        let net = &self.networks[ni];
+        let Some(u) = net.conn.state().user(nick.as_bytes()) else {
+            return Err(format!(
+                "{nick} isn't in any channel with you; ban a mask instead"
+            ));
+        };
+        let user = u.user.as_deref().map(|b| net.decode(b));
+        let host = u.host.as_deref().map(|b| net.decode(b));
+        let nick = net.decode(&u.nick);
+        if host.is_none() {
+            self.push_current(Line::event(format!(
+                "{nick}'s host isn't known: banning {nick}!*@*"
+            )));
+        }
+        Ok(banmask::ban_mask(
+            &nick,
+            user.as_deref(),
+            host.as_deref(),
+            ty,
+        ))
     }
 
     /// Send a CTCP request (with `reply`: a reply, as a NOTICE). A PING
@@ -4206,10 +4291,6 @@ impl Workspace {
                 .into_iter()
                 .find(|(u, _)| net.same_name(&u.nick, own))
                 .is_some_and(|(_, m)| m.modes.iter().any(|x| b"qaoh".contains(x)));
-            let ban = match mask.and_then(|m| m.split_once('@')) {
-                Some((_, host)) => format!("*!*@{host}"),
-                None => format!("{nick}!*@*"),
-            };
             let mode = |flag: &str| run(format!("/quote MODE {chan} {flag} {nick}"));
             items.push(
                 MenuItem::submenu(
@@ -4220,18 +4301,34 @@ impl Workspace {
                         MenuItem::action("Voice", mode("+v")),
                         MenuItem::action("Devoice", mode("-v")),
                         MenuItem::separator(),
-                        MenuItem::action("Kick", run(format!("/quote KICK {chan} {nick}"))),
-                        MenuItem::action("Ban", run(format!("/quote MODE {chan} +b {ban}"))),
-                        MenuItem::action(
-                            "Kick and ban",
-                            run(format!(
-                                "/quote MODE {chan} +b {ban}\n/quote KICK {chan} {nick}"
-                            )),
-                        ),
+                        MenuItem::action("Kick", run(format!("/kick {nick}"))),
                     ],
                 )
                 .disabled(!can_op),
             );
+            // Every kind of mask, shown as it is, to ban with or without a kick.
+            let (user, host) = match mask
+                .and_then(|m| m.split_once('!'))
+                .and_then(|(_, uh)| uh.split_once('@'))
+            {
+                Some((user, host)) => (Some(user), Some(host)),
+                None => (None, None),
+            };
+            let masks = banmask::all_masks(nick, user, host);
+            let mut ban = vec![MenuItem::header("Ban")];
+            ban.extend(
+                masks
+                    .iter()
+                    .map(|m| MenuItem::action(m.clone(), run(format!("/ban {m}")))),
+            );
+            ban.push(MenuItem::separator());
+            ban.push(MenuItem::header("Kick and ban"));
+            ban.extend(
+                masks
+                    .iter()
+                    .map(|m| MenuItem::action(m.clone(), run(format!("/ban {m}\n/kick {nick}")))),
+            );
+            items.push(MenuItem::submenu("Ban", ban).disabled(!can_op));
         }
         items
     }

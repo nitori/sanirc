@@ -61,10 +61,10 @@ Each action needs the right privileges. The client should disable or hide action
 | `/op`, `/deop` `<nicks…>` | Give or take `+o` | P1 |
 | `/hop`, `/dehop` `<nicks…>` | Give or take `+h` (halfop) | P1 |
 | `/voice`, `/devoice` `<nicks…>` | Give or take `+v` | P1 |
-| `/kick <nick> [reason]` | Kick | P1 |
-| `/ban <nick\|mask> [type]` | Ban. Builds a mask from the nick (see [ban masks](../protocol/isupport-and-modes.md#ban-mask-construction)). | P1 |
-| `/unban <mask…>` | Remove bans | P1 |
-| `/kickban <nick> [reason]` | Ban then kick | P1 |
+| `/kick <nick> [reason]` | Kick. **Done** (without a reason, the nick is the reason). | P1 |
+| `/ban <nick\|mask> [type]` | Ban. Builds a mask from the nick (see [ban masks](../protocol/isupport-and-modes.md#ban-mask-construction)). **Done**: an argument with `!`, `@` or `*` is a mask; the type is `host`, `domain`, `user-host`, `user-domain` or `nick`, by default `input.ban_type`. | P1 |
+| `/unban <mask…>` | Remove bans. **Done** for one mask, or a nick (its mask of the default type). | P1 |
+| `/kickban <nick> [reason]` | Ban then kick. **Done.** | P1 |
 | `/quiet`, `/unquiet` `<nick\|mask>` | Quiet: `+q` or an extban, depending on the server | P2 |
 | `/invite <nick> [#chan]` | Invite | P1 |
 | `/mop`, `/mdeop`, `/mhop`, `/mdehop`, `/mvoice`, `/mdevoice` | Mass mode changes, batched per `MODES`. Asks for confirmation. | P2 |

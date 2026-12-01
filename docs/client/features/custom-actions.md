@@ -33,6 +33,8 @@ If a nick action acts on several selected nicks and the expansion doesn't use `%
 - Shipped defaults: Open query, WHOIS, Mention (insert nick), Copy nick / hostmask, Add to notify list,
   Ignore, CTCP (submenu: Version, Ping, Time), DCC (submenu: Send file, Chat), Operator (submenu: Op,
   Deop, Voice, Devoice, Kick, Ban, Kickban, Quiet).
+  - **Done so far** (built in, not yet configurable): Operator (Op, Deop, Voice, Devoice, Kick) and next to it
+    Ban, listing every kind of mask for the nick as it would be sent, once to ban and once to kick and ban.
 - The **double-click action** on a nick is configurable separately. Default: open a query. **P1**
 
 ## Quick action buttons

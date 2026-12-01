@@ -470,6 +470,12 @@ impl TomlDoc {
                 new.send_typing,
                 d.send_typing,
             );
+            s.key(
+                "ban_type",
+                old.ban_type != new.ban_type,
+                new.ban_type == d.ban_type,
+                || new.ban_type.name().into(),
+            );
         })
     }
 

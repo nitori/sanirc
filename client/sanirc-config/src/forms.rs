@@ -11,7 +11,7 @@ use crate::edit::edit_secrets;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
-    BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
+    BanType, BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
     CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
     NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
     ServerNoticeTarget, SettingsFile, VersionReply,
@@ -178,6 +178,19 @@ pub fn messages_contract() -> Contract {
             (t.name(), label)
         })
         .collect();
+    let ban: Vec<(&'static str, &'static str)> = BanType::ALL
+        .iter()
+        .map(|&t| {
+            let label = match t {
+                BanType::Host => "Host: *!*@host",
+                BanType::Domain => "Domain: *!*@*.example.com (an address's /24)",
+                BanType::UserHost => "User and host: *!*user@host",
+                BanType::UserDomain => "User and domain: *!*user@*.example.com",
+                BanType::Nick => "Nick: nick!*@*",
+            };
+            (t.name(), label)
+        })
+        .collect();
     Contract::new(
         MESSAGES_FORM,
         // display.notice_target, display.reply_target,
@@ -189,6 +202,7 @@ pub fn messages_contract() -> Contract {
             FieldDef::enumeration("server_notice_target", &server),
             FieldDef::bool("show_typing", true),
             FieldDef::bool("send_typing", true),
+            FieldDef::enumeration("ban_type", &ban),
         ],
     )
 }
@@ -213,6 +227,7 @@ pub fn messages_values(s: &SettingsFile) -> Vec<(String, Value)> {
     vec![
         ("show_typing".into(), Value::Bool(d.show_typing)),
         ("send_typing".into(), Value::Bool(s.input.send_typing)),
+        ("ban_type".into(), Value::str(s.input.ban_type.name())),
         ("notice_target".into(), Value::str(d.notice_target.name())),
         ("reply_target".into(), Value::str(d.reply_target.name())),
         (
@@ -227,6 +242,7 @@ pub fn messages_values(s: &SettingsFile) -> Vec<(String, Value)> {
 pub fn messages_entry(draft: &Draft, base: &SettingsFile) -> (DisplaySettings, InputSettings) {
     let input = InputSettings {
         send_typing: draft.get("send_typing").as_bool(),
+        ban_type: BanType::from_name(draft.get("ban_type").as_str()).unwrap_or(base.input.ban_type),
     };
     let base = &base.display;
     let display = DisplaySettings {
@@ -859,7 +875,10 @@ encoding = "latin1"
                 show_typing: false,
                 ..DisplaySettings::default()
             },
-            input: InputSettings { send_typing: false },
+            input: InputSettings {
+                send_typing: false,
+                ban_type: BanType::Domain,
+            },
             ..SettingsFile::default()
         };
         let mut draft = form.draft(messages_values(&s));

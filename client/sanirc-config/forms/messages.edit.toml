@@ -38,3 +38,12 @@ help = "Below the header, for servers that relay typing notifications."
 [[fieldset.item]]
 field = "send_typing"
 label = "Tell others when I'm typing"
+
+[[fieldset]]
+label = "Bans"
+
+[[fieldset.item]]
+field = "ban_type"
+label = "Mask for /ban <nick>"
+widget = "select"
+help = "Also /kickban and /unban. The nick menu's Ban submenu offers every kind."

@@ -107,11 +107,57 @@ impl Default for FloodSettings {
 pub struct InputSettings {
     /// Tell others when we are typing (`+typing`).
     pub send_typing: bool,
+    /// How `/ban <nick>` (and `/kickban`, `/unban`) build the mask.
+    pub ban_type: BanType,
 }
 
 impl Default for InputSettings {
     fn default() -> Self {
-        Self { send_typing: true }
+        Self {
+            send_typing: true,
+            ban_type: BanType::default(),
+        }
+    }
+}
+
+/// `input.ban_type`: which part of a user a ban by nick matches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BanType {
+    /// `*!*@host`.
+    #[default]
+    Host,
+    /// `*!*@*.example.com` (an address's /24, a cloak's /24).
+    Domain,
+    /// `*!*user@host`.
+    UserHost,
+    /// `*!*user@*.example.com`.
+    UserDomain,
+    /// `nick!*@*`.
+    Nick,
+}
+
+impl BanType {
+    pub const ALL: [Self; 5] = [
+        Self::Host,
+        Self::Domain,
+        Self::UserHost,
+        Self::UserDomain,
+        Self::Nick,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Domain => "domain",
+            Self::UserHost => "user-host",
+            Self::UserDomain => "user-domain",
+            Self::Nick => "nick",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
     }
 }
 

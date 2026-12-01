@@ -6,6 +6,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod actions;
+mod banmask;
 mod buffer;
 mod form;
 mod input;

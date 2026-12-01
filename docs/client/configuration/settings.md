@@ -117,6 +117,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `input.history_scope` | enum | per-buffer | per-buffer / global | P1 |
 | `input.history_persist` | bool | false | Keep history across restarts | P2 |
 | `input.paste_confirm_lines` | int | 3 | Confirm pastes above N lines | P1 |
+| `input.ban_type` | enum | host | Mask `/ban <nick>`, `/kickban` and `/unban <nick>` build: host / domain / user-host / user-domain / nick (Settings → Messages). Done. | P1 |
 | `completion.suffix` | string | `: ` | Appended after a nick at line start | P0 |
 | `completion.sort` | enum | recent | recent / alphabetical | P1 |
 | `completion.show_list_after` | int | 2 | Show candidates after N tabs | P2 |
