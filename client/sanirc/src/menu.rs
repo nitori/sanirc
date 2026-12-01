@@ -6,10 +6,13 @@
 //! item is chosen (`MenuEvent::Activate`), so menus and key bindings share one
 //! code path and menus can show the bound shortcut.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    Action, App, Context, EventEmitter, FocusHandle, Focusable, KeyBinding, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, actions, anchored, div, prelude::*,
-    px, relative,
+    Action, App, Bounds, Context, Corner, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, actions, anchored,
+    canvas, div, prelude::*, px, relative,
 };
 
 use crate::theme;
@@ -30,6 +33,10 @@ const ROW_HEIGHT: f32 = 24.;
 const SEPARATOR_HEIGHT: f32 = 9.;
 const PADDING: f32 = 4.;
 const BORDER: f32 = 1.;
+/// The narrowest a submenu (and the top panel, by default) is.
+const SUBMENU_MIN_WIDTH: f32 = 180.;
+/// Distance kept from the window's edges.
+const EDGE: f32 = 4.;
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some("Menu");
@@ -134,6 +141,9 @@ pub struct PopupMenu {
     levels: Vec<Option<usize>>,
     /// Minimum width of the top panel (e.g. the width of a dropdown's box).
     min_width: Pixels,
+    /// Where each panel was drawn last (window coordinates), by level: a
+    /// submenu opens on the left of its parent when the right has no room.
+    drawn: Rc<RefCell<Vec<Option<Bounds<Pixels>>>>>,
 }
 
 impl EventEmitter<MenuEvent> for PopupMenu {}
@@ -150,7 +160,8 @@ impl PopupMenu {
             items,
             focus_handle: cx.focus_handle(),
             levels: vec![None],
-            min_width: px(180.),
+            min_width: px(SUBMENU_MIN_WIDTH),
+            drawn: Rc::default(),
         }
     }
 
@@ -306,7 +317,11 @@ impl PopupMenu {
             .relative()
             .flex()
             .flex_col()
-            .min_w(if k == 0 { self.min_width } else { px(180.) })
+            .min_w(if k == 0 {
+                self.min_width
+            } else {
+                px(SUBMENU_MIN_WIDTH)
+            })
             .py(px(PADDING))
             .bg(theme::panel())
             .border(px(BORDER))
@@ -366,24 +381,67 @@ impl PopupMenu {
             );
         }
 
-        // The open submenu: beside its row, kept inside the window.
+        // Remember where this panel ends up, for placing its submenu; a
+        // change means another frame, so a submenu that doesn't fit on the
+        // right moves to the left at once.
+        let drawn = self.drawn.clone();
+        panel = panel.child(
+            canvas(
+                move |bounds, window, _| {
+                    let mut drawn = drawn.borrow_mut();
+                    if drawn.len() <= k {
+                        drawn.resize(k + 1, None);
+                    }
+                    if drawn[k] != Some(bounds) {
+                        drawn[k] = Some(bounds);
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        );
+
+        // The open submenu: beside its row (on the right, or on the left
+        // where the right has no room), kept inside the window.
         if let Some(i) = highlighted
             && self.levels.len() > k + 1
         {
             let top: f32 = items[..i].iter().map(MenuItem::height).sum();
-            panel = panel.child(
-                div()
-                    .absolute()
+            let wrapper = div().absolute().top(px(top - BORDER));
+            let submenu = anchored().snap_to_window_with_margin(px(EDGE));
+            panel = panel.child(if self.submenu_on_left(k, window) {
+                wrapper.left(px(0.)).child(
+                    submenu
+                        .anchor(Corner::TopRight)
+                        .child(self.render_panel(k + 1, window, cx)),
+                )
+            } else {
+                wrapper
                     .left(relative(1.))
-                    .top(px(top - BORDER))
-                    .child(
-                        anchored()
-                            .snap_to_window_with_margin(px(4.))
-                            .child(self.render_panel(k + 1, window, cx)),
-                    ),
-            );
+                    .child(submenu.child(self.render_panel(k + 1, window, cx)))
+            });
         }
         panel
+    }
+
+    /// Whether panel `k`'s submenu goes on its left: it doesn't fit on the
+    /// right, and does on the left. Its width is the one it had last (or the
+    /// minimum, the first time).
+    fn submenu_on_left(&self, k: usize, window: &Window) -> bool {
+        let drawn = self.drawn.borrow();
+        let Some(parent) = drawn.get(k).copied().flatten() else {
+            return false;
+        };
+        let width = drawn
+            .get(k + 1)
+            .copied()
+            .flatten()
+            .map_or(px(SUBMENU_MIN_WIDTH), |b| b.size.width);
+        let room_right = window.viewport_size().width - px(EDGE) - parent.right();
+        let room_left = parent.left() - px(EDGE);
+        width > room_right && width <= room_left
     }
 
     fn row(
