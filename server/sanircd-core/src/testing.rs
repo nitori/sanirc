@@ -9,6 +9,8 @@
 //!                    limits: nicklen, chanlimit, maxlist, modes, targets;
 //!                    oper=name:password:mask[,mask…] adds an operator;
 //!                    per_ip, per_minute, ipv6_prefix, exempt=ip,cidr,…;
+//!                    resolve=<seconds> looks up host names (answered with
+//!                    `dns`), registration waiting up to that long;
 //!                    whowas, monitor; admin=location|organisation|email;
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
@@ -21,6 +23,8 @@
 //! <c>~ <line>        skip c's lines up to and including this exact one
 //! <c>!               c has nothing more to receive
 //! <c>*               discard everything c has received so far
+//! dns <c> <name|none>  the host name lookup for c's address answers (it
+//!                    must have been asked for)
 //! closed <c> [why]   c's connection is gone
 //! shutdown <why>     the server shuts down
 //! T: +<n>s           advance the clock and run the timers
@@ -98,6 +102,8 @@ pub struct Harness {
     received: HashMap<SessionId, VecDeque<String>>,
     closed: HashSet<SessionId>,
     jobs: VecDeque<(JobId, Job)>,
+    /// Sessions whose host name lookup was asked for and not answered.
+    lookups: HashSet<SessionId>,
     /// The server asked to be shut down (`DIE`), with this reason.
     pub shutdown_requested: Option<String>,
 }
@@ -141,6 +147,11 @@ impl Harness {
                     };
                 }
                 "per_minute" => config.connections.per_ip_per_minute = num()?,
+                // resolve=<seconds>: look up host names, with this timeout.
+                "resolve" => {
+                    config.connections.resolve_hosts = true;
+                    config.connections.resolve_timeout = Duration::from_secs(num()? as u64);
+                }
                 "ipv6_prefix" => {
                     config.connections.ipv6_prefix = v.parse().map_err(|e| format!("{k}: {e}"))?
                 }
@@ -190,6 +201,7 @@ impl Harness {
             received: HashMap::new(),
             closed: HashSet::new(),
             jobs: VecDeque::new(),
+            lookups: HashSet::new(),
             shutdown_requested: None,
         }
     }
@@ -223,6 +235,9 @@ impl Harness {
                 Output::Log(_) => {}
                 Output::Shutdown { reason } => self.shutdown_requested = Some(reason),
                 Output::Relax { .. } => {}
+                Output::Resolve { session, .. } => {
+                    self.lookups.insert(session);
+                }
             }
         }
     }
@@ -270,6 +285,19 @@ impl Harness {
                     return Err(format!("{name} not registered: {q:?}"));
                 }
                 q.clear();
+                return Ok(());
+            }
+            "dns" => {
+                let name = words.next().ok_or("dns: name")?;
+                let answer = words.next().ok_or("dns: name or none")?;
+                let id = self.id(name)?;
+                if !self.lookups.remove(&id) {
+                    return Err(format!("no host name lookup for {name}"));
+                }
+                let host = (answer != "none").then(|| answer.to_string());
+                let now = self.now();
+                self.server.resolved(id, host, now);
+                self.drain();
                 return Ok(());
             }
             "closed" => {

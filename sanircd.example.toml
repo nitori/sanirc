@@ -82,6 +82,12 @@ Be nice. Have fun.
 ## (192.168.1.0/24, 2001:db8::/32) or IPv4 wildcards over whole trailing parts
 ## (192.168.1.*). Put the places you and your bouncer connect from here.
 #exempt = ["127.0.0.1", "::1"]
+## Look up each client's host name (reverse DNS) while it registers. A name
+## is only used if it points back to the address. Server bans and operator
+## hosts match both the name and the address.
+#resolve_hosts = true
+## Seconds registration waits for the lookup before going on with the address.
+#resolve_timeout = 5
 
 ## What /ADMIN shows: who runs this server. All optional; without any,
 ## ADMIN says there's no information.

@@ -9,7 +9,7 @@ use crate::core::{Core, CoreJob, JobOwner};
 use crate::mask::Mask;
 use crate::module::JobResult;
 use crate::reply::utc_date;
-use crate::server::{Server, SessionId};
+use crate::server::{Server, SessionId, UserId};
 
 /// `30m`, `2h`, `1d`, `1w`, `45s`, groups like `1h30m`, or plain seconds.
 fn parse_duration(text: &str) -> Option<i64> {
@@ -89,13 +89,14 @@ fn prune(s: &mut Core) {
     }
 }
 
-/// The reason, if a K-line bans `user@host`. (Whether the connection is
-/// exempt is for the caller.)
-pub fn banned(s: &mut Core, user: &str, host: &str) -> Option<String> {
+/// The reason, if a K-line bans the user (its real host or address).
+/// (Whether the connection is exempt is for the caller.)
+pub fn banned(s: &mut Core, uid: UserId) -> Option<String> {
     prune(s);
+    let u = &s.users[&uid];
     s.klines
         .iter()
-        .find(|k| k.mask.matches_userhost(user, host))
+        .find(|k| u.matches_real(&k.mask))
         .map(|k| k.reason.clone())
 }
 
@@ -147,11 +148,7 @@ pub fn kline(srv: &mut Server, id: SessionId, p: &[String]) {
     let mut matching: Vec<_> = s
         .users
         .values()
-        .filter(|u| {
-            u.registered
-                && u.pseudo.is_none()
-                && mask.matches_userhost(u.user.as_deref().unwrap_or("*"), &u.host)
-        })
+        .filter(|u| u.registered && u.pseudo.is_none() && u.matches_real(&mask))
         .map(|u| {
             (
                 u.id,

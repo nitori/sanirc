@@ -63,6 +63,10 @@ pub enum Output {
     /// The session's user became an operator: give the connection a looser
     /// flood limit.
     Relax { session: SessionId },
+    /// Look up the host name of `ip` (reverse DNS, confirmed by a forward
+    /// lookup) and report it with [`Server::resolved`]. Registration waits
+    /// for it, up to `resolve_timeout`.
+    Resolve { session: SessionId, ip: IpAddr },
 }
 
 impl fmt::Debug for Output {
@@ -80,6 +84,11 @@ impl fmt::Debug for Output {
                 f.debug_struct("Shutdown").field("reason", reason).finish()
             }
             Output::Relax { session } => f.debug_struct("Relax").field("session", session).finish(),
+            Output::Resolve { session, ip } => f
+                .debug_struct("Resolve")
+                .field("session", session)
+                .field("ip", ip)
+                .finish(),
         }
     }
 }
@@ -246,14 +255,61 @@ impl Server {
     pub fn connected(&mut self, id: SessionId, ip: IpAddr, tls: bool, now: Time) {
         self.core.now = now;
         let user = self.core.new_user(host_of(ip));
-        self.core.user_mut(user).sessions.push(id);
+        let u = self.core.user_mut(user);
+        u.sessions.push(id);
+        u.ip = Some(ip);
         let mut session = Session::new(id, user, ip, tls, now.instant);
         let limits = &self.core.config.connections;
         session.exempt = limits.exempt.iter().any(|e| e.matches(&ip.to_string()));
-        if session.exempt {
-            self.core.sessions.insert(id, session);
+        let refusal = if session.exempt {
+            None
+        } else {
+            self.count_connection(&mut session, now)
+        };
+        self.core.sessions.insert(id, session);
+        if let Some(reason) = refusal {
+            self.core.log(format!("{ip}: refused: {reason}"));
+            self.core.remove_session(id, reason, Some(reason));
+        } else if self.core.config.connections.resolve_hosts {
+            self.core.session_mut(id).dns_pending = true;
+            self.core.notice_to(id, "*** Looking up your hostname...");
+            self.core.out.push_back(Output::Resolve { session: id, ip });
+        }
+    }
+
+    /// The host name lookup for a session finished: `None` when there is no
+    /// name, or it doesn't point back to the address. Ignored once
+    /// registration stopped waiting for it.
+    pub fn resolved(&mut self, id: SessionId, name: Option<String>, now: Time) {
+        self.core.now = now;
+        let Some(session) = self.core.sessions.get_mut(&id) else {
+            return;
+        };
+        if !session.dns_pending {
             return;
         }
+        session.dns_pending = false;
+        let uid = session.user;
+        match name.as_deref().and_then(crate::names::host_name) {
+            Some(host) => {
+                let u = self.core.user_mut(uid);
+                u.real_host = host.clone();
+                u.host = host;
+                self.core.notice_to(id, "*** Found your hostname");
+            }
+            None => self
+                .core
+                .notice_to(id, "*** Couldn't look up your hostname"),
+        }
+        commands::try_register(self, id);
+        self.run_hooks();
+    }
+
+    /// Count a new connection against its address's limits; the reason if
+    /// it is refused.
+    fn count_connection(&mut self, session: &mut Session, now: Time) -> Option<&'static str> {
+        let ip = session.ip;
+        let limits = &self.core.config.connections;
         // Per address; IPv6 per network.
         let key = match ip {
             IpAddr::V4(_) => ip,
@@ -268,7 +324,7 @@ impl Server {
         {
             addr.recent.pop_front();
         }
-        let refusal = if addr.open >= per_ip {
+        if addr.open >= per_ip {
             Some("Too many connections from your address")
         } else if addr.recent.len() >= per_minute {
             Some("Connecting too fast; try again in a minute")
@@ -277,11 +333,6 @@ impl Server {
             addr.recent.push_back(now.instant);
             session.counted = Some(key);
             None
-        };
-        self.core.sessions.insert(id, session);
-        if let Some(reason) = refusal {
-            self.core.log(format!("{ip}: refused: {reason}"));
-            self.core.remove_session(id, reason, Some(reason));
         }
     }
 
@@ -346,11 +397,16 @@ impl Server {
     pub fn timeout(&mut self, now: Time) {
         self.core.now = now;
         let limits = &self.core.config.limits;
+        let resolve_timeout = self.core.config.connections.resolve_timeout;
         let mut expired = Vec::new();
         let mut ping = Vec::new();
+        let mut unresolved = Vec::new();
         for s in self.core.sessions.values() {
             let registered = self.core.users[&s.user].registered;
             if !registered {
+                if s.dns_pending && now.instant >= s.connected_at + resolve_timeout {
+                    unresolved.push(s.id);
+                }
                 if now.instant >= s.connected_at + limits.registration_timeout {
                     expired.push((s.id, "Registration timed out".to_string()));
                 }
@@ -366,6 +422,7 @@ impl Server {
         // Sessions are stored unordered: act in a stable order.
         ping.sort_unstable();
         expired.sort_unstable();
+        unresolved.sort_unstable();
         for id in ping {
             let name = self.core.config.name.clone();
             self.core.reply(id, None, "PING", [name.as_str()]);
@@ -373,6 +430,10 @@ impl Server {
         }
         for (id, reason) in expired {
             self.core.remove_session(id, &reason, Some(&reason));
+        }
+        // The lookup took too long: go on with the address.
+        for id in unresolved {
+            self.resolved(id, None, now);
         }
         // Forget addresses with nothing open and no recent connects.
         let minute = std::time::Duration::from_secs(60);
@@ -393,9 +454,15 @@ impl Server {
     /// When [`timeout`](Self::timeout) next has something to do.
     pub fn next_deadline(&self) -> Option<Instant> {
         let limits = &self.core.config.limits;
+        let resolve_timeout = self.core.config.connections.resolve_timeout;
         let sessions = self.core.sessions.values().map(|s| {
             if !self.core.users[&s.user].registered {
-                s.connected_at + limits.registration_timeout
+                let gone = s.connected_at + limits.registration_timeout;
+                if s.dns_pending {
+                    gone.min(s.connected_at + resolve_timeout)
+                } else {
+                    gone
+                }
             } else if let Some(sent) = s.ping_sent {
                 sent + limits.ping_timeout
             } else {

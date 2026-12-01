@@ -366,6 +366,13 @@ impl Core {
         }
     }
 
+    /// `NOTICE <nick> :<text>` from the server to one session (`*` before a
+    /// nick is set).
+    pub(crate) fn notice_to(&mut self, to: SessionId, text: &str) {
+        let nick = self.user_of(to).nick().to_string();
+        self.reply(to, None, "NOTICE", [nick.as_str(), text]);
+    }
+
     /// Send a line with a verb to one session. Without a source, the server
     /// is the source (except for `ERROR`).
     pub(crate) fn reply<I>(&mut self, to: SessionId, source: Option<&str>, verb: &str, params: I)

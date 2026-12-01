@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# Host name lookups (reverse DNS, confirmed forward).
+hickory-resolver = "0.26.4"
 log = "0.4.35"
 # The certificate's SHA-256 fingerprint.
 ring = "0.17.14"

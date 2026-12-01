@@ -156,26 +156,29 @@ pub fn quit(srv: &mut Server, id: SessionId, p: &[String]) {
     srv.core.remove_session(id, &reason, Some(&reason));
 }
 
-/// Complete registration once NICK and USER are in and CAP negotiation is
-/// over.
+/// Complete registration once NICK and USER are in, CAP negotiation is over
+/// and the host name lookup is done.
 pub fn try_register(srv: &mut Server, id: SessionId) {
     let s = &mut srv.core;
     let Some(session) = s.sessions.get(&id) else {
         return;
     };
     let u = s.user(session.user);
-    if session.cap_negotiating || u.registered || u.nick.is_none() || u.user.is_none() {
+    if session.cap_negotiating
+        || session.dns_pending
+        || u.registered
+        || u.nick.is_none()
+        || u.user.is_none()
+    {
         return;
     }
     let uid = session.user;
     if !claim_nick(s, id, uid) {
         return;
     }
-    let (session, u) = (s.session(id), s.user(uid));
     // A server ban (K-line), unless the address is exempt.
-    let (user, host) = (u.user.clone().unwrap_or_default(), u.host.clone());
-    if !session.exempt
-        && let Some(reason) = crate::commands::banned(s, &user, &host)
+    if !s.session(id).exempt
+        && let Some(reason) = crate::commands::banned(s, uid)
     {
         s.numeric(
             id,

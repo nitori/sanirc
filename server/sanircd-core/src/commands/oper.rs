@@ -45,12 +45,11 @@ pub fn oper(srv: &mut Server, id: SessionId, p: &[String]) {
     }
     let name = p[0].clone();
     let u = s.user_of(id);
-    let (user, host) = (u.user.as_deref().unwrap_or("*"), u.host.as_str());
     let entry = s
         .config
         .opers
         .iter()
-        .find(|o| o.name == name && o.hosts.iter().any(|m| m.matches_userhost(user, host)));
+        .find(|o| o.name == name && o.hosts.iter().any(|m| u.matches_real(m)));
     let Some(entry) = entry else {
         // Don't tell whether the name or the host was wrong.
         s.numeric(id, ERR_NOOPERHOST, ["No O-lines for your host"]);

@@ -14,7 +14,13 @@ pub struct User {
     /// The user name with `~` in front, set by `USER`.
     pub user: Option<String>,
     pub realname: String,
+    /// The host others see.
     pub host: String,
+    /// The real host: the confirmed name from reverse DNS, else the address.
+    /// Server bans and operator masks match this (and `ip`).
+    pub real_host: String,
+    /// The address connected from; `None` for pseudo-users.
+    pub ip: Option<IpAddr>,
     /// The account logged into, set by a module (services).
     pub account: Option<String>,
     /// Registration is complete: the user is visible to others.
@@ -51,7 +57,9 @@ impl User {
             nick: None,
             user: None,
             realname: String::new(),
+            real_host: host.clone(),
             host,
+            ip: None,
             account: None,
             registered: false,
             away: None,
@@ -81,6 +89,16 @@ impl User {
     /// `nick!user@host`, the source of the user's lines.
     pub fn prefix(&self) -> String {
         format!("{}!{}@{}", self.nick(), self.user(), self.host)
+    }
+
+    /// Whether a strict `user@host` mask (K-line, operator host) matches
+    /// the real user: its real host or its address, whatever others see.
+    pub fn matches_real(&self, mask: &crate::mask::Mask) -> bool {
+        let user = self.user.as_deref().unwrap_or("*");
+        mask.matches_userhost(user, &self.real_host)
+            || self
+                .ip
+                .is_some_and(|ip| mask.matches_userhost(user, &host_of(ip)))
     }
 }
 

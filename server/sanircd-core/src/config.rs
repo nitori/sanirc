@@ -48,6 +48,11 @@ pub struct ConnectionLimits {
     pub ipv6_prefix: u8,
     /// Addresses that skip these limits and K-lines.
     pub exempt: Vec<crate::mask::HostMask>,
+    /// Look up each address's host name (reverse DNS, confirmed forward) before
+    /// registration. Off here; the server binary turns it on from its config.
+    pub resolve_hosts: bool,
+    /// How long registration waits for the lookup.
+    pub resolve_timeout: Duration,
 }
 
 impl Default for ConnectionLimits {
@@ -58,6 +63,8 @@ impl Default for ConnectionLimits {
             per_ip_per_minute: 10,
             ipv6_prefix: 64,
             exempt: vec![local("127.0.0.1"), local("::1")],
+            resolve_hosts: false,
+            resolve_timeout: Duration::from_secs(5),
         }
     }
 }

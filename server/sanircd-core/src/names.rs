@@ -44,6 +44,31 @@ pub fn user_name(raw: &str, max_len: usize) -> String {
     }
 }
 
+/// The longest host name used as a host (as `HOSTLEN` elsewhere).
+pub const MAX_HOST_LEN: usize = 63;
+
+/// A name from reverse DNS, made usable as a host: lowercase, without the
+/// final dot, labels of letters, digits and inner hyphens, at most
+/// [`MAX_HOST_LEN`] long. Names that look like addresses (all-digit top
+/// label) or reverse zones (`.arpa`) are refused, as is anything else.
+pub fn host_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    let labels: Vec<&str> = name.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    let top = labels.last()?;
+    let ok = name.len() <= MAX_HOST_LEN
+        && labels.iter().all(label_ok)
+        && !top.bytes().all(|b| b.is_ascii_digit())
+        && *top != "arpa";
+    ok.then_some(name)
+}
+
 /// `s` cut to at most `max` bytes, on a character boundary.
 pub fn truncate(s: &str, max: usize) -> &str {
     if s.len() <= max {
@@ -91,6 +116,31 @@ mod tests {
         assert_eq!(user_name("a@b!c d", 10), "~abcd");
         assert_eq!(user_name("verylongusername", 10), "~verylongus");
         assert_eq!(user_name("@@", 10), "~user");
+    }
+
+    #[test]
+    fn host_names() {
+        let ok = |n: &str| host_name(n).unwrap_or_else(|| panic!("{n} refused"));
+        assert_eq!(ok("Foo.Example.NET."), "foo.example.net");
+        assert_eq!(ok("dsl-1-2-3-4.isp.example"), "dsl-1-2-3-4.isp.example");
+        assert_eq!(ok("localhost"), "localhost");
+        for bad in [
+            "1.2.3.4",
+            "1234",
+            "4.3.2.1.in-addr.arpa",
+            "a..b",
+            "-a.example",
+            "a-.example",
+            "under_score.example",
+            "sp ace.example",
+            "ä.example",
+            "",
+            ".",
+        ] {
+            assert_eq!(host_name(bad), None, "{bad}");
+        }
+        let long = format!("{}.example", "a".repeat(60));
+        assert_eq!(host_name(&long), None);
     }
 
     #[test]

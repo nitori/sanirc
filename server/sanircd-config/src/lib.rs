@@ -147,6 +147,10 @@ pub struct ConnectionsSection {
     /// Addresses and ranges that skip the limits and K-lines (IP, CIDR or
     /// IPv4 wildcards; checked when the server applies them).
     pub exempt: Vec<String>,
+    /// Look up each client's host name (reverse DNS, confirmed forward).
+    pub resolve_hosts: bool,
+    /// Seconds registration waits for that lookup.
+    pub resolve_timeout: u64,
 }
 
 impl Default for ConnectionsSection {
@@ -156,6 +160,8 @@ impl Default for ConnectionsSection {
             per_ip_per_minute: 10,
             ipv6_prefix: 64,
             exempt: vec!["127.0.0.1".into(), "::1".into()],
+            resolve_hosts: true,
+            resolve_timeout: 5,
         }
     }
 }
@@ -295,6 +301,9 @@ impl Config {
         }
         if !(1..=128).contains(&conn.ipv6_prefix) {
             return Err("[connections] ipv6_prefix must be 1 to 128".into());
+        }
+        if !(1..=30).contains(&conn.resolve_timeout) {
+            return Err("[connections] resolve_timeout must be 1 to 30 seconds".into());
         }
         if self.services.max_failed_logins == 0 {
             return Err("services.max_failed_logins must be at least 1".into());

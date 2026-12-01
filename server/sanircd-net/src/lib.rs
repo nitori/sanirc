@@ -6,6 +6,7 @@
 //! [`Server`], feeds it inputs one at a time and carries out its outputs.
 //! See `docs/server/design.md`.
 
+mod dns;
 mod tls;
 
 pub use tls::{TlsConfig, load as load_tls};
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sanircd_core::proto::{LineBuffer, Message, ParseError};
 use sanircd_core::{JobId, JobResult, Output, Server, SessionId, Time};
+
+use crate::dns::Dns;
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufWriter, ReadHalf, WriteHalf,
 };
@@ -171,6 +174,11 @@ enum Input {
         id: JobId,
         result: JobResult,
     },
+    /// A host name lookup finished: the confirmed name, if any.
+    Resolved {
+        id: SessionId,
+        host: Option<String>,
+    },
 }
 
 /// One received line, checked and parsed.
@@ -257,6 +265,7 @@ async fn core_loop(
     shutdown: impl Future<Output = ()>,
 ) {
     let mut conns: HashMap<SessionId, Conn> = HashMap::new();
+    let dns = Dns::new();
     let mut shutdown = std::pin::pin!(shutdown);
     // SIGHUP reloads the configuration, like REHASH.
     #[cfg(unix)]
@@ -280,7 +289,7 @@ async fn core_loop(
         tokio::select! {
             () = &mut shutdown => {
                 log::info!("shutting down");
-                stop(&mut server, &mut conns, &jobs);
+                stop(&mut server, &mut conns, &jobs, &dns);
                 return;
             }
             input = rx.recv() => match input {
@@ -294,17 +303,22 @@ async fn core_loop(
             }
         }
         // An operator's DIE.
-        if let Some(reason) = flush(&mut server, &mut conns, &jobs) {
+        if let Some(reason) = flush(&mut server, &mut conns, &jobs, &dns) {
             log::info!("shutting down: DIE ({reason})");
-            stop(&mut server, &mut conns, &jobs);
+            stop(&mut server, &mut conns, &jobs, &dns);
             return;
         }
     }
 }
 
-fn stop(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, jobs: &mpsc::Sender<Input>) {
+fn stop(
+    server: &mut Server,
+    conns: &mut HashMap<SessionId, Conn>,
+    jobs: &mpsc::Sender<Input>,
+    dns: &Dns,
+) {
     server.shutdown("Server shutting down");
-    flush(server, conns, jobs);
+    flush(server, conns, jobs, dns);
 }
 
 fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Input) {
@@ -333,17 +347,24 @@ fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Inpu
             }
         }
         Input::JobDone { id, result } => server.job_done(id, result, now()),
+        Input::Resolved { id, host } => {
+            if let Some(name) = &host {
+                log::debug!("#{}: host name {name}", id.0);
+            }
+            server.resolved(id, host, now());
+        }
     }
 }
 
 /// Carry out the server's outputs. A client whose queue is full is cut off
 /// at once ("SendQ exceeded"). Jobs run on the blocking thread pool; their
-/// results come back as inputs. Returns the reason if an operator asked the
-/// server to shut down.
+/// results come back as inputs, as do host name lookups. Returns the reason
+/// if an operator asked the server to shut down.
 fn flush(
     server: &mut Server,
     conns: &mut HashMap<SessionId, Conn>,
     jobs: &mpsc::Sender<Input>,
+    dns: &Dns,
 ) -> Option<String> {
     let mut die = None;
     while let Some(out) = server.poll_output() {
@@ -374,6 +395,7 @@ fn flush(
                     let _ = conn.out.try_send(Out::Relax);
                 }
             }
+            Output::Resolve { session, ip } => dns.start(session, ip, jobs),
             Output::Job { id, job } => {
                 let jobs = jobs.clone();
                 tokio::spawn(async move {

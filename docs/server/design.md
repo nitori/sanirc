@@ -70,6 +70,19 @@ Server-to-server protocols (RFC 2813, TS6, …) are out of scope, see [Non-goals
 - **Version policy:** clients only ever see major.minor (`sanircd-0.1`, in `002`, `004`, WHOIS, VERSION and
   INFO), so a patch release fixing a known weakness isn't advertised. The full version is only in the
   server's own log.
+- **Host names** (done; `[connections] resolve_hosts`, default on):
+  - When a client connects, the core asks the driver to look up the address (`Output::Resolve`), and
+    registration waits for the answer (`Server::resolved`), at most `resolve_timeout` seconds (default 5).
+    The client sees `*** Looking up your hostname...` and then `*** Found your hostname` or
+    `*** Couldn't look up your hostname`.
+  - The driver does the reverse lookup (`hickory-resolver`, with the system's DNS settings) and uses the name
+    only if a forward lookup of it leads back to the address, so a reverse zone alone can't fake a host.
+  - The core then checks the name: lowercased, letters, digits and inner hyphens, at most 63 characters, not
+    an address or an `.arpa` name. Anything else, no answer, or an answer after the timeout means the address
+    is used.
+  - A user keeps its real host (`User::real_host`, the name or the address) and its address apart from the
+    host others see. K-lines and `[[oper]]` hosts match both the real host and the address, so IP and CIDR
+    K-lines keep working on users that have names.
 - Registration timeout, ping timeout, and a per-client send-queue limit: a client that cannot keep up is
   disconnected instead of making the server buffer without bound.
 - Per-IP connection limits and incoming flood limits.
@@ -517,7 +530,7 @@ defaults. `sanircd.example.toml` in the repository shows every setting. Flags (`
 |---|---|---|
 | `sanirc-proto` | `shared/` | The role-neutral message layer, shared with the client: parsing, encoding, tags, casemapping, ISUPPORT and mode types. Its ADR already anticipates reuse by a server. |
 | `sanircd-core` | `server/` | The sans-IO server: users and sessions, channels, registries (capabilities, commands, modes, ranks), events and per-session rendering, the module API (`Module`, `Ctx`, pseudo-users, jobs). No IO, no runtime, no clock. |
-| `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool. |
+| `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool, host name lookups (hickory-resolver). |
 | `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection) and ChanServ (registered channels, access lists). |
 | `sanircd-store` | `server/` | Persistence: SQLite on a writer thread with group commit, a snapshot loaded before listening, confirmed writes (called from jobs). |
 | `sanircd-config` | `server/` | The config file (TOML): server and network name, listeners, TLS certificate, MOTD (a file or the text), limits, services settings, log level. Every setting has a default; unknown keys and bad values are errors with the line they're on; relative paths are relative to the file. Operators and which capabilities are enabled come later. |

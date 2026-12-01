@@ -227,6 +227,8 @@ fn connections(config: &Config) -> Result<ConnectionLimits, String> {
         per_ip_per_minute: c.per_ip_per_minute,
         ipv6_prefix: c.ipv6_prefix,
         exempt,
+        resolve_hosts: c.resolve_hosts,
+        resolve_timeout: Duration::from_secs(c.resolve_timeout),
     })
 }
 

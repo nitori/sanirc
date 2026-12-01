@@ -30,6 +30,8 @@ pub struct Session {
     pub exempt: bool,
     /// Counted in its address's open connections (under this key).
     pub counted: Option<IpAddr>,
+    /// The reverse DNS lookup is running: registration waits.
+    pub dns_pending: bool,
 }
 
 impl Session {
@@ -48,6 +50,7 @@ impl Session {
             oper_pending: false,
             exempt: false,
             counted: None,
+            dns_pending: false,
         }
     }
 }

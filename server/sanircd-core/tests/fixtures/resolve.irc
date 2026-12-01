@@ -1,0 +1,82 @@
+# Host names: looked up when a client connects (reverse DNS, confirmed by
+# the driver), registration waits for the answer or the timeout. Server
+# bans and operator hosts match the name and the address.
+config resolve=5 oper=admin:pw:*@admin.example.org
+connect a 192.0.2.1
+a< :irc.test NOTICE * :*** Looking up your hostname...
+a: NICK alice
+a: USER alice 0 * :Alice
+a!
+dns a Admin.Example.ORG.
+a< :irc.test NOTICE alice :*** Found your hostname
+a< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@admin.example.org
+a*
+a: OPER admin pw
+J: run
+a~ :irc.test 381 alice :You are now an IRC operator
+a*
+a: JOIN #r
+a*
+
+# No name: the address. CAP negotiation and the lookup both have to end.
+connect b 198.51.100.7
+b< :irc.test NOTICE * :*** Looking up your hostname...
+b: CAP LS 302
+b*
+b: NICK bob
+b: USER bob 0 * :Bob
+b: CAP END
+b!
+dns b none
+b< :irc.test NOTICE bob :*** Couldn't look up your hostname
+b< :irc.test 001 bob :Welcome to the Test IRC Network bob!~bob@198.51.100.7
+b*
+b: JOIN #r
+a< :bob!~bob@198.51.100.7 JOIN #r
+b*
+
+# A name that can't be a host is ignored.
+connect c 198.51.100.8
+c*
+dns c 8.100.51.198.in-addr.arpa
+c< :irc.test NOTICE * :*** Couldn't look up your hostname
+register c carol
+
+# No answer in time: the address. A late answer changes nothing.
+connect d 203.0.113.5
+d*
+d: NICK dave
+d: USER dave 0 * :Dave
+T: +4s
+d!
+T: +1s
+d< :irc.test NOTICE dave :*** Couldn't look up your hostname
+d< :irc.test 001 dave :Welcome to the Test IRC Network dave!~dave@203.0.113.5
+d*
+dns d late.example.net
+d!
+d: JOIN #r
+a< :dave!~dave@203.0.113.5 JOIN #r
+d*
+
+# A K-line on an address matches a user known by name, and one on a name
+# matches too.
+connect e 192.0.2.50
+e*
+dns e dsl-50.isp.example
+register e erin
+a: KLINE *@192.0.2.0/24 :range
+e< ERROR :Closing Link: dsl-50.isp.example (K-lined: range)
+A: closed e
+a~ :irc.test NOTICE alice :*** Notice -- alice added a K-line on *@192.0.2.0/24 permanently (range); disconnected: erin; not disconnected: alice (operator)
+a: KLINE *@*.isp.example :isp
+a~ :irc.test NOTICE alice :*** Notice -- alice added a K-line on *@*.isp.example permanently (isp)
+connect f 198.51.100.60
+f*
+f: NICK frank
+f: USER frank 0 * :Frank
+dns f dsl-60.isp.example
+f< :irc.test NOTICE frank :*** Found your hostname
+f< :irc.test 465 frank :You are banned from this server: isp
+f< ERROR :Closing Link: dsl-60.isp.example (K-lined: isp)
+A: closed f
