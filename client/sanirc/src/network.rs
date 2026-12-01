@@ -129,8 +129,6 @@ pub struct Network {
 #[derive(Clone, Debug)]
 pub struct Typist {
     pub nick: String,
-    /// Paused rather than typing.
-    pub paused: bool,
     /// When it lapses without news.
     pub until: std::time::Instant,
 }

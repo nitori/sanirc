@@ -1496,7 +1496,9 @@ impl Workspace {
         });
     }
 
-    /// "bob is typing…" above the input, for the current buffer.
+    /// "bob is typing…" below the header, for the current buffer. The
+    /// scrollback is bottom-aligned, so the strip only hides its top edge;
+    /// the newest lines stay where they are.
     fn render_typing(&self) -> Option<impl IntoElement> {
         if !self.config.settings.display.show_typing {
             return None;
@@ -1508,24 +1510,11 @@ impl Workspace {
             return None;
         }
         let typists = net.typists(&b.target, Instant::now());
-        let active: Vec<&str> = typists
-            .iter()
-            .filter(|t| !t.paused)
-            .map(|t| t.nick.as_str())
-            .collect();
-        let paused: Vec<&str> = typists
-            .iter()
-            .filter(|t| t.paused)
-            .map(|t| t.nick.as_str())
-            .collect();
-        let text = if !active.is_empty() {
-            let verb = if active.len() == 1 { "is" } else { "are" };
-            format!("{} {verb} typing…", name_list(&active))
-        } else if !paused.is_empty() {
-            format!("{} stopped typing", name_list(&paused))
-        } else {
+        if typists.is_empty() {
             return None;
-        };
+        }
+        let names: Vec<&str> = typists.iter().map(|t| t.nick.as_str()).collect();
+        let verb = if names.len() == 1 { "is" } else { "are" };
         Some(
             div()
                 .flex_none()
@@ -1533,7 +1522,9 @@ impl Workspace {
                 .py(px(2.))
                 .text_size(px(12.))
                 .text_color(theme::dim())
-                .child(text),
+                .border_b_1()
+                .border_color(theme::border())
+                .child(format!("{} {verb} typing…", name_list(&names))),
         )
     }
 
@@ -4599,6 +4590,7 @@ impl Render for Workspace {
                                             .flex_1()
                                             .min_w_0()
                                             .child(self.render_header(cx))
+                                            .children(self.render_typing())
                                             .child(
                                                 div()
                                                     .relative()
@@ -4633,7 +4625,6 @@ impl Render for Workspace {
                                     .children(userlist),
                             )
                             .children(self.render_paste_prompt(cx))
-                            .children(self.render_typing())
                             .child(self.render_input_bar()),
                     ),
             )

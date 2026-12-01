@@ -142,7 +142,7 @@ pub struct DisplaySettings {
     pub reply_target: ReplyTarget,
     /// Where notices from the server go (e.g. an operator's server notices).
     pub server_notice_target: ServerNoticeTarget,
-    /// Show who is typing (`+typing`) above the input line.
+    /// Show who is typing (`+typing`) below the header.
     pub show_typing: bool,
     /// Lines restored from history when a channel or query buffer opens.
     pub replay_lines: u32,

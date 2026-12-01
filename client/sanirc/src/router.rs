@@ -157,8 +157,8 @@ impl Router<'_> {
         }
     }
 
-    /// `+typing` from someone: kept per buffer until it lapses (6 s typing,
-    /// 30 s paused), ends with `done` or when they speak or leave.
+    /// `+typing` from someone: `active` is kept per buffer until it lapses
+    /// (6 s); `paused` and `done` end it, as does speaking or leaving.
     fn typing(&mut self, source: &sanirc_client::proto::Source, target: &[u8], state: Typing) {
         let st = self.net.conn.state();
         // A private one is about their query.
@@ -170,15 +170,12 @@ impl Router<'_> {
         let key = st.casemapping().fold(&place);
         let nick = self.d(source.nick());
         self.net.stop_typing(source.nick(), Some(&place));
-        let lasts = match state {
-            Typing::Active => Duration::from_secs(6),
-            Typing::Paused => Duration::from_secs(30),
-            Typing::Done => return,
-        };
+        if state != Typing::Active {
+            return;
+        }
         self.net.typing.entry(key).or_default().push(Typist {
             nick,
-            paused: state == Typing::Paused,
-            until: Instant::now() + lasts,
+            until: Instant::now() + Duration::from_secs(6),
         });
     }
 
@@ -1588,23 +1585,24 @@ mod tests {
         let mut h = Harness::new();
         let bi = h.in_channel();
         let now = Instant::now();
-        let typists = |h: &Harness, target: &[u8]| -> Vec<(String, bool)> {
+        let typists = |h: &Harness, target: &[u8]| -> Vec<String> {
             h.net
                 .typists(target, now)
                 .iter()
-                .map(|t| (t.nick.clone(), t.paused))
+                .map(|t| t.nick.clone())
                 .collect()
         };
         assert!(pushes(&h.feed(Some(bi), "@+typing=active :bob!b@h TAGMSG #chan")).is_empty());
-        assert_eq!(typists(&h, b"#chan"), [(s("bob"), false)]);
-        h.feed(Some(bi), "@+typing=paused :bob!b@h TAGMSG #chan");
-        assert_eq!(typists(&h, b"#chan"), [(s("bob"), true)]);
-        // Speaking ends it.
+        h.feed(Some(bi), "@+typing=active :carol!c@h TAGMSG #chan");
+        assert_eq!(typists(&h, b"#chan"), [s("bob"), s("carol")]);
+        // Pausing ends it, as does speaking.
+        h.feed(Some(bi), "@+typing=paused :carol!c@h TAGMSG #chan");
+        assert_eq!(typists(&h, b"#chan"), [s("bob")]);
         h.feed(Some(bi), ":bob!b@h PRIVMSG #chan :hi");
         assert!(typists(&h, b"#chan").is_empty());
         // Private typing is about their query.
         h.feed(Some(bi), "@+typing=active :bob!b@h TAGMSG me");
-        assert_eq!(typists(&h, b"Bob"), [(s("bob"), false)]);
+        assert_eq!(typists(&h, b"Bob"), [s("bob")]);
         h.feed(Some(bi), "@+typing=done :bob!b@h TAGMSG me");
         assert!(typists(&h, b"bob").is_empty());
 

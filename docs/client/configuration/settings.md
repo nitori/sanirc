@@ -125,7 +125,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `input.replace_list` | bool | false | Apply the replace list | P2 |
 | `input.interpret_percent_codes` | bool | false | Interpret `%B`-style codes | P2 |
 | `input.send_typing` | bool | true | Send typing notifications (Settings → Messages; done) | P2 |
-| `display.show_typing` | bool | true | Show who is typing above the input line (Settings → Messages; done) | P2 |
+| `display.show_typing` | bool | true | Show who is typing below the header (Settings → Messages; done) | P2 |
 | `input.emoji_skin_tone` | enum | none | Default skin tone | P2 |
 
 ### Highlights and alerts

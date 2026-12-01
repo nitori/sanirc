@@ -33,7 +33,7 @@ label = "Typing"
 [[fieldset.item]]
 field = "show_typing"
 label = "Show who is typing"
-help = "Above the input line, for servers that relay typing notifications."
+help = "Below the header, for servers that relay typing notifications."
 
 [[fieldset.item]]
 field = "send_typing"
