@@ -84,6 +84,7 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `actions.rs` | App actions and the default key bindings |
 | `menu.rs` | Popup menus, used for the menu bar and context menus |
 | `selection.rs` | Text selection in the scrollback |
+| `scrollbar.rs` | The scrollback's floating scroll bar: thumb geometry (estimated beyond the view), drag, when it shows and fades |
 | `theme.rs` | Colours |
 | `testbuffer.rs` | `/testbuffer`: sample lines for checking rendering |
 | `window_state.rs` | `state/window.toml`: restores the window's placement and pane widths on start, tracks them, saves on quit |

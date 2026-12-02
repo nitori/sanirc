@@ -112,6 +112,15 @@ and ad-hoc `/server` connections follow the network or global setting.
 - When opening a channel or query buffer, restore the last *N* lines from the log on disk, visually
   distinguished as replay (see [logging](logging.md)). **P1**
 - Smooth scrolling and "scroll to bottom on new message only when already at bottom". **P0**
+- **Scroll bar (P1).** It floats over the right edge of the scrollback, inside the lines' right padding, so it
+  takes no width from the lines.
+  - It appears only while the view scrolls (mouse wheel, scrolling keys), while the mouse is over the right edge
+    and while the thumb is dragged. It fades out a second after the last of these ends.
+  - The thumb's length is the visible part's share of the whole scrollback, but at least 32 px. Lines that
+    haven't been laid out yet count as one line each, so the length is an estimate.
+  - Dragging the thumb scrolls. A click beside the thumb moves it under the mouse, and dragging can go on from
+    there. Dragging it to the bottom follows new lines again.
+  - There's nothing to show while all lines fit.
 
 ## Selection and copy
 

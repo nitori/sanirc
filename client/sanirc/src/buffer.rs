@@ -321,6 +321,40 @@ impl Buffer {
         !self.hidden(ix) && !matches!(self.summary(ix), Some((_, false)))
     }
 
+    /// The rows line `ix` takes, counting a wrapped line as one: none when
+    /// hidden, two for the first line of an expanded run (the summary, then
+    /// the line itself). The scroll bar estimates with this.
+    pub fn rows(&self, ix: usize) -> u32 {
+        if ix >= self.lines.len() || self.hidden(ix) {
+            0
+        } else if matches!(self.summary(ix), Some((_, true))) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The rows above line `first` and below line `last`.
+    pub fn rows_outside(&self, first: usize, last: usize) -> (u32, u32) {
+        let above = (0..first).map(|ix| self.rows(ix)).sum();
+        let below = (last + 1..self.lines.len()).map(|ix| self.rows(ix)).sum();
+        (above, below)
+    }
+
+    /// The line `row` rows from the top, and how many rows into it that is;
+    /// none past the last line.
+    pub fn line_at_row(&self, row: f32) -> Option<(usize, f32)> {
+        let mut start = 0.;
+        for ix in 0..self.lines.len() {
+            let rows = self.rows(ix) as f32;
+            if rows > 0. && row < start + rows {
+                return Some((ix, (row - start).max(0.)));
+            }
+            start += rows;
+        }
+        None
+    }
+
     /// Expand or collapse the run whose first shown line is line `id`.
     pub fn toggle_run(&mut self, id: u64) {
         let Some(ix) = self.index_of(id) else { return };
@@ -476,6 +510,32 @@ mod tests {
             (0..6).map(|i| b.hidden(i)).collect::<Vec<_>>(),
             [false, true, false, true, true, true]
         );
+    }
+
+    #[test]
+    fn rows_follow_what_is_drawn() {
+        let mut b = Buffer::new(BufferKind::Channel, b"#c".to_vec(), "#c");
+        let push = |b: &mut Buffer, line: Line| b.push(line, Activity::Events, false, false);
+        push(&mut b, Line::event("hello"));
+        push(&mut b, join("a"));
+        push(&mut b, join("b"));
+        push(&mut b, join("c"));
+        push(&mut b, Line::event("bye"));
+        let rows = |b: &Buffer| (0..5).map(|i| b.rows(i)).collect::<Vec<_>>();
+        // Collapsed: the run is its summary.
+        assert_eq!(rows(&b), [1, 1, 0, 0, 1]);
+        assert_eq!(b.rows_outside(1, 1), (1, 1));
+        assert_eq!(b.line_at_row(0.5), Some((0, 0.5)));
+        assert_eq!(b.line_at_row(2.25), Some((4, 0.25)));
+        assert_eq!(b.line_at_row(3.), None);
+        // Expanded: the summary and every line.
+        b.toggle_run(1);
+        assert_eq!(rows(&b), [1, 2, 1, 1, 1]);
+        assert_eq!(b.rows_outside(0, 2), (0, 2));
+        assert_eq!(b.line_at_row(2.5), Some((1, 1.5)));
+        b.set_joinpart(JoinPartMode::Hide);
+        assert_eq!(rows(&b), [1, 0, 0, 0, 1]);
+        assert_eq!(b.line_at_row(1.), Some((4, 0.)));
     }
 
     #[test]

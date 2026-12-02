@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context,
-    CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    ListOffset, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    SharedString, StrikethroughStyle, StyledText, Subscription, Task, TextLayout, TextRun,
-    UnderlineStyle, Window, anchored, canvas, deferred, div, ease_in_out, hsla, list, point,
-    prelude::*, px, relative, uniform_list,
+    CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable, FontStyle, FontWeight,
+    HitboxBehavior, Hsla, ListOffset, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollWheelEvent, SharedString, StrikethroughStyle, StyledText,
+    Subscription, Task, TextLayout, TextRun, UnderlineStyle, Window, anchored, canvas, deferred,
+    div, ease_in_out, hsla, list, point, prelude::*, px, relative, uniform_list,
 };
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
@@ -34,6 +34,7 @@ use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
 use crate::passwords::{PasswordEvent, PasswordStore};
 use crate::replay;
 use crate::router::{self, Action};
+use crate::scrollbar::{self, Metrics, Thumb};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::theme;
@@ -193,6 +194,13 @@ pub struct Workspace {
     userlist: Vec<UserRow>,
     /// Scrollback lines painted in the last frame, for mouse hit testing.
     hits: Rc<RefCell<Vec<Hit>>>,
+    /// Every scrollback item painted in the last frame (index, bounds), hidden
+    /// lines aside, for the scroll bar.
+    painted: Rc<RefCell<Vec<Painted>>>,
+    /// When the scroll bar shows, and its drag.
+    scrollbar: scrollbar::Visibility,
+    /// Repaints when the scroll bar is due to fade out.
+    scrollbar_wake: Option<Task<()>>,
     /// A mouse selection drag is in progress in the scrollback.
     dragging: bool,
     show_userlist: bool,
@@ -273,6 +281,9 @@ struct Hit {
     row: Bounds<Pixels>,
     text: TextLayout,
 }
+
+/// A scrollback item painted in the last frame: its index and bounds.
+type Painted = (usize, Bounds<Pixels>);
 
 impl Focusable for Workspace {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -360,6 +371,9 @@ impl Workspace {
             completion: None,
             userlist: Vec::new(),
             hits: Rc::default(),
+            painted: Rc::default(),
+            scrollbar: scrollbar::Visibility::default(),
+            scrollbar_wake: None,
             dragging: false,
             show_userlist: true,
             menu: None,
@@ -902,7 +916,9 @@ impl Workspace {
         self.selected = sel;
         self.completion = None;
         self.dragging = false;
+        self.scrollbar.drag = None;
         self.hits.borrow_mut().clear();
+        self.painted.borrow_mut().clear();
         self.current_buffer_mut().activity = Activity::None;
     }
 
@@ -1352,10 +1368,14 @@ impl Workspace {
     /// window-wide while a selection drag is in progress.
     fn scrollback_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let hits = self.hits.clone();
+        let painted = self.painted.clone();
         let dragging = self.dragging;
         let ws = cx.entity().downgrade();
         canvas(
-            move |_, _, _| hits.borrow_mut().clear(),
+            move |_, _, _| {
+                hits.borrow_mut().clear();
+                painted.borrow_mut().clear();
+            },
             move |_, _, window, _| {
                 if !dragging {
                     return;
@@ -1526,6 +1546,244 @@ impl Workspace {
                     .flex_none()
                     .ml(px(-(RESIZE_HANDLE + 8.) / 2.)),
             )
+    }
+
+    // ----------------------------------------------------------- scroll bar
+
+    /// The view scrolled: show the scroll bar for a while.
+    fn show_scrollbar(&mut self, cx: &mut Context<Self>) {
+        self.scrollbar.linger(Instant::now());
+        // Repaint when it is due to fade out (a frame late, so the fade has
+        // begun and keeps itself going).
+        self.scrollbar_wake = Some(cx.spawn(async move |this, cx| {
+            let wait = scrollbar::LINGER + Duration::from_millis(20);
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }));
+        cx.notify();
+    }
+
+    fn hover_scrollbar(&mut self, over: bool, cx: &mut Context<Self>) {
+        if self.scrollbar.hover(over, Instant::now()) {
+            if !over {
+                self.show_scrollbar(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The current buffer's content around the view, from the items painted
+    /// this frame (lines further out count as one row each), and the height
+    /// of one row. None while nothing is painted.
+    fn scroll_metrics(&self) -> Option<(Metrics, Pixels)> {
+        let buf = self.current_buffer();
+        let view = buf.list.viewport_bounds();
+        let painted = self.painted.borrow();
+        let mut first: Option<(usize, Bounds<Pixels>)> = None;
+        let mut last: Option<(usize, Bounds<Pixels>)> = None;
+        let mut row: Option<Pixels> = None;
+        for &(ix, b) in painted.iter() {
+            let rows = buf.rows(ix);
+            if rows == 0 || b.bottom() <= view.top() || b.top() >= view.bottom() {
+                continue;
+            }
+            // The shortest item per row is a line that doesn't wrap.
+            let height = b.size.height * (1. / rows as f32);
+            row = Some(row.map_or(height, |r| r.min(height)));
+            if first.is_none_or(|(f, _)| ix < f) {
+                first = Some((ix, b));
+            }
+            if last.is_none_or(|(l, _)| ix > l) {
+                last = Some((ix, b));
+            }
+        }
+        let ((first, top), (last, bottom), row) = (first?, last?, row?);
+        let (above, below) = buf.rows_outside(first, last);
+        let metrics = Metrics {
+            above: row * above as f32 + (view.top() - top.top()).max(px(0.)),
+            view: view.size.height,
+            below: row * below as f32 + (bottom.bottom() - view.bottom()).max(px(0.)),
+        };
+        Some((metrics, row))
+    }
+
+    /// The scroll bar, floating over the scrollback's right edge (in the
+    /// lines' right padding). It comes after the list, so it sees where the
+    /// list painted its items in this frame.
+    fn scrollbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws = cx.entity().downgrade();
+        let paint_ws = ws.clone();
+        let dragging = self.scrollbar.drag.is_some();
+        canvas(
+            move |bounds, window, cx| {
+                let ws = ws.upgrade()?;
+                let this = ws.read(cx);
+                let (metrics, row) = this.scroll_metrics()?;
+                let thumb = match this.scrollbar.drag {
+                    Some(drag) => drag.thumb,
+                    None => scrollbar::thumb(bounds.size.height, metrics)?,
+                };
+                // Wheel scrolling still reaches the list underneath.
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
+                Some((hitbox, thumb, metrics, row))
+            },
+            move |bounds, state, window, cx| {
+                let ws = paint_ws;
+                if dragging {
+                    // Follow the mouse window-wide until the button is let go.
+                    window.set_window_cursor_style(CursorStyle::Arrow);
+                    let w = ws.clone();
+                    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        w.update(cx, |this, cx| {
+                            if ev.pressed_button == Some(MouseButton::Left) {
+                                this.drag_scrollbar(ev.position.y, cx);
+                            } else {
+                                // Let go outside the window.
+                                this.end_scrollbar_drag(cx);
+                            }
+                        })
+                        .ok();
+                    });
+                    let w = ws.clone();
+                    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+                            w.update(cx, |this, cx| this.end_scrollbar_drag(cx)).ok();
+                        }
+                    });
+                }
+                let Some((hitbox, thumb, metrics, row)) = state else {
+                    return;
+                };
+                window.set_cursor_style(CursorStyle::Arrow, &hitbox);
+                let Some(this) = ws.upgrade() else { return };
+                let shown = &this.read(cx).scrollbar;
+                let active = shown.hovered || shown.drag.is_some();
+                let opacity = shown.opacity(Instant::now());
+                if opacity > 0. {
+                    let width = if active {
+                        scrollbar::THUMB_ACTIVE
+                    } else {
+                        scrollbar::THUMB
+                    };
+                    let thumb_bounds = Bounds::new(
+                        point(
+                            bounds.right() - scrollbar::INSET - width,
+                            bounds.top() + thumb.top,
+                        ),
+                        gpui::size(width, thumb.len),
+                    );
+                    let alpha = if active { 0.7 } else { 0.45 };
+                    window.paint_quad(
+                        gpui::fill(thumb_bounds, theme::dim().opacity(alpha * opacity))
+                            .corner_radii(width * 0.5),
+                    );
+                    if opacity < 1. {
+                        window.request_animation_frame();
+                    }
+                }
+                let w = ws.clone();
+                let over = hitbox.clone();
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let over = over.is_hovered(window);
+                        w.update(cx, |this, cx| this.hover_scrollbar(over, cx)).ok();
+                    }
+                });
+                let w = ws.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        w.update(cx, |this, cx| this.hover_scrollbar(false, cx))
+                            .ok();
+                    }
+                });
+                window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble
+                        || ev.button != MouseButton::Left
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    let y = ev.position.y;
+                    ws.update(cx, |this, cx| {
+                        this.start_scrollbar_drag(y, bounds, thumb, metrics, row, cx)
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .top_0()
+        .right_0()
+        .h_full()
+        .w(scrollbar::STRIP)
+    }
+
+    /// The mouse went down on the scroll bar's strip (`track`) at `y`: on the
+    /// thumb it grabs it there, beside it the thumb jumps under the mouse.
+    fn start_scrollbar_drag(
+        &mut self,
+        y: Pixels,
+        track: Bounds<Pixels>,
+        thumb: Thumb,
+        metrics: Metrics,
+        row: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let at = y - track.top();
+        let on_thumb = thumb.contains(at);
+        self.scrollbar.drag = Some(scrollbar::Drag {
+            grab: if on_thumb {
+                at - thumb.top
+            } else {
+                thumb.len * 0.5
+            },
+            track_top: track.top(),
+            track: track.size.height,
+            thumb,
+            range: metrics.range(),
+            row,
+        });
+        if !on_thumb {
+            self.drag_scrollbar(y, cx);
+        }
+        cx.notify();
+    }
+
+    /// Scroll to where the dragged thumb is, with the mouse at `y`.
+    fn drag_scrollbar(&mut self, y: Pixels, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.scrollbar.drag else {
+            return;
+        };
+        let fraction = drag.move_to(y);
+        let (range, row) = (drag.range, drag.row);
+        let buf = self.current_buffer();
+        let at = if fraction < 1. {
+            buf.line_at_row((range * fraction) / row)
+        } else {
+            None
+        };
+        buf.list.scroll_to(match at {
+            Some((ix, into)) => ListOffset {
+                item_ix: ix,
+                offset_in_item: row * into,
+            },
+            // At the bottom: follow new lines again.
+            None => ListOffset {
+                item_ix: usize::MAX,
+                offset_in_item: px(0.),
+            },
+        });
+        cx.notify();
+    }
+
+    fn end_scrollbar_drag(&mut self, cx: &mut Context<Self>) {
+        if self.scrollbar.drag.take().is_some() {
+            self.show_scrollbar(cx);
+        }
     }
 
     // --------------------------------------------------------------- output
@@ -3784,7 +4042,7 @@ impl Workspace {
                 offset_in_item: px(0.),
             }),
         }
-        cx.notify();
+        self.show_scrollbar(cx);
     }
 
     fn list_networks(&mut self) {
@@ -4788,17 +5046,26 @@ impl Workspace {
         if ix >= buf.lines.len() || buf.hidden(ix) {
             return div().into_any_element();
         }
-        match buf.summary(ix) {
-            None => self.line_row(ix, window),
-            Some((run, false)) => self.summary_row(ix, run, false, cx),
-            Some((run, true)) => div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .child(self.summary_row(ix, run, true, cx))
-                .child(self.line_row(ix, window))
-                .into_any_element(),
-        }
+        let item = div().relative().flex().flex_col().w_full();
+        let item = match buf.summary(ix) {
+            None => item.child(self.line_row(ix, window)),
+            Some((run, expanded)) => item
+                .child(self.summary_row(ix, run, expanded, cx))
+                .when(expanded, |d| d.child(self.line_row(ix, window))),
+        };
+        // Records where the item was painted, for the scroll bar.
+        let painted = self.painted.clone();
+        item.child(
+            canvas(
+                move |bounds, _, _| painted.borrow_mut().push((ix, bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        )
+        .into_any_element()
     }
 
     /// The line that sums up the run `run` of the current buffer, which starts
@@ -5211,6 +5478,11 @@ impl Render for Workspace {
                                                     .on_mouse_move(
                                                         cx.listener(Self::scrollback_hover),
                                                     )
+                                                    .on_scroll_wheel(cx.listener(
+                                                        |this, _: &ScrollWheelEvent, _, cx| {
+                                                            this.show_scrollbar(cx)
+                                                        },
+                                                    ))
                                                     .child(self.scrollback_overlay(cx))
                                                     .child(
                                                         list(
@@ -5223,7 +5495,8 @@ impl Render for Workspace {
                                                         )
                                                         .size_full(),
                                                     )
-                                                    .child(self.nick_resize_handle(cx)),
+                                                    .child(self.nick_resize_handle(cx))
+                                                    .child(self.scrollbar(cx)),
                                             ),
                                     )
                                     .children(userlist),

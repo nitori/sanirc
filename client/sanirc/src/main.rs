@@ -17,6 +17,7 @@ mod passwords;
 mod replay;
 mod replies;
 mod router;
+mod scrollbar;
 mod selection;
 mod settings;
 mod testbuffer;
