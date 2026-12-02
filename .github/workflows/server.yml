@@ -31,6 +31,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
+          # Apart from the client's cache, whose Linux job has the same name.
+          key: server
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Formatting
         run: cargo fmt --all --check

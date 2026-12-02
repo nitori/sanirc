@@ -43,6 +43,8 @@ jobs:
       # Compiled dependencies, saved by runs on master; pull requests reuse them.
       - uses: Swatinem/rust-cache@v2
         with:
+          # Apart from the server's cache, whose Linux job has the same name.
+          key: client
           save-if: ${{ github.ref == 'refs/heads/master' }}
       - name: Formatting
         if: runner.os == 'Linux'
