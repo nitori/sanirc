@@ -2,6 +2,7 @@
 name = "sanirc-net"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 async-channel = "2.5.0"

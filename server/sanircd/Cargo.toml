@@ -3,6 +3,7 @@ name = "sanircd"
 # The server's own version: a `server-v<version>` tag releases it (docs/releasing.md).
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

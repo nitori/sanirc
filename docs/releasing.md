@@ -47,11 +47,13 @@ Release builds compile everything from scratch (caches don't carry over between 
 | File | What |
 |---|---|
 | `sanirc-<v>-windows-x64-setup.exe` | Installer (Inno Setup, `client/sanirc/packaging/sanirc.iss`): per user without admin rights, or for everyone; Start menu entry, optional desktop icon, uninstaller. Settings stay in the per-user folders. |
-| `sanirc-<v>-windows-x64-portable.zip` | Portable copy: one folder with `sanirc.exe` and `portable.txt` |
+| `sanirc-<v>-windows-x64-portable.zip` | Portable copy: one folder with `sanirc.exe`, `portable.txt` and `LICENSE.txt` |
 | `sanirc-<v>-linux-x86_64-portable.zip` | The same for Linux. Needs the usual desktop libraries (xcb, xkbcommon; Wayland and Vulkan at run time). Without `portable.txt` it uses the per-user folders. |
 
 **Server** (`release-server.yml`): `sanircd-<v>-linux-x86_64.tar.gz` and `sanircd-<v>-linux-aarch64.tar.gz`,
-static (musl) binaries that run on any Linux, with `sanircd.example.toml`.
+static (musl) binaries that run on any Linux, with `sanircd.example.toml` and `LICENSE`.
+
+Everything is under the GPL, version 3 or later (`LICENSE`); each archive and the installer carry a copy.
 
 ## Building the installer by hand
 

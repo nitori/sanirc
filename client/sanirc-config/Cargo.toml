@@ -2,6 +2,7 @@
 name = "sanirc-config"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 # The encrypted password file: argon2id derives the key from the master

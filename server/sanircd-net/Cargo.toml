@@ -2,6 +2,7 @@
 name = "sanircd-net"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 # Host name lookups (reverse DNS, confirmed forward).

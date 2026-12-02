@@ -58,8 +58,10 @@ jobs:
           mkdir -p dist "$dir"
           cp "target/release/${{ matrix.exe }}" client/sanirc/packaging/portable.txt "$dir/"
           if [ "$RUNNER_OS" = Windows ]; then
+            cp LICENSE "$dir/LICENSE.txt"
             7z a -tzip "$zip" "$dir"
           else
+            cp LICENSE "$dir/"
             zip -r "$zip" "$dir"
           fi
       - name: Installer
