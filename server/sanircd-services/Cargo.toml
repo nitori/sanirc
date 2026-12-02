@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 sanircd-core = { version = "0.1.0", path = "../sanircd-core" }
 sanircd-store = { version = "0.1.0", path = "../sanircd-store" }
 

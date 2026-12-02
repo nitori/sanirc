@@ -16,8 +16,7 @@
 
 use std::net::IpAddr;
 
-use hmac::{Hmac, Mac};
-use password_hash::rand_core::{OsRng, RngCore};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 /// The shortest key accepted.
@@ -123,7 +122,7 @@ pub fn generate_key() -> String {
     let mut key = String::with_capacity(48);
     while key.len() < 48 {
         let mut byte = [0u8; 1];
-        OsRng.fill_bytes(&mut byte);
+        getrandom::fill(&mut byte).expect("the OS random number generator");
         // 248 = 4 × 62: no bias towards the first characters.
         if byte[0] < 248 {
             key.push(CHARS[byte[0] as usize % CHARS.len()] as char);

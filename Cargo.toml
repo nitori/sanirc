@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["shared/*", "client/*", "server/*"]
+# Patched copies of dependencies (see `[patch.crates-io]`), not ours to lint or test.
+exclude = ["patches"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +13,11 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+[patch.crates-io]
+# xattr 0.2.3 (via gpui's http client and zed-async-tar) uses `libc::ENOATTR`,
+# which libc 0.2.191 dropped on Linux. Remove once gpui moves past it.
+xattr = { path = "patches/xattr" }
 
 # GPUI performs poorly unoptimised; keep debug builds usable.
 [profile.dev]

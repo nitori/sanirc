@@ -8,13 +8,13 @@ edition.workspace = true
 testing = []
 
 [dependencies]
-argon2 = "0.5.3"
+argon2 = "0.6.0"
 # Host cloaks (HMAC-SHA256); the versions share `digest` with argon2.
-hmac = "0.12.1"
-# Salts from the OS RNG.
-password-hash = { version = "0.5.0", features = ["getrandom"] }
+hmac = "0.13.0"
+# Cloak keys from the OS RNG.
+getrandom = "0.4.3"
 sanirc-proto = { version = "0.1.0", path = "../../shared/sanirc-proto" }
-sha2 = "0.10.9"
+sha2 = "0.11.3"
 
 [dev-dependencies]
 sanircd-core = { path = ".", features = ["testing"] }

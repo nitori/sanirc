@@ -19,6 +19,7 @@ tested on its own.
 | `docs/client/` | Client design docs |
 | `docs/server/` | Server design docs, starting with `design.md` |
 | `docs/caps/` | Specs of our own custom IRCv3 capabilities, implemented by both sides |
+| `patches/` | Patched copies of third-party crates, wired in via `[patch.crates-io]` and excluded from the workspace |
 | `var/` (not in git) | Local reference material only, e.g. `var/zoitechat` |
 
 ## Design docs
