@@ -19,6 +19,8 @@ tested on its own.
 | `docs/client/` | Client design docs |
 | `docs/server/` | Server design docs, starting with `design.md` |
 | `docs/caps/` | Specs of our own custom IRCv3 capabilities, implemented by both sides |
+| `docs/releasing.md` | CI, versions (`client-v*` / `server-v*` tags), making a release, what it contains |
+| `.github/workflows/` | GitHub Actions (the repo is push-mirrored from Gitea): checks per side, release builds |
 | `patches/` | Patched copies of third-party crates, wired in via `[patch.crates-io]` and excluded from the workspace |
 | `var/` (not in git) | Local reference material only, e.g. `var/zoitechat` |
 
@@ -86,6 +88,8 @@ Main modules in the GUI app (`client/sanirc/src/`):
 
 The app icon (a white bunny in a speech bubble on orange) is `client/sanirc/assets/carrot.svg`, rendered
 into `carrot.ico`, which `build.rs` embeds into `sanirc.exe` (resource 1, where GPUI looks for the window icon).
+`client/sanirc/packaging/` holds the Windows installer script (`sanirc.iss`) and the `portable.txt` shipped
+in the portable zips.
 
 ### Server: `server/`
 

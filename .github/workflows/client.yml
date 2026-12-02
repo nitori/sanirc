@@ -1,0 +1,53 @@
+# Client checks: formatting, clippy and tests on Windows and Linux, for pushes
+# to master and pull requests that touch the client or what it builds on.
+name: client
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - "client/**"
+      - "shared/**"
+      - "patches/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/client.yml"
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: Linux libraries for GPUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+      # Compiled dependencies, saved by runs on master; pull requests reuse them.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --exclude 'sanircd*' --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --exclude 'sanircd*'

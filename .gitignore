@@ -1,6 +1,8 @@
 .idea/
 /target
 /var
+# Installer built by hand with Inno Setup (docs/releasing.md)
+/client/sanirc/packaging/Output/
 # sanircd services database (default --db), with its WAL files
 sanircd.db*
 # sanircd TLS certificate and key (default --tls-cert/--tls-key)

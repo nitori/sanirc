@@ -1,0 +1,105 @@
+# A `client-v<version>` tag builds the client and drafts a GitHub release with
+# the Windows installer and portable zips for Windows and Linux
+# (docs/releasing.md). The tests run here too, so a tag never ships an
+# untested build.
+name: release client
+
+on:
+  push:
+    tags: ["client-v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-x64
+            exe: sanirc.exe
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            exe: sanirc
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version from the tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#client-v}"
+          crate="$(sed -n 's/^version = "\(.*\)"/\1/p' client/sanirc/Cargo.toml | head -n 1)"
+          if [ "$version" != "$crate" ]; then
+            echo "::error::$GITHUB_REF_NAME doesn't match the version in client/sanirc/Cargo.toml ($crate)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Linux libraries for GPUI
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libxcb1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libfreetype-dev
+      - name: Tests
+        run: cargo test --release --workspace --exclude 'sanircd*'
+      - name: Build
+        run: cargo build --release -p sanirc
+      - name: Portable zip
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dir="sanirc-$VERSION"
+          zip="dist/sanirc-$VERSION-${{ matrix.platform }}-portable.zip"
+          mkdir -p dist "$dir"
+          cp "target/release/${{ matrix.exe }}" client/sanirc/packaging/portable.txt "$dir/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip "$zip" "$dir"
+          else
+            zip -r "$zip" "$dir"
+          fi
+      - name: Installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $find = { Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $iscc = & $find
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = & $find
+          }
+          & $iscc.FullName "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\target\release\sanirc.exe" "/O$PWD\dist" client\sanirc\packaging\sanirc.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sanirc-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        id: version
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          echo "version=${GITHUB_REF_NAME#client-v}" >> "$GITHUB_OUTPUT"
+      # A draft: check it and add notes on GitHub, then publish it.
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: sanirc ${{ steps.version.outputs.version }}
+          draft: true
+          files: dist/*

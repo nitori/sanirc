@@ -1,0 +1,40 @@
+# Server checks: formatting, clippy and tests on Linux, for pushes to master
+# and pull requests that touch the server or what it builds on.
+name: server
+
+on:
+  push:
+    branches: [master]
+    paths: &paths
+      - "server/**"
+      - "shared/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/server.yml"
+  pull_request:
+    paths: *paths
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy -p 'sanircd*' -p sanirc-proto --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test -p 'sanircd*' -p sanirc-proto

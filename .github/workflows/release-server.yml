@@ -1,0 +1,84 @@
+# A `server-v<version>` tag builds static (musl) Linux binaries of sanircd for
+# x86_64 and aarch64 and drafts a GitHub release with them
+# (docs/releasing.md). The tests run here too.
+name: release server
+
+on:
+  push:
+    tags: ["server-v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version from the tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#server-v}"
+          crate="$(sed -n 's/^version = "\(.*\)"/\1/p' server/sanircd/Cargo.toml | head -n 1)"
+          if [ "$version" != "$crate" ]; then
+            echo "::error::$GITHUB_REF_NAME doesn't match the version in server/sanircd/Cargo.toml ($crate)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - name: musl C compiler (ring, bundled SQLite)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Tests
+        run: cargo test --release -p 'sanircd*' -p sanirc-proto
+      - name: Build
+        run: |
+          export "CC_${TARGET//-/_}=musl-gcc"
+          cargo build --release -p sanircd --target "$TARGET"
+      - name: Archive
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dir="sanircd-$VERSION"
+          mkdir -p dist "$dir"
+          cp "target/$TARGET/release/sanircd" sanircd.example.toml "$dir/"
+          tar -czf "dist/sanircd-$VERSION-linux-${{ matrix.arch }}.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sanircd-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        id: version
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          echo "version=${GITHUB_REF_NAME#server-v}" >> "$GITHUB_OUTPUT"
+      # A draft: check it and add notes on GitHub, then publish it.
+      - uses: softprops/action-gh-release@v3
+        with:
+          name: sanircd ${{ steps.version.outputs.version }}
+          draft: true
+          files: dist/*

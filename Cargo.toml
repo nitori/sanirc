@@ -22,3 +22,8 @@ xattr = { path = "patches/xattr" }
 # GPUI performs poorly unoptimised; keep debug builds usable.
 [profile.dev]
 opt-level = 2
+
+# Released builds: smaller binaries without debug symbols.
+[profile.release]
+lto = "thin"
+strip = true

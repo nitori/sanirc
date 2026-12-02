@@ -1,0 +1,11 @@
+This file makes sanirc portable.
+
+While it sits beside the sanirc program, everything sanirc saves (settings,
+networks, passwords, logs, history) is kept in the "data" folder next to it,
+and nothing is written anywhere else on the computer. Copy the whole folder to
+a USB stick and it goes along.
+
+Passwords are kept in a file encrypted with a master password, which sanirc
+asks for when it starts.
+
+Delete this file to use the usual per-user folders instead.
