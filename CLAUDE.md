@@ -22,7 +22,7 @@ tested on its own.
 | `docs/releasing.md` | CI, versions (`client-v*` / `server-v*` tags), making a release, what it contains |
 | `.github/workflows/` | GitHub Actions (the repo is push-mirrored from Gitea): checks per side, release builds |
 | `patches/` | Patched copies of third-party crates, wired in via `[patch.crates-io]` and excluded from the workspace |
-| `var/` (not in git) | Local reference material only, e.g. `var/zoitechat` |
+| `var/` (not in git) | Local reference material only |
 
 ## Design docs
 
@@ -112,7 +112,7 @@ certificate where sanircd runs (`openssl req -x509 -newkey ec -pkeyopt ec_paramg
 
 ## Rules
 
-- **Clean room.** `var/zoitechat` may be used to check which features exist, never as a source of code or
+- **Clean room.** Other IRC clients may be used to check which features exist, never as a source of code or
   text. Implement from `docs/` and the public specs ([modern.ircdocs.horse](https://modern.ircdocs.horse/),
   [ircv3.net](https://ircv3.net/specs/)).
 - Keep the protocol crates free of IO and UI types. Time is an input.

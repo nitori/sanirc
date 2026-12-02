@@ -204,4 +204,4 @@ joinpart = "hide"     # display.joinpart for this channel
 ## Import and export
 
 - Export and import the whole configuration, excluding secrets, as an archive. **P2**
-- Import the network list, ignore list and notify list from HexChat/ZoiteChat-format config files. **P2**
+- Import the network list, ignore list and notify list from HexChat-format config files. **P2**

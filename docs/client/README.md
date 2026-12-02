@@ -8,8 +8,8 @@ later.
 
 ## Clean-room note
 
-The feature set was surveyed from a mature, long-lived open-source IRC client family (X-Chat → HexChat →
-ZoiteChat) to make sure we don't forget anything users rely on. These documents describe **behaviour and
+The feature set was surveyed from a mature, long-lived open-source IRC client family (X-Chat → HexChat)
+to make sure we don't forget anything users rely on. These documents describe **behaviour and
 requirements in our own words**. They contain no code and no copied text from that project.
 
 When implementing, work from these documents and from the public IRC specifications

@@ -72,7 +72,7 @@ end in something runnable.
 - Typing indicators, replies.
 - Newer IRCv3 drafts: chathistory, multiline, read-marker, …
 - FiSH-style encryption as an extension.
-- Importing a HexChat/ZoiteChat-format network list.
+- Importing a HexChat-format network list.
 
 ## Later (deferred, not scheduled)
 

@@ -61,7 +61,7 @@ network entries through the same form engine.
 
 ## Import
 
-**P2.** Import a network list from other clients' config formats (HexChat/ZoiteChat `servlist.conf`, irssi).
+**P2.** Import a network list from other clients' config formats (HexChat `servlist.conf`, irssi).
 The importer must only read user data files and must not depend on the other client being installed.
 
 ## Edge cases
