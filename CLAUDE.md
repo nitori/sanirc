@@ -36,6 +36,7 @@ The design docs are the spec.
   | `protocol/` | Connection, registration and auth, IRCv3, ISUPPORT and modes, CTCP, DCC, Twitch |
   | `features/` | Buffers, message display, text events, input, commands, keybindings, custom actions, logging, … |
   | `configuration/` | Config storage and file formats, settings, forms |
+  | `ui/` | Shared UI components, spacing and text sizes (use them, don't hand-build controls) |
   | `extensibility/` | Plugins and bundled extensions |
   | `decisions/` | Architecture decision records, e.g. the sans-IO core |
 
@@ -77,6 +78,7 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `passwords.rs` | The password store in use (keyring, encrypted file, plain file): unlocking, the master password, moving passwords between stores, leftovers |
 | `dialog.rs` | Modal dialogs: queued, buttons, masked fields, busy and error states |
 | `form.rs` | Renders any form (contract + layout) and edits its draft |
+| `ui.rs` | Shared components (buttons, text boxes, fields, fieldsets, banners, …) and the spacing and text-size tokens; spec in `docs/client/ui/components.md` |
 | `buffer.rs` | Buffers and lines; runs of join/part/quit lines, collapsed or hidden at render time (the lines stay) |
 | `input.rs` | The input line |
 | `actions.rs` | App actions and the default key bindings |

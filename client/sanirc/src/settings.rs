@@ -25,9 +25,10 @@ use sanirc_forms::Form;
 use crate::actions::{
     CloseSettings, FocusNextField, FocusPrevField, NextFormPage, PrevFormPage, SaveSettings,
 };
-use crate::form::{FormEvent, FormView, button, primary_button};
+use crate::form::{FormEvent, FormView};
 use crate::passwords::{MoveResult, PasswordEvent, PasswordStore};
 use crate::theme;
+use crate::ui::{self, Edge, Tone};
 
 pub enum SettingsEvent {
     /// The user closed the panel.
@@ -610,7 +611,7 @@ impl SettingsPanel {
                 .px_3()
                 .pt_3()
                 .pb_1()
-                .text_size(px(11.))
+                .text_size(ui::TEXT_SMALL)
                 .text_color(theme::dim())
                 .child(text)
         };
@@ -653,29 +654,17 @@ impl SettingsPanel {
             .child(div().flex_1())
             .when(self.paths.is_some(), |d| {
                 d.child(
-                    div()
-                        .id("settings-folder")
+                    ui::link("settings-folder", "Open settings folder")
                         .mx_3()
-                        .text_size(px(11.))
-                        .text_color(theme::dim())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::link()).underline())
-                        .child("Open settings folder")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let dir = this.paths.as_ref().map(|p| p.config_dir.clone());
                             this.open_folder(dir, cx)
                         })),
                 )
                 .child(
-                    div()
-                        .id("logs-folder")
+                    ui::link("logs-folder", "Open logs folder")
                         .mx_3()
-                        .mt_1()
-                        .text_size(px(11.))
-                        .text_color(theme::dim())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::link()).underline())
-                        .child("Open logs folder")
+                        .mt(ui::TIGHT)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             let dir = this.paths.as_ref().map(Paths::logs_dir);
                             this.open_folder(dir, cx)
@@ -702,41 +691,30 @@ impl SettingsPanel {
 
     fn render_prompt(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let prompt = self.prompt.as_ref()?;
-        let strip = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_2()
-            .bg(theme::background())
-            .border_b_1()
-            .border_color(theme::border());
+        let banner = |message: String| ui::banner(Edge::Bottom, Tone::Warning, message);
         Some(match prompt {
             Prompt::Unsaved(after) => {
                 let (save_after, discard_after) = (after.clone(), after.clone());
-                strip
+                banner("You have unsaved changes.".into())
                     .child(
-                        div()
-                            .flex_1()
-                            .text_color(theme::warning())
-                            .child("You have unsaved changes."),
+                        ui::button("prompt-save", "Save")
+                            .primary()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                if this.save(window, cx) {
+                                    this.finish(save_after.clone(), window, cx);
+                                } else {
+                                    this.prompt = None;
+                                }
+                            })),
                     )
-                    .child(primary_button("prompt-save", "Save").on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            if this.save(window, cx) {
-                                this.finish(save_after.clone(), window, cx);
-                            } else {
-                                this.prompt = None;
-                            }
-                        },
-                    )))
-                    .child(button("prompt-discard", "Discard").on_click(cx.listener(
-                        move |this, _: &ClickEvent, window, cx| {
-                            this.finish(discard_after.clone(), window, cx)
-                        },
-                    )))
-                    .child(button("prompt-cancel", "Cancel").on_click(cx.listener(
+                    .child(
+                        ui::button("prompt-discard", "Discard").on_click(cx.listener(
+                            move |this, _: &ClickEvent, window, cx| {
+                                this.finish(discard_after.clone(), window, cx)
+                            },
+                        )),
+                    )
+                    .child(ui::button("prompt-cancel", "Cancel").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.prompt = None;
                             cx.notify();
@@ -745,22 +723,11 @@ impl SettingsPanel {
             }
             Prompt::Delete => {
                 let name = self.original_name().unwrap_or_default().to_string();
-                strip
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(theme::warning())
-                            .child(format!("Delete {name} and its stored passwords?")),
-                    )
-                    .child(
-                        button("prompt-delete", "Delete")
-                            .bg(theme::error())
-                            .border_color(theme::error())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.delete(window, cx)
-                            })),
-                    )
-                    .child(button("prompt-cancel", "Cancel").on_click(cx.listener(
+                banner(format!("Delete {name} and its stored passwords?"))
+                    .child(ui::button("prompt-delete", "Delete").danger().on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| this.delete(window, cx)),
+                    ))
+                    .child(ui::button("prompt-cancel", "Cancel").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.prompt = None;
                             cx.notify();
@@ -776,43 +743,33 @@ impl SettingsPanel {
             Status::Ok(t) => div().text_color(theme::dim()).child(t.clone()),
             Status::Error(t) => div().text_color(theme::error()).child(t.clone()),
         });
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_2()
-            .border_t_1()
-            .border_color(theme::border())
+        ui::bar(Edge::Top)
             .child(
-                primary_button("settings-save", "Save").on_click(cx.listener(
-                    |this, _: &ClickEvent, window, cx| {
+                ui::button("settings-save", "Save")
+                    .primary()
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         this.save(window, cx);
-                    },
-                )),
+                    })),
             )
             .child(
-                button("settings-revert", "Revert")
-                    .when(!dirty, |b| b.opacity(0.4))
-                    .when(dirty, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.view.update(cx, |v, cx| v.revert(cx));
-                            this.status = None;
-                        }))
-                    }),
+                ui::button("settings-revert", "Revert")
+                    .disabled(!dirty)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.view.update(cx, |v, cx| v.revert(cx));
+                        this.status = None;
+                    })),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(ui::TEXT_SMALL)
                     .children(status),
             )
             .when(matches!(self.section, Section::Network(_)), |d| {
                 d.child(
-                    button("settings-delete", "Delete network").on_click(cx.listener(
+                    ui::button("settings-delete", "Delete network").on_click(cx.listener(
                         |this, _: &ClickEvent, _, cx| {
                             this.prompt = Some(Prompt::Delete);
                             cx.notify();
@@ -840,7 +797,7 @@ impl SettingsPanel {
                       label: &'static str,
                       f: fn(&mut PasswordStore, &mut Context<PasswordStore>),
                       cx: &mut Context<Self>| {
-            button(id, label)
+            ui::button(id, label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.passwords.update(cx, f);
                 }))
@@ -862,28 +819,14 @@ impl SettingsPanel {
                 cx,
             ));
         }
-        let warn = on_network || locked;
+        let tone = if on_network || locked {
+            Tone::Warning
+        } else {
+            Tone::Info
+        };
         Some(
-            div()
-                .flex_none()
-                .mx_6()
-                .mb_2()
-                .px_3()
-                .py_2()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .rounded_sm()
-                .border_1()
-                .border_color(theme::border())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(warn, |d| d.text_color(theme::warning()))
-                        .child(text),
-                )
+            ui::callout(tone, text)
+                .mb(ui::INLINE)
                 .children(buttons)
                 .into_any_element(),
         )
@@ -938,35 +881,11 @@ impl Render for SettingsPanel {
             .rounded_lg()
             .shadow_lg()
             .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .px_4()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .child("Settings"),
-                    )
-                    .child(
-                        div()
-                            .id("settings-close")
-                            .px_2()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_color(theme::dim())
-                            .hover(|s| s.bg(theme::selection()).text_color(theme::text()))
-                            .child("✕")
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.request_close(window, cx)
-                            })),
-                    ),
-            )
+            .child(ui::panel_header(
+                "Settings",
+                "settings-close",
+                cx.listener(|this, _: &ClickEvent, window, cx| this.request_close(window, cx)),
+            ))
             .child(
                 div()
                     .flex()
@@ -981,15 +900,7 @@ impl Render for SettingsPanel {
                             .flex_1()
                             .min_w_0()
                             .children(self.render_prompt(cx))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .px_6()
-                                    .pt_4()
-                                    .pb_2()
-                                    .text_size(px(18.))
-                                    .child(self.title()),
-                            )
+                            .child(ui::page_title(self.title()))
                             .children(self.render_password_strip(cx))
                             // The form scrolls itself, below its tabs.
                             .child(div().flex_1().min_h_0().child(self.view.clone()))

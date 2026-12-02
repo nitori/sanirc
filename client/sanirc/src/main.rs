@@ -23,6 +23,7 @@ mod testbuffer;
 mod text_nav;
 mod theme;
 mod typing;
+mod ui;
 mod window_state;
 mod workspace;
 

@@ -67,6 +67,9 @@ Requirement language follows RFC 2119 loosely: **must**, **should**, **may**.
 - [configuration/storage.md](configuration/storage.md): where and how configuration, secrets and logs are stored
 - [configuration/forms.md](configuration/forms.md): declarative TOML forms and wizards, schema validation, OAuth via the system browser
 
+### UI
+- [ui/components.md](ui/components.md): the shared components (buttons, fields, fieldsets, banners, …), spacing and text sizes
+
 ### Extensibility
 - [extensibility/plugins.md](extensibility/plugins.md): plugin/scripting API surface
 - [extensibility/bundled-extensions.md](extensibility/bundled-extensions.md): optional extras (encryption, exec, sysinfo, …)

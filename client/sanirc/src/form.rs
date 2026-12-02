@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful,
-    Subscription, Window, anchored, canvas, deferred, div, point, prelude::*, px,
+    FocusHandle, Focusable, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription,
+    Window, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 use sanirc_forms::{
     Draft, FieldDef, FieldError, FieldItem, FieldType, Fieldset, Form, Item, RepeatItem,
@@ -19,6 +19,7 @@ use crate::actions::SetOption;
 use crate::input::{InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::theme;
+use crate::ui::{self, INLINE, TIGHT};
 
 pub enum FormEvent {
     /// The draft changed.
@@ -455,28 +456,10 @@ impl FormView {
         cx: &App,
     ) -> Div {
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        let border = if has_error {
-            theme::error()
-        } else if focused {
-            theme::accent()
-        } else {
-            theme::border()
-        };
-        div()
-            .px_2()
-            .py(px(3.))
-            .bg(theme::background())
-            .border_1()
-            .border_color(border)
-            .rounded_sm()
-            // Without a width the box takes the full width of its field by
-            // stretching. An explicit 100% instead didn't always resolve
-            // inside the field's flex column, and the box collapsed.
-            .map(|d| match width {
-                Some(w) => d.w(w).flex_none(),
-                None => d.min_w_0(),
-            })
-            .child(input)
+        // Without a width the box takes the full width of its field by
+        // stretching. An explicit 100% instead didn't always resolve inside
+        // the field's flex column, and the box collapsed.
+        ui::text_box(input, focused, has_error).when_some(width, |d, w| d.w(w).flex_none())
     }
 
     // ------------------------------------------------------------ render
@@ -494,7 +477,7 @@ impl FormView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut body = div().flex().flex_col().gap(px(12.));
+        let mut items: Vec<AnyElement> = Vec::new();
         let mut grid: Vec<AnyElement> = Vec::new();
         let columns = set.columns as usize;
         for item in &set.items {
@@ -507,54 +490,41 @@ impl FormView {
                 Item::Row(fields) => {
                     let shown: Vec<&FieldItem> = fields.iter().filter(|f| self.shown(f)).collect();
                     if !shown.is_empty() {
-                        body = flush(body, &mut grid, columns);
+                        flush(&mut items, &mut grid, columns);
                         let cells: Vec<AnyElement> = shown
                             .into_iter()
                             .map(|f| self.field(f, errors, window, cx))
                             .collect();
-                        body = body.child(grid_row(cells, 0));
+                        items.push(ui::grid_row(cells, 0).into_any_element());
                     }
                 }
                 Item::Repeat(r) => {
                     if r.visible_if.as_ref().is_none_or(|c| c.eval(&self.draft)) {
-                        body = flush(body, &mut grid, columns);
-                        body = body.child(self.repeat(r, errors, window, cx));
+                        flush(&mut items, &mut grid, columns);
+                        items.push(self.repeat(r, errors, window, cx));
                     }
                 }
                 Item::Note(text) => {
-                    body = flush(body, &mut grid, columns);
-                    body = body.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::dim())
-                            .child(text.clone()),
-                    );
+                    flush(&mut items, &mut grid, columns);
+                    items.push(ui::note(text.clone()).into_any_element());
                 }
                 Item::Action(a) => {
                     // No form uses actions yet; shown so a layout can place one.
-                    body = flush(body, &mut grid, columns);
+                    flush(&mut items, &mut grid, columns);
                     let label = a.label.clone().unwrap_or_else(|| a.action.clone());
-                    body = body.child(
-                        button(ElementId::Name(a.action.clone().into()), label).opacity(0.5),
+                    let id = ElementId::Name(a.action.clone().into());
+                    items.push(
+                        div()
+                            .flex()
+                            .child(ui::button(id, label).disabled(true))
+                            .into_any_element(),
                     );
                 }
             }
         }
-        body = flush(body, &mut grid, columns);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .children(set.label.clone().map(|label| {
-                div()
-                    .pb_1()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .text_color(theme::text())
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(label)
-            }))
-            .child(body)
+        flush(&mut items, &mut grid, columns);
+        ui::fieldset(set.label.clone().map(Into::into))
+            .children(items)
             .into_any_element()
     }
 
@@ -584,13 +554,9 @@ impl FormView {
 
         let control = match item.widget_for(&def.ty).unwrap_or(Widget::Text) {
             Widget::Checkbox | Widget::Toggle => {
-                return div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(self.checkbox(&key, Some(label), cx))
-                    .children(help.map(help_text))
-                    .children(error.map(error_text))
+                return ui::check_field(self.checkbox(&key, Some(label), cx))
+                    .help(help)
+                    .error(error)
                     .into_any_element();
             }
             Widget::Select => self.select_button(&key, def, error.is_some(), cx),
@@ -603,34 +569,25 @@ impl FormView {
                     .into_any_element()
             }
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(field_label(label))
-            .child(control)
-            .children(help.map(help_text))
-            .children(error.map(error_text))
+        ui::field(Some(label.into()), control)
+            .help(help)
+            .error(error)
             .into_any_element()
     }
 
     fn checkbox(&mut self, key: &Key, label: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let checked = self.value(key).as_bool();
         let k = key.clone();
-        div()
-            .id(key.id("check"))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.))
-            .cursor_pointer()
-            .child(check_box(checked))
-            .children(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let v = !this.value(&k).as_bool();
-                this.set_value(&k, Value::Bool(v), cx);
-            }))
-            .into_any_element()
+        ui::choice(
+            key.id("check"),
+            ui::checkbox(checked),
+            label.map(Into::into),
+        )
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let v = !this.value(&k).as_bool();
+            this.set_value(&k, Value::Bool(v), cx);
+        }))
+        .into_any_element()
     }
 
     fn select_button(
@@ -650,28 +607,16 @@ impl FormView {
         let boxes = self.select_boxes.clone();
         let painted = key.field.clone();
         let open = self.select.as_ref().is_some_and(|s| s.field == key.field);
-        div()
+        ui::control_frame(open, has_error)
             .id(key.id("select"))
             .relative()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_2()
-            .py(px(3.))
+            .gap(INLINE)
             .w_full()
-            .max_w(px(360.))
-            .bg(theme::background())
-            .border_1()
-            .border_color(if has_error {
-                theme::error()
-            } else if open {
-                theme::accent()
-            } else {
-                theme::border()
-            })
-            .rounded_sm()
+            .max_w(ui::MAX_CONTROL_WIDTH)
             .cursor_pointer()
             .hover(|s| s.border_color(theme::accent()))
             .child(div().flex_1().min_w_0().truncate().child(label))
@@ -701,27 +646,17 @@ impl FormView {
     fn radio(&mut self, key: &Key, def: &FieldDef, cx: &mut Context<Self>) -> AnyElement {
         let current = self.value(key).as_str().to_string();
         let options = def.ty.enum_options().unwrap_or_default();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .children(options.iter().map(|o| {
-                let k = key.clone();
-                let value = o.value;
-                div()
-                    .id(key.id(&format!("radio-{value}")))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .child(radio_dot(o.value == current))
-                    .child(o.label)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_value(&k, Value::str(value), cx);
-                    }))
-            }))
-            .into_any_element()
+        ui::radio_group(options.iter().map(|o| {
+            let k = key.clone();
+            let value = o.value;
+            let id = key.id(&format!("radio-{value}"));
+            ui::choice(id, ui::radio(o.value == current), Some(o.label.into())).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.set_value(&k, Value::str(value), cx);
+                }),
+            )
+        }))
+        .into_any_element()
     }
 
     fn password(
@@ -755,10 +690,10 @@ impl FormView {
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
+            .gap(INLINE)
             .child(self.input_box(input, width, has_error, window, cx).flex_1())
             .when(can_clear, |d| {
-                d.child(button(key.id("clear"), "Clear").on_click(
+                d.child(ui::button(key.id("clear"), "Clear").on_click(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.clear_secret(&field, cx)),
                 ))
             })
@@ -795,23 +730,21 @@ impl FormView {
         let can_remove = rows > r.min.unwrap_or(0);
         let can_add = r.max.is_none_or(|max| rows < max);
 
-        let mut list = div().flex().flex_col().gap(px(6.));
-        if rows > 0 {
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(8.))
-                    .text_size(px(12.))
-                    .text_color(theme::text())
-                    .children(columns.iter().map(|(c, d)| {
-                        cell(width(c, d)).child(c.label.clone().unwrap_or_else(|| c.field.clone()))
-                    }))
-                    .child(div().w(px(ROW_BUTTONS_WIDTH)).flex_none()),
-            );
-        }
+        let header = (rows > 0).then(|| {
+            div()
+                .flex()
+                .flex_row()
+                .gap(INLINE)
+                .pb(TIGHT)
+                .text_size(ui::TEXT_SMALL)
+                .children(columns.iter().map(|(c, d)| {
+                    cell(width(c, d)).child(c.label.clone().unwrap_or_else(|| c.field.clone()))
+                }))
+                .child(div().w(ROW_BUTTONS_WIDTH).flex_none())
+        });
+        let mut list = div().flex().flex_col().gap(INLINE);
         for row in 0..rows {
-            let mut line = div().flex().flex_row().items_center().gap(px(8.));
+            let mut line = div().flex().flex_row().items_center().gap(INLINE);
             for (c, d) in &columns {
                 let key = Key::cell(&r.field, row, &c.field);
                 let has_error = errors.iter().any(|e| {
@@ -832,57 +765,62 @@ impl FormView {
             }
             let field = r.field.clone();
             let buttons = div()
-                .w(px(ROW_BUTTONS_WIDTH))
+                .w(ROW_BUTTONS_WIDTH)
                 .flex_none()
                 .flex()
                 .flex_row()
-                .gap_1()
+                .gap(TIGHT)
                 .child(self.row_button(&field, row, "↑", row > 0, RowOp::Up, cx))
                 .child(self.row_button(&field, row, "↓", row + 1 < rows, RowOp::Down, cx))
                 .child(self.row_button(&field, row, "✕", can_remove, RowOp::Remove, cx));
-            list = list.child(line.child(buttons));
-            for e in errors
+            let row_errors = errors
                 .iter()
                 .filter(|e| e.field == r.field && e.row == Some(row))
-            {
-                let column = e
-                    .column
-                    .as_deref()
-                    .and_then(|c| columns.iter().find(|(item, _)| item.field == c))
-                    .and_then(|(item, _)| item.label.clone())
-                    .unwrap_or_default();
-                list = list.child(error_text(format!("{column}: {}", e.message)));
-            }
+                .map(|e| {
+                    let column = e
+                        .column
+                        .as_deref()
+                        .and_then(|c| columns.iter().find(|(item, _)| item.field == c))
+                        .and_then(|(item, _)| item.label.clone())
+                        .unwrap_or_default();
+                    ui::error_text(format!("{column}: {}", e.message))
+                });
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(TIGHT)
+                    .child(line.child(buttons))
+                    .children(row_errors),
+            );
         }
 
         let field = r.field.clone();
         let add_label = format!("+ {}", r.add_label.as_deref().unwrap_or("Add"));
-        let mut add = button(Key::field(&r.field).id("add"), add_label);
-        add = if can_add {
-            add.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let add = ui::button(Key::field(&r.field).id("add"), add_label)
+            .disabled(!can_add)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 let form = this.form.clone();
                 if let Some(def) = form.contract.field(&field) {
                     this.draft.add_record(def);
                     this.rows_changed(&field, cx);
                 }
-            }))
-        } else {
-            add.opacity(0.4)
-        };
+            }));
         let error = errors
             .iter()
             .find(|e| e.field == r.field && e.row.is_none())
             .map(|e| e.message.clone());
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
-            .children(r.label.clone().map(field_label))
-            .child(list)
-            .child(div().flex().flex_row().child(add))
-            .children(r.help.clone().map(help_text))
-            .children(error.map(error_text))
+        let table = div().flex().flex_col().children(header).child(list).child(
+            div()
+                .flex()
+                .flex_row()
+                .when(rows > 0, |d| d.pt(INLINE))
+                .child(add),
+        );
+        ui::field(r.label.clone().map(Into::into), table)
+            .help(r.help.clone())
+            .error(error)
             .into_any_element()
     }
 
@@ -894,21 +832,20 @@ impl FormView {
         enabled: bool,
         op: RowOp,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> ui::Button {
         let id = Key::cell(field, row, label).id("row");
-        let b = button(id, label).w(px(26.)).flex().justify_center();
-        if !enabled {
-            return b.opacity(0.3);
-        }
         let field = field.to_string();
-        b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            match op {
-                RowOp::Up => this.draft.move_record(&field, row, -1),
-                RowOp::Down => this.draft.move_record(&field, row, 1),
-                RowOp::Remove => this.draft.remove_record(&field, row),
-            }
-            this.rows_changed(&field, cx);
-        }))
+        ui::button(id, label)
+            .square()
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                match op {
+                    RowOp::Up => this.draft.move_record(&field, row, -1),
+                    RowOp::Down => this.draft.move_record(&field, row, 1),
+                    RowOp::Remove => this.draft.remove_record(&field, row),
+                }
+                this.rows_changed(&field, cx);
+            }))
     }
 }
 
@@ -919,7 +856,8 @@ enum RowOp {
     Remove,
 }
 
-const ROW_BUTTONS_WIDTH: f32 = 90.;
+/// The ↑ ↓ ✕ buttons at the end of a table row.
+const ROW_BUTTONS_WIDTH: Pixels = px(3. * 26. + 2. * 4.);
 
 impl Focusable for FormView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -945,8 +883,8 @@ impl Render for FormView {
                 .flex()
                 .flex_row()
                 .flex_none()
-                .gap_1()
-                .px_6()
+                .gap(TIGHT)
+                .px(ui::PAGE_X)
                 .border_b_1()
                 .border_color(theme::border())
                 .children(pages.iter().enumerate().map(|(i, page)| {
@@ -956,37 +894,21 @@ impl Render for FormView {
                         .unwrap_or_else(|| format!("Page {}", i + 1));
                     let fields = page.fields();
                     let has_error = errors.iter().any(|e| fields.contains(&e.field.as_str()));
-                    let selected = i == current;
-                    div()
-                        .id(("form-tab", i))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_1()
-                        .px_3()
-                        .py(px(6.))
-                        .border_b_2()
-                        .cursor_pointer()
-                        .map(|d| {
-                            if selected {
-                                d.border_color(theme::accent()).text_color(theme::text())
-                            } else {
-                                d.border_color(gpui::transparent_black())
-                                    .text_color(theme::dim())
-                                    .hover(|s| s.text_color(theme::text()))
-                            }
-                        })
-                        .child(title)
-                        .when(has_error, |d| {
-                            d.child(div().text_color(theme::error()).child("●"))
-                        })
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.show_page(i, window, cx)
-                        }))
+                    ui::tab(("form-tab", i), title, i == current, has_error).on_click(cx.listener(
+                        move |this, _: &ClickEvent, window, cx| this.show_page(i, window, cx),
+                    ))
                 }))
         });
 
-        let mut body = div().flex().flex_col().gap(px(22.)).px_6().py_4();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(ui::SECTION)
+            // No maximum width: with one, the layout measured the texts
+            // inside at their unwrapped width and kept that, so they ran out
+            // of the panel. The settings panel's own width limits it.
+            .px(ui::PAGE_X)
+            .py(ui::PAGE_Y);
         if let Some(page) = pages.get(current) {
             for set in &page.fieldsets {
                 body = body.child(self.fieldset(set, &errors, window, cx));
@@ -1012,95 +934,6 @@ impl Render for FormView {
 }
 
 // --------------------------------------------------------------- helpers
-
-/// A button in the settings style.
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px_2()
-        .py(px(2.))
-        .rounded_sm()
-        .border_1()
-        .border_color(theme::border())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::selection()))
-        .child(label.into())
-}
-
-/// The highlighted button of a group (e.g. Save).
-pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    button(id, label)
-        .bg(theme::accent())
-        .border_color(theme::accent())
-        .text_color(gpui::white())
-}
-
-fn check_box(checked: bool) -> Div {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_sm()
-        .border_1()
-        .text_size(px(11.))
-        .map(|d| {
-            if checked {
-                d.bg(theme::accent())
-                    .border_color(theme::accent())
-                    .text_color(gpui::white())
-                    .child("✓")
-            } else {
-                d.bg(theme::background()).border_color(theme::dim())
-            }
-        })
-}
-
-/// The label above a field (or a table column): readable, unlike the dimmed
-/// help text under it.
-fn field_label(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme::text())
-        .child(text.into())
-}
-
-/// A radio button: the shape of [`check_box`], round, with a dot when set.
-fn radio_dot(selected: bool) -> Div {
-    div()
-        .size(px(16.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .map(|d| {
-            if selected {
-                d.border_color(theme::accent())
-                    .bg(theme::accent())
-                    .child(div().size(px(6.)).rounded_full().bg(gpui::white()))
-            } else {
-                d.bg(theme::background()).border_color(theme::dim())
-            }
-        })
-}
-
-fn help_text(text: String) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme::dim())
-        .child(text)
-}
-
-fn error_text(text: String) -> Div {
-    div()
-        .text_size(px(12.))
-        .text_color(theme::error())
-        .child(text)
-}
 
 /// A table cell: fixed width, or a share of the rest. A flex column, so an
 /// input box in it stretches to the cell's width like it does in a field; as
@@ -1128,25 +961,12 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-/// Elements side by side, sharing the width; `pad_to` adds empty cells so a
-/// short last row keeps the grid's column widths.
-fn grid_row(cells: Vec<AnyElement>, pad_to: usize) -> Div {
-    let n = cells.len();
-    div()
-        .flex()
-        .flex_row()
-        .gap(px(16.))
-        .children(cells.into_iter().map(|c| div().flex_1().min_w_0().child(c)))
-        .children((n..pad_to).map(|_| div().flex_1()))
-}
-
-/// Lay out the collected fields in rows of `columns`.
-fn flush(mut body: Div, grid: &mut Vec<AnyElement>, columns: usize) -> Div {
+/// Lay out the collected fields in rows of `columns`, as items.
+fn flush(items: &mut Vec<AnyElement>, grid: &mut Vec<AnyElement>, columns: usize) {
     let columns = columns.max(1);
     let mut cells = std::mem::take(grid).into_iter().peekable();
     while cells.peek().is_some() {
         let row: Vec<AnyElement> = cells.by_ref().take(columns).collect();
-        body = body.child(grid_row(row, columns));
+        items.push(ui::grid_row(row, columns).into_any_element());
     }
-    body
 }

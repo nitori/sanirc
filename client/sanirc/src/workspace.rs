@@ -37,6 +37,7 @@ use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
 use crate::settings::{Section, SettingsEvent, SettingsPanel};
 use crate::theme;
+use crate::ui;
 use crate::window_state::WindowMemory;
 
 /// A row of the notify list: a nick on one network.
@@ -1780,67 +1781,35 @@ impl Workspace {
             .current_target()
             .map(|(ni, t)| self.networks[ni].decode(&t))
             .unwrap_or_default();
-        let button = |id: &'static str, label: String, primary: bool| {
-            div()
-                .id(id)
-                .flex_none()
-                .px_2()
-                .py(px(2.))
-                .rounded_sm()
-                .border_1()
-                .border_color(theme::border())
-                .when(primary, |d| d.bg(theme::accent()))
-                .hover(|s| s.bg(theme::selection()))
-                .cursor_pointer()
-                .child(label)
-        };
         Some(
-            div()
-                .flex()
-                .flex_none()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
-                .bg(theme::panel())
-                .border_t_1()
-                .border_color(theme::border())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(theme::warning())
-                        .child(format!("Paste {} lines to {target}?", lines.len())),
+            ui::banner(
+                ui::Edge::Top,
+                ui::Tone::Warning,
+                format!("Paste {} lines to {target}?", lines.len()),
+            )
+            .child(
+                ui::button(
+                    "paste-send",
+                    format!("Send {} messages (Enter)", lines.len()),
                 )
-                .child(
-                    button(
-                        "paste-send",
-                        format!("Send {} messages (Enter)", lines.len()),
-                        true,
-                    )
-                    .on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.send_paste(cx);
-                            this.focus_input(window, cx);
-                        },
-                    )),
-                )
-                .child(
-                    button("paste-join", "Join into one line".into(), false).on_click(
-                        cx.listener(|this, _: &ClickEvent, window, cx| this.join_paste(window, cx)),
-                    ),
-                )
-                .child(
-                    button("paste-cancel", "Cancel (Esc)".into(), false).on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| {
-                            this.paste = None;
-                            this.focus_input(window, cx);
-                            cx.notify();
-                        },
-                    )),
-                ),
+                .primary()
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.send_paste(cx);
+                    this.focus_input(window, cx);
+                })),
+            )
+            .child(ui::button("paste-join", "Join into one line").on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| this.join_paste(window, cx)),
+            ))
+            .child(
+                ui::button("paste-cancel", "Cancel (Esc)").on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.paste = None;
+                        this.focus_input(window, cx);
+                        cx.notify();
+                    },
+                )),
+            ),
         )
     }
 
@@ -3553,39 +3522,10 @@ impl Workspace {
             .current_net()
             .and_then(|ni| self.networks[ni].spec.name.clone());
         let button = |id: SharedString, label: SharedString, enabled: bool| {
-            div()
-                .id(id)
-                .px_2()
-                .py(px(2.))
-                .rounded_sm()
-                .border_1()
-                .border_color(theme::border())
-                .when(!enabled, |d| d.text_color(theme::dim()))
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(theme::selection()))
-                })
-                .child(label)
+            ui::button(id, label).disabled(!enabled)
         };
-        let mut add_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .border_b_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .flex_1()
-                    .px_2()
-                    .py_1()
-                    .border_1()
-                    .border_color(theme::border())
-                    .rounded_sm()
-                    .bg(theme::background())
-                    .child(input.clone()),
-            )
+        let mut add_row = ui::bar(ui::Edge::Bottom)
+            .child(ui::text_box(input.clone(), false, false).flex_1())
             .child(button("notify-add".into(), "Add".into(), true).on_click(
                 cx.listener(|this, _: &ClickEvent, _, cx| this.notify_add_from_view(false, cx)),
             ));
@@ -3602,7 +3542,12 @@ impl Workspace {
             );
         }
         let rows = self.notify_rows();
-        let mut table = div().flex().flex_col().px_4().py_2().gap_1();
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .px(ui::BAR_X)
+            .py(ui::BAR_Y)
+            .gap(ui::INLINE);
         if rows.is_empty() {
             table = table.child(div().text_color(theme::dim()).child(
                 "Nobody yet. Add a nick above, or with \"Add to notify list\" in a nick's menu.",
@@ -3622,7 +3567,7 @@ impl Workspace {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_3()
+                    .gap(ui::INLINE)
                     .child(
                         div()
                             .w(px(160.))
@@ -3722,39 +3667,13 @@ impl Workspace {
                         .rounded_lg()
                         .shadow_lg()
                         .overflow_hidden()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .px_4()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(theme::border())
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .child("Notify list"),
-                                )
-                                .child(
-                                    div()
-                                        .id("notify-close")
-                                        .px_2()
-                                        .rounded_sm()
-                                        .cursor_pointer()
-                                        .text_color(theme::dim())
-                                        .hover(|s| {
-                                            s.bg(theme::selection()).text_color(theme::text())
-                                        })
-                                        .child("✕")
-                                        .on_click(cx.listener(
-                                            |this, _: &ClickEvent, window, cx| {
-                                                this.close_notify_view(window, cx)
-                                            },
-                                        )),
-                                ),
-                        )
+                        .child(ui::panel_header(
+                            "Notify list",
+                            "notify-close",
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.close_notify_view(window, cx)
+                            }),
+                        ))
                         .child(add_row)
                         .child(
                             div()

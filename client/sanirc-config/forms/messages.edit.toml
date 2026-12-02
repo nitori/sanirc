@@ -8,12 +8,10 @@ title = "Messages"
 label = "Where lines go"
 
 [[fieldset.item]]
-note = "Notices to a channel always go to that channel."
-
-[[fieldset.item]]
 field = "notice_target"
 label = "Notices from users"
 widget = "radio"
+help = "Notices to a channel always go to that channel."
 
 [[fieldset.item]]
 field = "reply_target"

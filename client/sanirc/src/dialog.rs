@@ -16,9 +16,9 @@ use gpui::{
 };
 
 use crate::actions::{CloseSettings, FocusNextField, FocusPrevField, Submit};
-use crate::form::{button, primary_button};
 use crate::input::TextInput;
 use crate::theme;
+use crate::ui;
 
 /// Work to do once a dialog has closed, e.g. opening the next one. Handlers
 /// run while the host is busy, so they can't open dialogs themselves.
@@ -310,43 +310,19 @@ impl DialogHost {
         let field = &open.spec.fields[index];
         let input = open.inputs[index].clone();
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        div()
+        let control = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_color(theme::dim()).child(field.label.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_2()
-                            .py(px(3.))
-                            .bg(theme::background())
-                            .border_1()
-                            .border_color(if focused {
-                                theme::accent()
-                            } else {
-                                theme::border()
-                            })
-                            .rounded_sm()
-                            .child(input),
-                    )
-                    .when(field.masked, |d| {
-                        let label = if open.revealed[index] { "Hide" } else { "Show" };
-                        d.child(
-                            button(("dialog-reveal", index), label).on_click(cx.listener(
-                                move |this, _: &ClickEvent, _, cx| this.toggle_reveal(index, cx),
-                            )),
-                        )
-                    }),
-            )
-            .into_any_element()
+            .flex_row()
+            .items_center()
+            .gap(ui::INLINE)
+            .child(ui::text_box(input, focused, false).flex_1())
+            .when(field.masked, |d| {
+                let label = if open.revealed[index] { "Hide" } else { "Show" };
+                d.child(ui::button(("dialog-reveal", index), label).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle_reveal(index, cx)),
+                ))
+            });
+        ui::field(Some(field.label.clone()), control).into_any_element()
     }
 }
 
@@ -371,32 +347,20 @@ impl Render for DialogHost {
             .iter()
             .map(|b| {
                 let id = b.id;
+                let el = ui::button(
+                    gpui::ElementId::Name(format!("dialog-button-{id}").into()),
+                    b.label.clone(),
+                );
                 let el = if b.default {
-                    primary_button(
-                        gpui::ElementId::Name(format!("dialog-button-{id}").into()),
-                        b.label.clone(),
-                    )
+                    el.primary()
                 } else if b.destructive {
-                    button(
-                        gpui::ElementId::Name(format!("dialog-button-{id}").into()),
-                        b.label.clone(),
-                    )
-                    .bg(theme::error())
-                    .border_color(theme::error())
-                    .text_color(gpui::white())
+                    el.danger()
                 } else {
-                    button(
-                        gpui::ElementId::Name(format!("dialog-button-{id}").into()),
-                        b.label.clone(),
-                    )
+                    el
                 };
-                if busy {
-                    el.opacity(0.5).cursor_default()
-                } else {
-                    el.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.press(id, window, cx)
-                    }))
-                }
+                el.disabled(busy).on_click(
+                    cx.listener(move |this, _: &ClickEvent, window, cx| this.press(id, window, cx)),
+                )
             })
             .collect();
         div()
@@ -431,8 +395,8 @@ impl Render for DialogHost {
                     .mx_4()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .p_4()
+                    .gap(ui::DIALOG_GAP)
+                    .p(ui::DIALOG)
                     .bg(theme::panel())
                     .text_color(theme::text())
                     .border_1()
@@ -451,20 +415,14 @@ impl Render for DialogHost {
                             .map(|p| div().w_full().child(SharedString::from(p.to_string()))),
                     )
                     .children(fields)
-                    .children(
-                        open.error
-                            .clone()
-                            .map(|e| div().text_color(theme::error()).child(e)),
-                    )
-                    .when(busy, |d| {
-                        d.child(div().text_color(theme::dim()).child("Working…"))
-                    })
+                    .children(open.error.clone().map(ui::error_text))
+                    .when(busy, |d| d.child(ui::help("Working…")))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .justify_end()
-                            .gap_2()
+                            .gap(ui::INLINE)
                             .children(buttons),
                     ),
             )

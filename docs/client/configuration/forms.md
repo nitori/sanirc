@@ -51,6 +51,9 @@ Nothing is implicitly optional. Leaving a field out of view is always an explici
 The layout decides: order and grouping (pages, fieldsets, rows, columns), labels, placeholders, help text,
 widget choice from the compatible ones, widths, show/hide conditions, and where action buttons go.
 
+It doesn't decide spacing, sizes or colours: each layout item is drawn with a shared component, and the
+spacing follows from the grouping (see [UI components](../ui/components.md#how-form-layouts-map-to-components)).
+
 ## Layout format
 
 ### Structure
