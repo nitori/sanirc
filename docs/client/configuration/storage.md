@@ -60,7 +60,7 @@ The format is **TOML** for everything the user might edit by hand.
 | `secrets.toml` | Passwords in plain text, when that [password store](#secrets) is chosen (mode 0600) | P1 |
 | `secrets.encrypted.toml` | Passwords encrypted with the master password ([format](#encrypted-file)) | P1 |
 | `networks.toml` | Network list: servers, identity overrides, login method (no secrets), auto-join, connect commands, flags, network-scope settings | P1 |
-| `channels.toml` | Per-channel option overrides, keyed by network + channel | P1 |
+| `channels.toml` | Per-channel option overrides, keyed by network + channel ([format](#channel-options)) | P1 |
 | `keybindings.toml` | Custom bindings (only differences from defaults) | P1 |
 | `aliases.toml` | User commands | P1 |
 | `actions.toml` | Nick actions, buttons, buffer actions, user menu, URL handlers, startup commands | P1 |
@@ -180,6 +180,26 @@ data = "<base64>"
   atomically. The salt changes only with the master password.
 - A wrong password and a damaged file can't be told apart: both report "Wrong master password, or the file is
   damaged".
+
+## Channel options
+
+`channels.toml` holds the [per-channel options](../features/channels.md#per-channel-options) that differ from
+the network's and global settings, one table per channel. **P1**
+
+```toml
+version = 1
+
+[[channel]]
+network = "libera"    # the name in networks.toml
+channel = "#rust"
+joinpart = "hide"     # display.joinpart for this channel
+```
+
+- Channel names are compared with the network's casemapping, network names without regard to ASCII case.
+- Setting an option back to "as set for the network" removes its key, and an entry left without options goes
+  away.
+- Renaming a network in the settings renames it here too; deleting a network removes its entries.
+- Ad-hoc `/server` connections have no name, so they have no channel options.
 
 ## Import and export
 

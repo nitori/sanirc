@@ -54,15 +54,45 @@ Rules:
 
 | Feature | Priority |
 |---|---|
-| Hide join/part/quit messages globally, overridable per channel | P1 |
-| **Smart filter**: show join/part/quit only for users who spoke in the last *N* minutes | P2 |
-| Hide nick changes | P2 |
+| Show, collapse or hide join, part, quit and nick change lines (see [below](#join-part-and-quit-messages)) | P1 |
+| **Smart filter**: show join/part/quit only for users who spoke in the last *N* minutes, as their own lines in a collapsed run | P2 |
 | Hide hostmasks in join/part/quit lines | P1 |
-| Collapse netsplits and netjoins (from `batch` or heuristics) into one summary line | P2 |
-| Collapse runs of consecutive joins/parts into one line | P2 |
+| Collapse netsplits and netjoins (from `batch` or heuristics) into one summary line, like a run below | P2 |
 | Show raw modes instead of human-readable mode events | P1 |
 | Show/hide server MOTD | P1 |
 | Show/hide wallops | P2 |
+
+## Join, part and quit messages
+
+**P1.** One setting, `display.joinpart`, decides how these lines appear:
+
+| Mode | Shows |
+|---|---|
+| Show | Every line |
+| **Collapse** (default) | Each run of them as one summary line that can be expanded |
+| Hide | None of them |
+
+It is set globally (Settings → Messages), and can be overridden per network (the network editor, "As set under
+Messages" by default) and per channel (the channel's context menu, "As set for the network" by default). Queries
+and ad-hoc `/server` connections follow the network or global setting.
+
+- **A run** is two or more consecutive join, part, quit and nick change lines of other users, with no other line
+  between them. Kicks, our own join or nick change, messages and every other line end a run. A single such line
+  is shown as it is.
+- **The summary line** shows the time of the run's first line, a chevron in the nick column (`▸`, or `▾` when
+  expanded), and who did what, grouped and in this order: joined, left, quit, joined and left, rejoined (left
+  and came back), and nick changes (`old → new`). People are followed through nick changes. Each group names
+  up to 6 people, then "and N more"; groups are separated by ` · `:
+  `alice, bob joined · carol left · dave quit · eve → eve2`
+- **Expanding.** Clicking the summary line shows the run's lines below it; clicking again hides them. This is
+  per run, kept while the buffer is open, and forgotten on restart.
+- **A live run.** While a run is the last thing in the buffer, new events join it: the summary updates instead
+  of new lines appearing.
+- **Marker and activity.** A collapsed run that contains the first unseen line shows the marker above its
+  summary. Hidden lines (mode Hide) don't count as activity and don't place the marker.
+- **Copying** a selection leaves out the lines that aren't shown; the summary line itself isn't selectable.
+- **Display only.** Chat logs and the history get every line, whatever the mode. History replayed into a buffer
+  collapses the same way, and changing the mode applies to the lines already there.
 
 ## Marker line
 

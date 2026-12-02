@@ -4,6 +4,7 @@ use sanirc_client::{ConnectionConfig, NickServConfig, OperConfig, SaslConfig, Sa
 use serde::Deserialize;
 
 use crate::secret_store::{SecretKind, Secrets};
+use crate::settings::JoinPartMode;
 
 pub const NETWORKS_VERSION: u32 = 1;
 
@@ -163,6 +164,9 @@ pub struct NetworkEntry {
     /// Reopen the channels and queries open at the last exit; `None` follows
     /// `buffers.restore_session` in `settings.toml`.
     pub restore_session: Option<bool>,
+    /// How join, part, quit and nick change lines appear; `None` follows
+    /// `display.joinpart` in `settings.toml`.
+    pub joinpart: Option<JoinPartMode>,
     /// The name the network's logs and history are filed under, when it isn't
     /// `name`: set by sanirc when a rename couldn't move them (the new name had
     /// logs already), so they stay where they are.
@@ -244,6 +248,7 @@ impl NetworkEntry {
             throttle: true,
             log: true,
             restore_session: None,
+            joinpart: None,
             log_folder: None,
             accept_invalid_cert: false,
             encoding: None,

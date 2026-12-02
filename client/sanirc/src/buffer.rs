@@ -1,11 +1,13 @@
 //! Buffers: scrollback plus (usually) an input target.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
 
 use gpui::{Hsla, ListAlignment, ListState, SharedString, px};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
-use sanirc_text::{RichText, Templates, TextEvent};
+use sanirc_config::JoinPartMode;
+use sanirc_text::{RichText, Templates, TextEvent, runs};
 
 use crate::selection::{TextPos, TextSelection};
 
@@ -79,6 +81,10 @@ pub struct Line {
     /// it, to find the line when the echo (or its refusal) comes.
     pub echo: Option<u64>,
     pub delivery: Delivery,
+    /// A join, part, quit or nick change line: the run of them it belongs to
+    /// (the id of the run's first line), which can be collapsed or hidden.
+    /// Set when the line is added to a buffer.
+    pub run: Option<u64>,
 }
 
 impl Line {
@@ -102,6 +108,7 @@ impl Line {
             event: None,
             echo: None,
             delivery: Delivery::Sent,
+            run: None,
         }
     }
 
@@ -173,6 +180,10 @@ pub struct Buffer {
     pub activity: Activity,
     /// Channels: currently joined.
     pub joined: bool,
+    /// How runs of join, part, quit and nick change lines appear.
+    joinpart: JoinPartMode,
+    /// The runs expanded by the user (by run id); only used when collapsing.
+    expanded: HashSet<u64>,
     /// Older lines are dropped beyond this many.
     max_lines: usize,
 }
@@ -190,7 +201,17 @@ impl Buffer {
             marker: None,
             activity: Activity::None,
             joined: false,
+            joinpart: JoinPartMode::default(),
+            expanded: HashSet::new(),
             max_lines: DEFAULT_MAX_LINES,
+        }
+    }
+
+    /// Show, collapse or hide the runs, including the lines already here.
+    pub fn set_joinpart(&mut self, mode: JoinPartMode) {
+        if self.joinpart != mode {
+            self.joinpart = mode;
+            self.remeasure();
         }
     }
 
@@ -218,22 +239,99 @@ impl Buffer {
     /// Our messages still waiting for their echo stay at the end: other lines
     /// go above them, since the server had them first. That way the order
     /// becomes the server's once the echoes arrive.
-    pub fn push(&mut self, line: Line, level: Activity, visible: bool, seen: bool) {
+    ///
+    /// A join, part, quit or nick change line joins the run of the line before
+    /// it, or starts one. Hidden ones (mode hide) count as nothing new.
+    pub fn push(&mut self, mut line: Line, level: Activity, visible: bool, seen: bool) {
         let ix = if line.delivery.waiting() {
             self.lines.len()
         } else {
             self.settled_end()
         };
+        let mut grows = None;
+        if line.event.as_ref().is_some_and(runs::in_run) {
+            let before = ix.checked_sub(1).and_then(|i| self.lines[i].run);
+            grows = before;
+            line.run = Some(before.unwrap_or(self.line_id(ix)));
+        }
+        let hidden = line.run.is_some() && self.joinpart == JoinPartMode::Hide;
         // A marker above the very first line would tell nothing.
-        if !seen && self.marker.is_none() && !self.lines.is_empty() {
+        if !seen && !hidden && self.marker.is_none() && !self.lines.is_empty() {
             self.marker = Some(self.line_id(ix));
         }
         self.lines.insert(ix, line);
         self.list.splice(ix..ix, 1);
         self.trim();
-        if !visible {
+        // The run's summary changed: measure its first line again.
+        if let Some(run) = grows {
+            let head = self.index_of(run).unwrap_or(0);
+            self.list.splice(head..head + 1, 1);
+        }
+        if !visible && !hidden {
             self.activity = self.activity.max(level);
         }
+    }
+
+    /// The index of line `id`, if it is still here.
+    fn index_of(&self, id: u64) -> Option<usize> {
+        let ix = usize::try_from(id.checked_sub(self.first_id)?).ok()?;
+        (ix < self.lines.len()).then_some(ix)
+    }
+
+    /// The first line of its run (also when the run's real first line was
+    /// dropped from the scrollback).
+    fn run_head(&self, ix: usize) -> bool {
+        let run = self.lines[ix].run;
+        run.is_some() && (ix == 0 || self.lines[ix - 1].run != run)
+    }
+
+    /// Where the run of line `ix` ends (exclusive).
+    fn run_end(&self, ix: usize) -> usize {
+        let run = self.lines[ix].run;
+        ix + self.lines.range(ix..).take_while(|l| l.run == run).count()
+    }
+
+    /// When collapsing and line `ix` starts a run of two or more: the run's
+    /// lines, which line `ix` sums up, and whether they are shown below it.
+    pub fn summary(&self, ix: usize) -> Option<(Range<usize>, bool)> {
+        if self.joinpart != JoinPartMode::Collapse || ix >= self.lines.len() || !self.run_head(ix) {
+            return None;
+        }
+        let end = self.run_end(ix);
+        let run = self.lines[ix].run?;
+        (end - ix >= 2).then(|| (ix..end, self.expanded.contains(&run)))
+    }
+
+    /// Line `ix` isn't drawn: hidden, or inside a collapsed run (whose first
+    /// line draws the summary instead).
+    pub fn hidden(&self, ix: usize) -> bool {
+        let Some(run) = self.lines.get(ix).and_then(|l| l.run) else {
+            return false;
+        };
+        match self.joinpart {
+            JoinPartMode::Show => false,
+            JoinPartMode::Hide => true,
+            JoinPartMode::Collapse => !self.run_head(ix) && !self.expanded.contains(&run),
+        }
+    }
+
+    /// Line `ix` is drawn as itself: not hidden, and not the first line of a
+    /// collapsed run (which draws only the summary).
+    pub fn line_shown(&self, ix: usize) -> bool {
+        !self.hidden(ix) && !matches!(self.summary(ix), Some((_, false)))
+    }
+
+    /// Expand or collapse the run whose first shown line is line `id`.
+    pub fn toggle_run(&mut self, id: u64) {
+        let Some(ix) = self.index_of(id) else { return };
+        let Some(run) = self.lines[ix].run else {
+            return;
+        };
+        if !self.expanded.remove(&run) {
+            self.expanded.insert(run);
+        }
+        let end = self.run_end(ix);
+        self.list.splice(ix..end, end - ix);
     }
 
     /// Where the lines waiting for their echo start (the end if none are).
@@ -279,6 +377,7 @@ impl Buffer {
         self.list.reset(0);
         self.selection = None;
         self.marker = None;
+        self.expanded.clear();
     }
 
     /// Forget the measured line heights (the line layout changed, e.g. the nick
@@ -326,6 +425,93 @@ mod tests {
 
     fn texts(b: &Buffer) -> Vec<&str> {
         b.lines.iter().map(|l| l.body.text()).collect()
+    }
+
+    fn join(nick: &str) -> Line {
+        let mut line = Line::event(format!("{nick} joined"));
+        line.event = Some(TextEvent::Join {
+            nick: nick.into(),
+            channel: "#c".into(),
+            host: "h".into(),
+        });
+        line
+    }
+
+    fn runs(b: &Buffer) -> Vec<Option<u64>> {
+        b.lines.iter().map(|l| l.run).collect()
+    }
+
+    #[test]
+    fn runs_form_and_collapse() {
+        let mut b = Buffer::new(BufferKind::Channel, b"#c".to_vec(), "#c");
+        let push = |b: &mut Buffer, line: Line| b.push(line, Activity::Events, false, false);
+        push(&mut b, Line::event("hello"));
+        push(&mut b, join("a"));
+        push(&mut b, Line::event("message"));
+        push(&mut b, join("b"));
+        push(&mut b, join("c"));
+        push(&mut b, join("d"));
+        assert_eq!(runs(&b), [None, Some(1), None, Some(3), Some(3), Some(3)]);
+        // Collapse (the default): a single line stays, a run of three shows
+        // as its first line.
+        assert_eq!(b.summary(1), None);
+        assert!(!b.hidden(1));
+        assert_eq!(b.summary(3), Some((3..6, false)));
+        assert_eq!(b.summary(4), None);
+        assert_eq!(
+            (0..6).map(|i| b.hidden(i)).collect::<Vec<_>>(),
+            [false, false, false, false, true, true]
+        );
+        b.toggle_run(3);
+        assert_eq!(b.summary(3), Some((3..6, true)));
+        assert!(!b.hidden(4) && !b.hidden(5));
+        b.toggle_run(3);
+        assert!(b.hidden(4));
+
+        b.set_joinpart(JoinPartMode::Show);
+        assert_eq!(b.summary(3), None);
+        assert!((0..6).all(|i| !b.hidden(i)));
+        b.set_joinpart(JoinPartMode::Hide);
+        assert_eq!(
+            (0..6).map(|i| b.hidden(i)).collect::<Vec<_>>(),
+            [false, true, false, true, true, true]
+        );
+    }
+
+    #[test]
+    fn runs_survive_trimming_and_waiting_messages() {
+        let mut b = Buffer::new(BufferKind::Channel, b"#c".to_vec(), "#c");
+        let push = |b: &mut Buffer, line: Line| b.push(line, Activity::None, true, true);
+        push(&mut b, join("a"));
+        push(&mut b, join("b"));
+        // Ours, still waiting: later joins go above it, into the run.
+        push(&mut b, Line::event("mine").pending(1));
+        push(&mut b, join("c"));
+        assert_eq!(runs(&b), [Some(0), Some(0), Some(0), None]);
+        assert_eq!(b.summary(0), Some((0..3, false)));
+        assert!(b.settle(1, Delivery::Sent, None));
+        // The run's real first line goes: the next one sums it up.
+        b.set_max_lines(3);
+        assert_eq!(texts(&b), ["b joined", "c joined", "mine"]);
+        assert_eq!(b.summary(0), Some((0..2, false)));
+        assert!(b.hidden(1));
+        // After our message, a new run starts.
+        b.set_max_lines(10);
+        push(&mut b, join("d"));
+        assert_eq!(texts(&b), ["b joined", "c joined", "mine", "d joined"]);
+        assert_eq!(runs(&b)[2..], [None, Some(b.line_id(3))]);
+    }
+
+    #[test]
+    fn hidden_lines_are_nothing_new() {
+        let mut b = Buffer::new(BufferKind::Channel, b"#c".to_vec(), "#c");
+        b.set_joinpart(JoinPartMode::Hide);
+        b.push(Line::event("hello"), Activity::None, true, true);
+        b.push(join("a"), Activity::Events, false, false);
+        assert_eq!((b.activity, b.marker), (Activity::None, None));
+        b.set_joinpart(JoinPartMode::Collapse);
+        b.push(join("b"), Activity::Events, false, false);
+        assert_eq!((b.activity, b.marker), (Activity::Events, Some(2)));
     }
 
     #[test]

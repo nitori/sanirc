@@ -9,10 +9,10 @@ use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 use crate::secret_store::SecretKind;
 use crate::settings::{
-    BufferSettings, CtcpSettings, DisplaySettings, FloodSettings, InputSettings, LogSettings,
-    SecretsSettings, SettingsFile, StoreKind, settings_template,
+    BufferSettings, CtcpSettings, DisplaySettings, FloodSettings, InputSettings, JoinPartMode,
+    LogSettings, SecretsSettings, SettingsFile, StoreKind, settings_template,
 };
-use crate::{NotifyFile, Paths, SecretsFile, networks_template, parse};
+use crate::{ChannelsFile, NotifyFile, Paths, SecretsFile, networks_template, parse};
 
 /// A TOML document being edited.
 pub struct TomlDoc(DocumentMut);
@@ -107,6 +107,72 @@ impl TomlDoc {
                 "networks are written as an inline array; sanirc can only edit [[network]] tables"
                     .to_string()
             })
+    }
+
+    // ------------------------------------------------------- channels.toml
+
+    fn channel_entries(&mut self) -> Result<&mut toml_edit::ArrayOfTables, String> {
+        self.0
+            .entry("channel")
+            .or_insert(Item::ArrayOfTables(Default::default()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| {
+                "channels are written as an inline array; sanirc can only edit [[channel]] tables"
+                    .to_string()
+            })
+    }
+
+    /// Set (`Some`) or remove (`None`) the `joinpart` option of `channel` on
+    /// `network`. `is_channel` tells whether a stored channel name is this
+    /// channel (the casemapping is the connection's). An entry left without
+    /// options goes away.
+    pub fn set_channel_joinpart(
+        &mut self,
+        network: &str,
+        channel: &str,
+        is_channel: impl Fn(&str) -> bool,
+        mode: Option<JoinPartMode>,
+    ) -> Result<(), String> {
+        let entries = self.channel_entries()?;
+        let index = entries.iter().position(|t| {
+            str_key(t, "network").is_some_and(|n| n.eq_ignore_ascii_case(network))
+                && str_key(t, "channel").is_some_and(&is_channel)
+        });
+        let index = match (index, mode) {
+            (Some(i), _) => i,
+            (None, None) => return Ok(()),
+            (None, Some(_)) => {
+                let mut t = Table::new();
+                t.insert("network", toml_edit::value(network));
+                t.insert("channel", toml_edit::value(channel));
+                entries.push(t);
+                entries.len() - 1
+            }
+        };
+        let table = entries.get_mut(index).expect("index from position or push");
+        set(table, "joinpart", mode.map(|m| Value::from(m.name())));
+        let has_options = table.iter().any(|(k, _)| k != "network" && k != "channel");
+        if !has_options {
+            entries.remove(index);
+        }
+        Ok(())
+    }
+
+    /// The network `old` was renamed to `new`: its channels' entries follow.
+    pub fn rename_channels_network(&mut self, old: &str, new: &str) -> Result<(), String> {
+        for t in self.channel_entries()?.iter_mut() {
+            if str_key(t, "network").is_some_and(|n| n.eq_ignore_ascii_case(old)) {
+                t.insert("network", toml_edit::value(new));
+            }
+        }
+        Ok(())
+    }
+
+    /// The network `name` was deleted: its channels' entries go too.
+    pub fn remove_channels_network(&mut self, name: &str) -> Result<(), String> {
+        self.channel_entries()?
+            .retain(|t| !str_key(t, "network").is_some_and(|n| n.eq_ignore_ascii_case(name)));
+        Ok(())
     }
 
     // --------------------------------------------------------- notify.toml
@@ -206,6 +272,11 @@ fn table_position(item: &Item) -> Option<isize> {
         Item::ArrayOfTables(a) => a.iter().filter_map(Table::position).min(),
         _ => None,
     }
+}
+
+/// A string value of a table.
+fn str_key<'a>(table: &'a Table, key: &str) -> Option<&'a str> {
+    table.get(key).and_then(Item::as_str)
 }
 
 fn find_network(networks: &toml_edit::ArrayOfTables, name: &str) -> Option<usize> {
@@ -349,6 +420,9 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
     if changed!(restore_session) {
         set(t, "restore_session", n.restore_session.map(Value::from));
     }
+    if changed!(joinpart) {
+        set(t, "joinpart", n.joinpart.map(|m| Value::from(m.name())));
+    }
     if changed!(log_folder) {
         set(t, "log_folder", opt_str(&n.log_folder));
     }
@@ -381,7 +455,8 @@ pub fn edit_networks(
 }
 
 const NOTIFY_HEADER: &str = "# The notify list: nicks whose coming and going sanirc reports.\n\
-# networks = [\"name\", …] limits an entry to those networks.\n";
+# networks = [\"name\", …] limits an entry to those networks.\n\
+version = 1\n";
 
 /// Edit `notify.toml` like [`edit_networks`].
 pub fn edit_notify(
@@ -394,6 +469,27 @@ pub fn edit_notify(
     edit(&mut doc)?;
     let text = doc.text();
     let file = parse::<NotifyFile>(&text, &path).map_err(|e| e.to_string())?;
+    crate::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(file.value)
+}
+
+// The headers end with a key: comments alone would end up below the tables
+// added after them.
+const CHANNELS_HEADER: &str = "# Options for single channels; they override the network's and the global settings.\n\
+# sanirc writes this file (a channel's context menu); network = the name in networks.toml.\n\
+version = 1\n";
+
+/// Edit `channels.toml` like [`edit_networks`].
+pub fn edit_channels(
+    paths: &Paths,
+    edit: impl FnOnce(&mut TomlDoc) -> Result<(), String>,
+) -> Result<ChannelsFile, String> {
+    let path = paths.channels();
+    let text = read_or(&path, || CHANNELS_HEADER.to_string())?;
+    let mut doc = TomlDoc::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    edit(&mut doc)?;
+    let text = doc.text();
+    let file = parse::<ChannelsFile>(&text, &path).map_err(|e| e.to_string())?;
     crate::write_atomic(&path, &text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(file.value)
 }
@@ -463,6 +559,12 @@ impl TomlDoc {
                 old.show_typing,
                 new.show_typing,
                 d.show_typing,
+            );
+            s.key(
+                "joinpart",
+                old.joinpart != new.joinpart,
+                new.joinpart == d.joinpart,
+                || new.joinpart.name().into(),
             );
             s.key(
                 "server_notice_target",
@@ -688,6 +790,55 @@ mod tests {
         assert_eq!(file.entries.len(), 2);
     }
 
+    #[test]
+    fn headers_stay_at_the_top() {
+        let mut doc = TomlDoc::parse(NOTIFY_HEADER).unwrap();
+        doc.set_notify("bob", &[]).unwrap();
+        assert!(doc.text().starts_with(NOTIFY_HEADER), "{}", doc.text());
+        let mut doc = TomlDoc::parse(CHANNELS_HEADER).unwrap();
+        doc.set_channel_joinpart("a", "#b", |c| c == "#b", Some(JoinPartMode::Hide))
+            .unwrap();
+        assert!(doc.text().starts_with(CHANNELS_HEADER), "{}", doc.text());
+    }
+
+    #[test]
+    fn channel_options_are_set_renamed_and_removed() {
+        let lower = |name: &'static str| move |c: &str| c.to_ascii_lowercase() == name;
+        let mut doc = TomlDoc::parse(CHANNELS_HEADER).unwrap();
+        doc.set_channel_joinpart("Libera", "#Rust", lower("#rust"), Some(JoinPartMode::Show))
+            .unwrap();
+        let mut doc = TomlDoc::parse(&doc.text().replace("\"show\"", "\"show\" # busy")).unwrap();
+        // The same channel in another case: its entry, changed (the comment stays).
+        doc.set_channel_joinpart("libera", "#rust", lower("#rust"), Some(JoinPartMode::Hide))
+            .unwrap();
+        doc.set_channel_joinpart("OFTC", "#tor", lower("#tor"), Some(JoinPartMode::Show))
+            .unwrap();
+        // Back to the network's setting: nothing to add.
+        doc.set_channel_joinpart("OFTC", "#new", lower("#new"), None)
+            .unwrap();
+        let text = doc.text();
+        assert!(text.contains("joinpart = \"hide\" # busy"), "{text}");
+        let file: ChannelsFile = toml::from_str(&text).unwrap();
+        assert_eq!(file.entries.len(), 2);
+        assert_eq!(
+            file.find("libera", lower("#rust")).unwrap().joinpart,
+            Some(JoinPartMode::Hide)
+        );
+
+        doc.rename_channels_network("oftc", "OFTC.net").unwrap();
+        // An entry left without options goes away.
+        doc.set_channel_joinpart("Libera", "#rust", lower("#rust"), None)
+            .unwrap();
+        let file: ChannelsFile = toml::from_str(&doc.text()).unwrap();
+        assert_eq!(file.entries.len(), 1);
+        assert_eq!(file.entries[0].network, "OFTC.net");
+
+        doc.remove_channels_network("oftc.NET").unwrap();
+        let file: ChannelsFile = toml::from_str(&doc.text()).unwrap();
+        assert!(file.entries.is_empty());
+        assert!(doc.text().starts_with(CHANNELS_HEADER));
+    }
+
     const FILE: &str = r#"# My networks
 version = 1
 
@@ -707,6 +858,23 @@ servers = [{ host = "irc.oftc.net" }]
         parse::<NetworksFile>(text, Path::new("n.toml"))
             .unwrap()
             .value
+    }
+
+    #[test]
+    fn joinpart_is_written_and_cleared() {
+        let file = entries(FILE);
+        let mut doc = TomlDoc::parse(FILE).unwrap();
+        let before = file.networks[1].clone();
+        let after = NetworkEntry {
+            joinpart: Some(JoinPartMode::Hide),
+            ..before.clone()
+        };
+        doc.upsert_network(Some(&before), &after).unwrap();
+        let text = doc.text();
+        assert!(text.ends_with("joinpart = \"hide\"\n"), "{text}");
+        assert_eq!(entries(&text).networks[1], after);
+        doc.upsert_network(Some(&after), &before).unwrap();
+        assert_eq!(doc.text(), FILE);
     }
 
     #[test]

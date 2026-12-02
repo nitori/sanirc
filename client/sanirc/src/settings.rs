@@ -17,7 +17,9 @@ use sanirc_config::forms::{
     network_entry, network_form, network_values, passwords_entry, passwords_form, passwords_values,
     privacy_entry, privacy_form, privacy_values, secret_edits,
 };
-use sanirc_config::{Config, NetworkEntry, Paths, StoreKind, edit_networks, edit_settings};
+use sanirc_config::{
+    Config, NetworkEntry, Paths, StoreKind, edit_channels, edit_networks, edit_settings,
+};
 use sanirc_forms::Form;
 
 use crate::actions::{
@@ -490,6 +492,12 @@ impl SettingsPanel {
         });
         match result {
             Ok(()) => {
+                // Its channels' options go too; the network is gone either way.
+                if paths.channels().exists()
+                    && let Err(e) = edit_channels(&paths, |doc| doc.remove_channels_network(&name))
+                {
+                    log::warn!("cannot remove {name} from channels.toml: {e}");
+                }
                 self.reload(&paths);
                 self.show(Section::Identity, window, cx);
                 self.status = Some(Status::Ok(format!("Deleted {name}.")));

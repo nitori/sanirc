@@ -16,13 +16,13 @@ use gpui::{
 use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
 use sanirc_config::{
-    BanType, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config, Layout,
-    NetworkEntry, NetworkSession, Pane, Paths, PortableError, RAW_KEEP_DAYS, RAW_MAX_SIZE, Server,
-    Session, StsPolicies, VersionReply, edit_networks,
+    BanType, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config,
+    JoinPartMode, Layout, NetworkEntry, NetworkSession, Pane, Paths, PortableError, RAW_KEEP_DAYS,
+    RAW_MAX_SIZE, Server, Session, StsPolicies, VersionReply, edit_channels, edit_networks,
 };
 use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
 use sanirc_net::{TlsMode, TransportEvent};
-use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
+use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes, runs};
 
 use crate::actions::*;
 use crate::banmask;
@@ -648,6 +648,8 @@ impl Workspace {
             net.spec.client.ctcp = ctcp.clone();
             net.conn.set_ctcp(ctcp.clone());
         }
+        // So do joins and parts.
+        self.refresh_joinpart();
     }
 
     /// How CTCP requests are answered (`[ctcp]` and `[flood]`).
@@ -1294,6 +1296,7 @@ impl Workspace {
                     )
                     .disabled(!b.joined),
                 );
+                items.extend(self.joinpart_menu(ni, bi));
                 items.push(MenuItem::separator());
             }
         }
@@ -1316,7 +1319,12 @@ impl Workspace {
         let Some((first, last)) = sel.lines() else {
             return;
         };
+        // Lines hidden or collapsed into a summary aren't copied.
         let found: Vec<(u64, &Line, String)> = (first..=last)
+            .filter(|&id| {
+                id.checked_sub(buf.first_id)
+                    .is_some_and(|ix| buf.line_shown(ix as usize))
+            })
             .filter_map(|id| buf.line(id).map(|l| (id, l, l.time_text())))
             .collect();
         let lines: Vec<CopyLine<'_>> = found
@@ -1890,6 +1898,8 @@ impl Workspace {
         self.next_id += 1;
         self.networks.push(Network::new(id, spec));
         let ni = self.networks.len() - 1;
+        let mode = self.joinpart_for(ni, 0);
+        self.networks[ni].buffers[0].set_joinpart(mode);
         self.restore_session(ni);
         let sel = self.selection_for(ni, 0);
         self.set_selection(sel);
@@ -2234,7 +2244,7 @@ impl Workspace {
                         self.save_sts();
                     }
                 }
-                Action::Opened(bi) => self.replay(ni, bi),
+                Action::Opened(bi) => self.opened(ni, bi),
                 Action::Settle {
                     echo,
                     delivery,
@@ -2401,6 +2411,134 @@ impl Workspace {
 
     /// Fill a just-opened channel or query buffer with its history, ending
     /// with a separator before the live lines.
+    /// A buffer was created: set how it shows joins and parts, then fill it
+    /// with its history.
+    fn opened(&mut self, ni: usize, bi: usize) {
+        let mode = self.joinpart_for(ni, bi);
+        self.networks[ni].buffers[bi].set_joinpart(mode);
+        self.replay(ni, bi);
+    }
+
+    /// How buffer `bi` shows join, part, quit and nick change lines: the
+    /// channel's option (`channels.toml`), else the network's
+    /// (`networks.toml`), else the global setting.
+    fn joinpart_for(&self, ni: usize, bi: usize) -> JoinPartMode {
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        let global = self.config.settings.display.joinpart;
+        let Some(name) = net.spec.name.as_deref() else {
+            return global;
+        };
+        let channel = match b.kind {
+            BufferKind::Channel => self.channel_joinpart(ni, bi),
+            _ => None,
+        };
+        channel
+            .or_else(|| self.config.networks.find(name).and_then(|e| e.joinpart))
+            .unwrap_or(global)
+    }
+
+    /// The channel's option, if `channels.toml` has one, for channel buffer
+    /// `bi` of a network from `networks.toml`.
+    fn channel_joinpart(&self, ni: usize, bi: usize) -> Option<JoinPartMode> {
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        let name = net.spec.name.as_deref()?;
+        let cm = net.conn.state().casemapping();
+        let key = cm.fold(&b.target);
+        self.config
+            .channels
+            .find(name, |c| cm.fold(c.as_bytes()) == key)?
+            .joinpart
+    }
+
+    /// The submenu that sets the channel's option, for channel buffer `bi`
+    /// of a network from `networks.toml` (others have no channel options).
+    fn joinpart_menu(&self, ni: usize, bi: usize) -> Option<MenuItem> {
+        let net = &self.networks[ni];
+        let name = net.spec.name.as_deref()?;
+        if net.buffers[bi].kind != BufferKind::Channel || self.paths.is_none() {
+            return None;
+        }
+        let current = self.channel_joinpart(ni, bi);
+        let network = self
+            .config
+            .networks
+            .find(name)
+            .and_then(|e| e.joinpart)
+            .unwrap_or(self.config.settings.display.joinpart);
+        let state = match network {
+            JoinPartMode::Show => "shown",
+            JoinPartMode::Collapse => "collapsed",
+            JoinPartMode::Hide => "hidden",
+        };
+        let mut items = vec![
+            MenuItem::action(
+                format!("As set for the network ({state})"),
+                SetJoinPart { mode: None },
+            )
+            .checked(current.is_none()),
+            MenuItem::separator(),
+        ];
+        for mode in JoinPartMode::ALL {
+            let label = match mode {
+                JoinPartMode::Show => "Show every line",
+                JoinPartMode::Collapse => "Collapse runs into one line",
+                JoinPartMode::Hide => "Hide them",
+            };
+            let action = SetJoinPart {
+                mode: Some(mode.name().into()),
+            };
+            items.push(MenuItem::action(label, action).checked(current == Some(mode)));
+        }
+        Some(MenuItem::submenu("Join, part and quit messages", items))
+    }
+
+    /// Store how the current channel shows joins and parts (`None`: as set
+    /// for its network) in `channels.toml`, and show them so.
+    fn set_channel_joinpart(&mut self, mode: Option<JoinPartMode>) {
+        let Some((ni, bi)) = self.current() else {
+            return;
+        };
+        let net = &self.networks[ni];
+        let b = &net.buffers[bi];
+        let (Some(paths), Some(network)) = (self.paths.clone(), net.spec.name.clone()) else {
+            return;
+        };
+        if b.kind != BufferKind::Channel {
+            return;
+        }
+        let channel = net.decode(&b.target);
+        let cm = net.conn.state().casemapping();
+        let key = cm.fold(&b.target);
+        let is_channel = |c: &str| cm.fold(c.as_bytes()) == key;
+        match edit_channels(&paths, |doc| {
+            doc.set_channel_joinpart(&network, &channel, is_channel, mode)
+        }) {
+            Ok(file) => {
+                self.config.channels = file;
+                let mode = self.joinpart_for(ni, bi);
+                self.networks[ni].buffers[bi].set_joinpart(mode);
+            }
+            Err(e) => self.push(
+                ni,
+                bi,
+                Line::error(format!("Cannot store the channel's option: {e}")),
+                Activity::None,
+            ),
+        }
+    }
+
+    /// Settings changed: every buffer shows joins and parts as now set.
+    fn refresh_joinpart(&mut self) {
+        for ni in 0..self.networks.len() {
+            for bi in 0..self.networks[ni].buffers.len() {
+                let mode = self.joinpart_for(ni, bi);
+                self.networks[ni].buffers[bi].set_joinpart(mode);
+            }
+        }
+    }
+
     fn replay(&mut self, ni: usize, bi: usize) {
         let limit = self.config.settings.display.replay();
         let Some(logger) = &self.logger else { return };
@@ -2438,7 +2576,7 @@ impl Workspace {
         let before = self.networks[ni].buffers.len();
         let bi = self.networks[ni].buffer_for(kind, target);
         if self.networks[ni].buffers.len() > before {
-            self.replay(ni, bi);
+            self.opened(ni, bi);
         }
         bi
     }
@@ -2469,6 +2607,20 @@ impl Workspace {
             {
                 net.spec.name = Some(new.to_string());
                 net.spec.log_folder.clone_from(&log_folder);
+            }
+        }
+        // The channels' options follow the network.
+        if let Some(paths) = &self.paths
+            && paths.channels().exists()
+        {
+            match edit_channels(paths, |doc| doc.rename_channels_network(old, new)) {
+                Ok(file) => self.config.channels = file,
+                Err(e) => {
+                    log::warn!("cannot rename {old} in channels.toml: {e}");
+                    self.status_line(Line::error(format!(
+                        "Cannot move the channel options of {old} to {new}: {e}"
+                    )));
+                }
             }
         }
         if let (Some(paths), Some(entry)) = (&self.paths, entry)
@@ -3949,6 +4101,9 @@ impl Workspace {
             .on_action(run(cx, |this, a: &SetInput, window, cx| {
                 this.set_input(&a.text, window, cx)
             }))
+            .on_action(run(cx, |this, a: &SetJoinPart, _, _| {
+                this.set_channel_joinpart(a.mode.as_deref().and_then(JoinPartMode::from_name))
+            }))
             .on_action(run(cx, |this, _: &OpenSettings, window, cx| {
                 this.open_settings(Section::Identity, window, cx)
             }))
@@ -4378,7 +4533,7 @@ impl Workspace {
             }
             BufferKind::Channel => {
                 let name = net.decode(&b.target);
-                vec![
+                let mut items = vec![
                     if b.joined {
                         MenuItem::action("Part", run(format!("/part {name}")))
                     } else {
@@ -4391,7 +4546,9 @@ impl Workspace {
                         },
                     )
                     .disabled(!b.joined),
-                ]
+                ];
+                items.extend(self.joinpart_menu(ni, bi));
+                items
             }
             BufferKind::Query => {
                 let nick = net.decode(&b.target);
@@ -4699,12 +4856,106 @@ impl Workspace {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::header_context_menu))
     }
 
+    /// List item `ix` of the scrollback: the line, nothing (a hidden or
+    /// collapsed line), or the summary of the run it starts (and below it the
+    /// line, when the run is expanded).
     fn render_line(
         &mut self,
         ix: usize,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
+        let buf = self.current_buffer();
+        if ix >= buf.lines.len() || buf.hidden(ix) {
+            return div().into_any_element();
+        }
+        match buf.summary(ix) {
+            None => self.line_row(ix, window),
+            Some((run, false)) => self.summary_row(ix, run, false, cx),
+            Some((run, true)) => div()
+                .flex()
+                .flex_col()
+                .w_full()
+                .child(self.summary_row(ix, run, true, cx))
+                .child(self.line_row(ix, window))
+                .into_any_element(),
+        }
+    }
+
+    /// The line that sums up the run `run` of the current buffer, which starts
+    /// at line `ix`: time, a chevron, who joined, left or quit. A click expands
+    /// or collapses it.
+    fn summary_row(
+        &self,
+        ix: usize,
+        run: Range<usize>,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let buf = self.current_buffer();
+        let id = buf.line_id(ix);
+        let cm = self
+            .current()
+            .map(|(ni, _)| self.networks[ni].conn.state().casemapping());
+        let fold = |nick: &str| match cm {
+            Some(cm) => String::from_utf8_lossy(&cm.fold(nick.as_bytes())).into_owned(),
+            None => nick.to_ascii_lowercase(),
+        };
+        let text = runs::summarize(
+            buf.lines
+                .range(run.clone())
+                .filter_map(|l| l.event.as_ref()),
+            fold,
+        );
+        // The first unseen line is inside: the marker goes above the summary.
+        let ids = buf.line_id(run.start)..buf.line_id(run.end);
+        let marker = !expanded && buf.marker.is_some_and(|m| ids.contains(&m));
+        div()
+            .id(("run", id as usize))
+            .relative()
+            .flex()
+            .flex_row()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py(px(1.))
+            .text_color(theme::dim())
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(theme::selection()))
+            .child(div().flex_none().child(buf.lines[ix].time_text()))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .w(px(self.layout.nick_width))
+                    .child(if expanded { "▾" } else { "▸" }),
+            )
+            .child(div().flex_1().min_w_0().child(text))
+            .when(marker, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(theme::marker()),
+                )
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.current_buffer_mut().toggle_run(id);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
+    /// One line of the current buffer as it is drawn: time, nick column, body.
+    fn line_row(&self, ix: usize, window: &mut Window) -> AnyElement {
         let buf = self.current_buffer();
         let Some(line) = buf.lines.get(ix) else {
             return div().into_any_element();

@@ -102,7 +102,7 @@ Each action needs the right privileges. The client should disable or hide action
 | Alert: sound / beep | inherit / on / off |
 | Alert: taskbar flash | inherit / on / off |
 | Alert: tray | inherit / on / off |
-| Hide join/part/quit | inherit / on / off |
+| Join, part and quit messages ([modes](message-display.md#join-part-and-quit-messages)); in the channel's context menu | inherit / show / collapse / hide |
 | Logging | inherit / on / off |
 | Restore scrollback from log | inherit / on / off |
 | Strip formatting | inherit / on / off |

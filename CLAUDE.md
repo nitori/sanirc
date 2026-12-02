@@ -59,8 +59,8 @@ The design docs are the spec.
 | `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring), timers. |
 | `sanirc-forms` | The form engine: contracts (fields, types, constraints), TOML layouts, validation, drafts. No IRC, files or UI. |
 | `sanirc-log` | Writing logs and history on a background thread: chat logs and the raw log (size/daily rotation, gzip, retention), the SQLite history for replay, filesystem-safe names. |
-| `sanirc-config` | User configuration files (networks, settings, secrets, STS, window and session state): loading, validation, comment-preserving writes, portable mode (`portable.txt` beside the exe), the password stores (OS keyring, encrypted file with argon2id + XChaCha20-Poly1305, plain file) and moving between them, and the settings forms' contracts and built-in layouts (`forms/`). |
-| `sanirc-text` | Rich text for displayed lines: `RichText` and its entities, link and nick detection, text events and templates. |
+| `sanirc-config` | User configuration files (networks, settings, per-channel options in `channels.toml`, secrets, STS, window and session state): loading, validation, comment-preserving writes, portable mode (`portable.txt` beside the exe), the password stores (OS keyring, encrypted file with argon2id + XChaCha20-Poly1305, plain file) and moving between them, and the settings forms' contracts and built-in layouts (`forms/`). |
+| `sanirc-text` | Rich text for displayed lines: `RichText` and its entities, link and nick detection, text events and templates, the summary of a collapsed run of joins and parts (`runs`). |
 | `sanirc-cli` | Headless test client for trying the stack against a real server. |
 | `sanirc` | The GPUI desktop app. |
 
@@ -77,7 +77,7 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `passwords.rs` | The password store in use (keyring, encrypted file, plain file): unlocking, the master password, moving passwords between stores, leftovers |
 | `dialog.rs` | Modal dialogs: queued, buttons, masked fields, busy and error states |
 | `form.rs` | Renders any form (contract + layout) and edits its draft |
-| `buffer.rs` | Buffers and lines |
+| `buffer.rs` | Buffers and lines; runs of join/part/quit lines, collapsed or hidden at render time (the lines stay) |
 | `input.rs` | The input line |
 | `actions.rs` | App actions and the default key bindings |
 | `menu.rs` | Popup menus, used for the menu bar and context menus |

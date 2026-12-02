@@ -3,6 +3,7 @@
 //! See `docs/client/configuration/storage.md`. Everything here is plain data plus
 //! validation, so it can be tested without a UI.
 
+mod channels;
 mod edit;
 mod encrypted;
 pub mod forms;
@@ -21,7 +22,8 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-pub use edit::{TomlDoc, edit_networks, edit_notify, edit_secrets, edit_settings};
+pub use channels::{ChannelEntry, ChannelsFile};
+pub use edit::{TomlDoc, edit_channels, edit_networks, edit_notify, edit_secrets, edit_settings};
 pub use encrypted::{EncryptedStore, KdfCost, NewKey, UnlockError};
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 pub use notify::{NotifyEntry, NotifyFile};
@@ -33,9 +35,10 @@ pub use secrets::{NetworkSecrets, SecretsFile};
 pub use session::{NetworkSession, Session};
 pub use settings::{
     BanType, BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
-    CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
-    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    SecretsSettings, ServerNoticeTarget, SettingsFile, StoreKind, VersionReply, settings_template,
+    CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, JoinPartMode,
+    LogSettings, NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget,
+    SCROLLBACK_LINES, SecretsSettings, ServerNoticeTarget, SettingsFile, StoreKind, VersionReply,
+    settings_template,
 };
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
@@ -156,6 +159,10 @@ impl Paths {
 
     pub fn notify(&self) -> PathBuf {
         self.config_dir.join("notify.toml")
+    }
+
+    pub fn channels(&self) -> PathBuf {
+        self.config_dir.join("channels.toml")
     }
 
     /// Machine-managed state, as opposed to files the user edits.
@@ -326,6 +333,7 @@ pub struct Config {
     pub secrets: SecretsFile,
     pub settings: SettingsFile,
     pub notify: NotifyFile,
+    pub channels: ChannelsFile,
 }
 
 impl Config {
@@ -390,12 +398,23 @@ impl Config {
                 NotifyFile::default()
             }
         };
+        let channels = match load::<ChannelsFile>(&paths.channels()) {
+            Ok(l) => {
+                warnings.extend(l.warnings);
+                l.value
+            }
+            Err(e) => {
+                errors.push(e);
+                ChannelsFile::default()
+            }
+        };
         (
             Self {
                 networks,
                 secrets,
                 settings,
                 notify,
+                channels,
             },
             warnings,
             errors,

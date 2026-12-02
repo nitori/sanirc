@@ -325,6 +325,8 @@ pub struct DisplaySettings {
     pub server_notice_target: ServerNoticeTarget,
     /// Show who is typing (`+typing`) below the header.
     pub show_typing: bool,
+    /// Join, part, quit and nick change lines: shown, collapsed or hidden.
+    pub joinpart: JoinPartMode,
     /// Lines restored from history when a channel or query buffer opens.
     pub replay_lines: u32,
     /// Lines kept per buffer; older ones are dropped.
@@ -338,6 +340,7 @@ impl Default for DisplaySettings {
             reply_target: ReplyTarget::default(),
             server_notice_target: ServerNoticeTarget::default(),
             show_typing: true,
+            joinpart: JoinPartMode::default(),
             replay_lines: 1000,
             scrollback_lines: 10_000,
         }
@@ -460,6 +463,37 @@ impl NoticeTarget {
     }
 }
 
+/// `display.joinpart`: how join, part, quit and nick change lines appear
+/// (`docs/client/features/message-display.md#join-part-and-quit-messages`).
+/// Networks (`networks.toml`) and channels (`channels.toml`) can override it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JoinPartMode {
+    /// Every line.
+    Show,
+    /// Runs of them as one summary line that can be expanded.
+    #[default]
+    Collapse,
+    /// None of them.
+    Hide,
+}
+
+impl JoinPartMode {
+    pub const ALL: [Self; 3] = [Self::Show, Self::Collapse, Self::Hide];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Show => "show",
+            Self::Collapse => "collapse",
+            Self::Hide => "hide",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name() == name)
+    }
+}
+
 impl ReplyTarget {
     pub const ALL: [Self; 2] = [Self::Current, Self::Server];
 
@@ -496,11 +530,14 @@ mod tests {
         assert_eq!(s, SettingsFile::default());
         assert_eq!(s.display.notice_target, NoticeTarget::Smart);
         assert_eq!(s.display.reply_target, ReplyTarget::Current);
+        assert_eq!(s.display.joinpart, JoinPartMode::Collapse);
 
-        let text = "[display]\nnotice_target = \"server\"\nreply_target = \"server\"\n";
+        let text = "[display]\nnotice_target = \"server\"\nreply_target = \"server\"\n\
+                    joinpart = \"hide\"\n";
         let s: SettingsFile = crate::parse(text, Path::new("s")).unwrap().value;
         assert_eq!(s.display.notice_target, NoticeTarget::Server);
         assert_eq!(s.display.reply_target, ReplyTarget::Server);
+        assert_eq!(s.display.joinpart, JoinPartMode::Hide);
     }
 
     #[test]
@@ -531,6 +568,9 @@ mod tests {
         }
         for t in ReplyTarget::ALL {
             assert_eq!(ReplyTarget::from_name(t.name()), Some(t));
+        }
+        for t in JoinPartMode::ALL {
+            assert_eq!(JoinPartMode::from_name(t.name()), Some(t));
         }
         let s: SettingsFile = crate::parse(&settings_template(), Path::new("s"))
             .unwrap()

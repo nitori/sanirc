@@ -121,6 +121,48 @@ pub fn lines(own_nick: &str, templates: &Templates) -> (Vec<Line>, usize) {
         "The nick column cuts off long nicks.",
     ));
 
+    section(&mut out, "Joins and parts");
+    out.push(Line::event(
+        "The run below collapses into one line (Settings → Messages); click it to expand. \
+         The join, part and quit above are a run of three.",
+    ));
+    let join = |nick: &str| {
+        event(TextEvent::Join {
+            nick: s(nick),
+            channel: s("#sanirc"),
+            host: format!("{nick}@example.org"),
+        })
+    };
+    let part = |nick: &str| {
+        event(TextEvent::Part {
+            nick: s(nick),
+            host: format!("{nick}@example.org"),
+            channel: s("#sanirc"),
+            reason: None,
+        })
+    };
+    let quit = |nick: &str| {
+        event(TextEvent::Quit {
+            nick: s(nick),
+            reason: s("Quit: bye"),
+            host: format!("{nick}@example.org"),
+        })
+    };
+    for nick in ["hana", "ivan", "jun", "kai", "lena", "mo", "nia", "otto"] {
+        out.push(join(nick));
+    }
+    out.push(part("erin"));
+    out.push(quit("frank"));
+    out.push(join("pia"));
+    out.push(part("pia"));
+    out.push(quit("bob"));
+    out.push(join("bob"));
+    out.push(event(TextEvent::NickChange {
+        old: s("carol"),
+        new: s("carol_afk"),
+    }));
+    out.push(msg("alice", "A message ends the run."));
+
     section(&mut out, "Formatting");
     out.push(msg(
         "alice",

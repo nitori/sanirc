@@ -113,6 +113,15 @@ pub struct CopyText {
     pub text: String,
 }
 
+/// How the current channel shows join, part, quit and nick change lines
+/// (`channels.toml`): a `JoinPartMode` name, or `None` for the network's
+/// setting.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = sanirc, no_json)]
+pub struct SetJoinPart {
+    pub mode: Option<String>,
+}
+
 /// Replace the input contents (cursor at the end) and focus it, e.g. `/join #`
 /// for a "Join channel…" entry until there are dialogs.
 #[derive(Clone, Debug, PartialEq, Action)]

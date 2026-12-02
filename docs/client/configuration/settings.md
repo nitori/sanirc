@@ -87,10 +87,9 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `display.nick_colors` | bool | true | Colour nicks | P1 |
 | `display.nick_column_max` | int | 16 | Max nick column width (chars) | P1 |
 | `display.align_nicks` | bool | true | Right-align nicks in a column | P1 |
-| `display.hide_joinpart` *(chan)* | bool | false | Hide join/part/quit | P1 |
+| `display.joinpart` *(net)* *(chan)* | enum | collapse | Join, part, quit and nick change lines: show / collapse (runs into one line) / hide ([details](../features/message-display.md#join-part-and-quit-messages)) | P1 |
 | `display.smart_filter_minutes` *(chan)* | int | 0 (off) | Show join/part only for recent speakers | P2 |
 | `display.hide_join_hostmask` | bool | false | Hide hostmasks in join/part | P1 |
-| `display.hide_nick_changes` | bool | false | Hide nick changes | P2 |
 | `display.raw_modes` | bool | false | Show raw mode strings | P1 |
 | `display.skip_motd` | bool | false | Don't print the MOTD | P1 |
 | `display.show_wallops` | bool | false | Print wallops | P2 |

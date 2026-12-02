@@ -28,6 +28,15 @@ widget = "radio"
 help = "As an IRC operator you get server notices about kills, K-lines, failed logins and the like; a buffer of their own keeps them out of the server buffer."
 
 [[fieldset]]
+label = "Joins, parts and quits"
+
+[[fieldset.item]]
+field = "joinpart"
+label = "Join, part, quit and nick change messages"
+widget = "radio"
+help = "Collapsed: a run of them shows as one line naming who joined, left or quit; click it to see them all. Each network (Advanced) and each channel (its context menu) can override this. Logs always get every line."
+
+[[fieldset]]
 label = "Typing"
 
 [[fieldset.item]]

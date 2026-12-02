@@ -16,6 +16,7 @@
 pub mod events;
 pub mod links;
 pub mod passes;
+pub mod runs;
 pub mod template;
 
 use std::ops::Range;

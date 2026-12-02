@@ -157,6 +157,12 @@ widget = "select"
 help = "Reopened (and the channels rejoined) when this network opens again."
 
 [[page.fieldset.item]]
+field = "joinpart"
+label = "Join, part, quit and nick change messages"
+widget = "select"
+help = "Each channel can override this in its context menu."
+
+[[page.fieldset.item]]
 field = "accept_invalid_cert"
 label = "Accept invalid TLS certificates"
 help = "Only for test servers with self-signed certificates. Ignored while a server's STS policy is active."

@@ -14,6 +14,8 @@ use serde::Deserialize;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 pub struct NotifyFile {
+    #[serde(default)]
+    pub version: u32,
     #[serde(default, rename = "notify")]
     pub entries: Vec<NotifyEntry>,
 }

@@ -10,9 +10,9 @@ use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
     BanType, BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
-    CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
-    NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    ServerNoticeTarget, SettingsFile, StoreKind, VersionReply,
+    CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, JoinPartMode,
+    LogSettings, NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget,
+    SCROLLBACK_LINES, ServerNoticeTarget, SettingsFile, StoreKind, VersionReply,
 };
 
 pub const NETWORK_FORM: &str = "network.edit";
@@ -134,6 +134,7 @@ pub fn network_contract() -> Contract {
                     ("off", "Don't reopen them"),
                 ],
             ),
+            FieldDef::enumeration("joinpart", &JOINPART_CHOICES),
             FieldDef::bool("accept_invalid_cert", false),
             FieldDef::string("encoding").constraint(Custom(encoding_label)),
         ],
@@ -212,9 +213,21 @@ pub fn messages_contract() -> Contract {
             FieldDef::bool("show_typing", true),
             FieldDef::bool("send_typing", true),
             FieldDef::enumeration("ban_type", &ban),
+            // display.joinpart.
+            FieldDef::enumeration("joinpart", &JOINPART_CHOICES[1..])
+                .default_value(Value::str(JoinPartMode::default().name())),
         ],
     )
 }
+
+/// The choices for `joinpart`: the network editor's field has all of them,
+/// the global one (Messages) all but the first.
+const JOINPART_CHOICES: [(&str, &str); 4] = [
+    ("inherit", "As set under Messages"),
+    ("show", "Show every line"),
+    ("collapse", "Collapse runs of them into one line"),
+    ("hide", "Hide them"),
+];
 
 /// The network editor with its built-in layout.
 pub fn network_form() -> Result<Form, Vec<Finding>> {
@@ -237,6 +250,7 @@ pub fn messages_values(s: &SettingsFile) -> Vec<(String, Value)> {
         ("show_typing".into(), Value::Bool(d.show_typing)),
         ("send_typing".into(), Value::Bool(s.input.send_typing)),
         ("ban_type".into(), Value::str(s.input.ban_type.name())),
+        ("joinpart".into(), Value::str(d.joinpart.name())),
         ("notice_target".into(), Value::str(d.notice_target.name())),
         ("reply_target".into(), Value::str(d.reply_target.name())),
         (
@@ -264,6 +278,7 @@ pub fn messages_entry(draft: &Draft, base: &SettingsFile) -> (DisplaySettings, I
             draft.get("server_notice_target").as_str(),
         )
         .unwrap_or(base.server_notice_target),
+        joinpart: JoinPartMode::from_name(draft.get("joinpart").as_str()).unwrap_or(base.joinpart),
         ..*base
     };
     (display, input)
@@ -569,6 +584,10 @@ pub fn network_values(entry: &NetworkEntry, secrets: &Secrets) -> Vec<(String, V
             }),
         ),
         (
+            "joinpart",
+            Value::str(entry.joinpart.map_or("inherit", JoinPartMode::name)),
+        ),
+        (
             "accept_invalid_cert",
             Value::Bool(entry.accept_invalid_cert),
         ),
@@ -638,6 +657,7 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
             "off" => Some(false),
             _ => None,
         },
+        joinpart: JoinPartMode::from_name(draft.get("joinpart").as_str()),
         // Managed by sanirc, not in the form; the caller keeps the stored one.
         log_folder: None,
         accept_invalid_cert: draft.get("accept_invalid_cert").as_bool(),
