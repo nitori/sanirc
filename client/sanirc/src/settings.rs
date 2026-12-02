@@ -1,29 +1,30 @@
-//! The settings overlay: sections on the left (Identity, Messages, the
-//! networks), the selected form on the right, Save / Revert below. Forms come
-//! from `sanirc_config::forms`; saving writes `networks.toml` or `settings.toml`
-//! (keeping comments) and puts passwords in the credential store.
+//! The settings overlay: sections on the left (Identity, Messages, …,
+//! Passwords, the networks), the selected form on the right, Save / Revert
+//! below. Forms come from `sanirc_config::forms`; saving writes
+//! `networks.toml` or `settings.toml` (keeping comments) and puts passwords in
+//! the password store, which Passwords chooses (and moving them is up to
+//! `passwords`).
 
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use sanirc_config::forms::{
     SecretWriter, check_network_name, identity_entry, identity_form, identity_values,
     logging_entry, logging_form, logging_values, messages_entry, messages_form, messages_values,
-    network_entry, network_form, network_values, privacy_entry, privacy_form, privacy_values,
-    secret_edits,
+    network_entry, network_form, network_values, passwords_entry, passwords_form, passwords_values,
+    privacy_entry, privacy_form, privacy_values, secret_edits,
 };
-use sanirc_config::{
-    Config, NetworkEntry, OsKeyring, Paths, SecretStore, Secrets, edit_networks, edit_settings,
-};
+use sanirc_config::{Config, NetworkEntry, Paths, StoreKind, edit_networks, edit_settings};
 use sanirc_forms::Form;
 
 use crate::actions::{
     CloseSettings, FocusNextField, FocusPrevField, NextFormPage, PrevFormPage, SaveSettings,
 };
 use crate::form::{FormEvent, FormView, button, primary_button};
+use crate::passwords::{MoveResult, PasswordEvent, PasswordStore};
 use crate::theme;
 
 pub enum SettingsEvent {
@@ -46,6 +47,8 @@ pub enum Section {
     Logging,
     /// CTCP answers and flood limits (`settings.toml`).
     Privacy,
+    /// Where passwords are kept (`[secrets]` in `settings.toml`).
+    Passwords,
     /// An existing network, by name.
     Network(String),
     NewNetwork,
@@ -74,7 +77,8 @@ pub struct SettingsPanel {
     /// The files as last read from disk.
     config: Config,
     default_nick: String,
-    store: Option<OsKeyring>,
+    passwords: Entity<PasswordStore>,
+    _password_events: Subscription,
     forms: Forms,
     section: Section,
     view: Entity<FormView>,
@@ -90,6 +94,7 @@ struct Forms {
     messages: Rc<Form>,
     logging: Rc<Form>,
     privacy: Rc<Form>,
+    passwords: Rc<Form>,
 }
 
 /// A built-in layout is checked by a unit test; failing at runtime is a bug.
@@ -108,6 +113,7 @@ impl SettingsPanel {
         paths: Option<Paths>,
         config: Config,
         default_nick: String,
+        passwords: Entity<PasswordStore>,
         section: Section,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -118,15 +124,30 @@ impl SettingsPanel {
             messages: built_in(messages_form()),
             logging: built_in(logging_form()),
             privacy: built_in(privacy_form()),
+            passwords: built_in(passwords_form()),
         };
-        let store = OsKeyring::new().ok();
-        let (view, events) = Self::make_view(&section, &config, store.as_ref(), &forms, window, cx);
+        let (view, events) = Self::make_view(&section, &config, &passwords, &forms, window, cx);
+        // Unlocking, locking or moving changes what the forms show: rebuild
+        // the page unless it has unsaved edits.
+        let password_events = cx.subscribe_in(
+            &passwords,
+            window,
+            |this, _, _: &PasswordEvent, window, cx| {
+                if !this.view.read(cx).is_dirty() {
+                    let page = this.view.read(cx).page();
+                    this.show(this.section.clone(), window, cx);
+                    this.view.update(cx, |v, cx| v.show_page(page, window, cx));
+                }
+                cx.notify();
+            },
+        );
         Self {
             focus_handle: cx.focus_handle(),
             paths,
             config,
             default_nick,
-            store,
+            passwords,
+            _password_events: password_events,
             forms,
             section,
             view,
@@ -140,18 +161,21 @@ impl SettingsPanel {
     fn make_view(
         section: &Section,
         config: &Config,
-        store: Option<&OsKeyring>,
+        passwords: &Entity<PasswordStore>,
         forms: &Forms,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Entity<FormView>, Subscription) {
-        let secrets = Secrets::new(store.map(|s| s as &dyn SecretStore), &config.secrets);
+        let store = passwords.read(cx);
+        let secrets = store.secrets();
+        let locked = store.is_locked();
         let Forms {
             network: network_form,
             identity: identity_form,
             messages: messages_form,
             logging: logging_form,
             privacy: privacy_form,
+            passwords: passwords_form,
         } = forms;
         let (form, draft) = match section {
             Section::Identity => (
@@ -169,6 +193,10 @@ impl SettingsPanel {
             Section::Privacy => (
                 privacy_form.clone(),
                 privacy_form.draft(privacy_values(&config.settings)),
+            ),
+            Section::Passwords => (
+                passwords_form.clone(),
+                passwords_form.draft(passwords_values(store.kind())),
             ),
             Section::Network(name) => {
                 let entry = config
@@ -192,7 +220,12 @@ impl SettingsPanel {
                 (network_form.clone(), draft)
             }
         };
-        let view = cx.new(|cx| FormView::new(form, draft, cx));
+        let view = cx.new(|cx| {
+            let mut view = FormView::new(form, draft, cx);
+            // Password fields can't tell whether anything is stored.
+            view.set_secrets_locked(locked);
+            view
+        });
         let events = cx.subscribe_in(&view, window, |this, _, ev: &FormEvent, _, cx| match ev {
             FormEvent::Changed => {
                 this.status = None;
@@ -212,7 +245,7 @@ impl SettingsPanel {
         let (view, events) = Self::make_view(
             &section,
             &self.config,
-            self.store.as_ref(),
+            &self.passwords,
             &self.forms,
             window,
             cx,
@@ -267,7 +300,11 @@ impl SettingsPanel {
     fn check_name(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.section,
-            Section::Identity | Section::Messages | Section::Logging | Section::Privacy
+            Section::Identity
+                | Section::Messages
+                | Section::Logging
+                | Section::Privacy
+                | Section::Passwords
         ) {
             return;
         }
@@ -314,7 +351,7 @@ impl SettingsPanel {
                 edit_networks(&paths, &self.default_nick, |doc| {
                     doc.set_identity(&old, &new)
                 })
-                .map(|_| (Section::Identity, Vec::new()))
+                .map(|_| Section::Identity)
             }
             Section::Messages => {
                 let old = &self.config.settings;
@@ -323,7 +360,7 @@ impl SettingsPanel {
                     doc.set_display(&old.display, &display)?;
                     doc.set_input(&old.input, &input)
                 })
-                .map(|_| (Section::Messages, Vec::new()))
+                .map(|_| Section::Messages)
             }
             Section::Logging => {
                 let old = &self.config.settings;
@@ -333,7 +370,7 @@ impl SettingsPanel {
                     doc.set_buffers(&old.buffers, &new.buffers)?;
                     doc.set_log(&old.log, &new.log)
                 })
-                .map(|_| (Section::Logging, Vec::new()))
+                .map(|_| Section::Logging)
             }
             Section::Privacy => {
                 let old = &self.config.settings;
@@ -342,7 +379,22 @@ impl SettingsPanel {
                     doc.set_ctcp(&old.ctcp, &ctcp)?;
                     doc.set_flood(&old.flood, &flood)
                 })
-                .map(|_| (Section::Privacy, Vec::new()))
+                .map(|_| Section::Privacy)
+            }
+            Section::Passwords => {
+                let Some(to) = passwords_entry(&draft) else {
+                    return false;
+                };
+                let store = self.passwords.read(cx);
+                if to == store.kind() {
+                    self.passwords.update(cx, |p, _| p.pin_setting());
+                    Ok(Section::Passwords)
+                } else if let (StoreKind::Keyring, Err(why)) = (to, store.keyring()) {
+                    Err(format!("The system keyring can't be used: {why}."))
+                } else {
+                    self.start_move(to, cx);
+                    return false;
+                }
             }
             Section::Network(_) | Section::NewNetwork => {
                 let old = self
@@ -351,6 +403,30 @@ impl SettingsPanel {
                     .cloned();
                 let mut entry = network_entry(&draft);
                 entry.log_folder = old.as_ref().and_then(|o| o.log_folder.clone());
+                let old_name = old.as_ref().map(|e| e.name.clone());
+                let edits = secret_edits(&draft);
+                let renaming = old_name
+                    .as_deref()
+                    .is_some_and(|o| !o.eq_ignore_ascii_case(&entry.name));
+                let store = self.passwords.read(cx);
+                let writer = store.writer();
+                // A rename takes the passwords along, which needs them unlocked.
+                let needs_store =
+                    SecretWriter::touches_store(old_name.as_deref(), &entry.name, &edits)
+                        || (renaming && store.is_locked());
+                if needs_store && writer.is_none() {
+                    // Unlock (or set the first master password), then save again.
+                    self.when_writable(
+                        |this, window, cx| {
+                            this.save(window, cx);
+                        },
+                        cx,
+                    );
+                    return false;
+                }
+                if needs_store {
+                    self.passwords.update(cx, |p, _| p.pin_setting());
+                }
                 renamed = old
                     .as_ref()
                     .filter(|o| o.name != entry.name)
@@ -358,34 +434,25 @@ impl SettingsPanel {
                 edit_networks(&paths, &self.default_nick, |doc| {
                     doc.upsert_network(old.as_ref(), &entry)
                 })
-                .and_then(|_| {
-                    let writer = SecretWriter {
-                        store: self.store.as_ref().map(|s| s as &dyn SecretStore),
-                        paths: &paths,
-                        file: &self.config.secrets,
-                    };
-                    writer.save(
-                        old.as_ref().map(|e| e.name.as_str()),
+                .and_then(|_| match &writer {
+                    Some(store) => SecretWriter { store: &**store }.save(
+                        old_name.as_deref(),
                         &entry.name,
-                        &secret_edits(&draft),
-                    )
+                        &edits,
+                    ),
+                    None => Ok(()),
                 })
-                .map(|notes| (Section::Network(entry.name.clone()), notes))
+                .map(|()| Section::Network(entry.name.clone()))
             }
         };
         match result {
-            Ok((section, notes)) => {
+            Ok(section) => {
                 self.reload(&paths);
                 // The form is rebuilt from the saved files; stay on its tab.
                 let page = self.view.read(cx).page();
                 self.show(section, window, cx);
                 self.view.update(cx, |v, cx| v.show_page(page, window, cx));
-                let mut message = "Saved.".to_string();
-                for note in notes {
-                    message.push(' ');
-                    message.push_str(&note);
-                }
-                self.status = Some(Status::Ok(message));
+                self.status = Some(Status::Ok("Saved.".into()));
                 if let Some((old, new)) = renamed {
                     cx.emit(SettingsEvent::NetworkRenamed { old, new });
                 }
@@ -406,16 +473,20 @@ impl SettingsPanel {
         else {
             return;
         };
+        let store = self.passwords.read(cx);
+        let writer = store.writer();
+        if writer.is_none() && store.is_locked() {
+            // Its passwords go too: unlock first, then delete.
+            self.prompt = None;
+            self.when_writable(|this, window, cx| this.delete(window, cx), cx);
+            return;
+        }
         let result = edit_networks(&paths, &self.default_nick, |doc| {
             doc.remove_network(&name).map(|_| ())
         })
-        .and_then(|_| {
-            SecretWriter {
-                store: self.store.as_ref().map(|s| s as &dyn SecretStore),
-                paths: &paths,
-                file: &self.config.secrets,
-            }
-            .delete_all(&name)
+        .and_then(|_| match &writer {
+            Some(store) => SecretWriter { store: &**store }.delete_all(&name),
+            None => Ok(()),
         });
         match result {
             Ok(()) => {
@@ -427,6 +498,64 @@ impl SettingsPanel {
             Err(e) => self.status = Some(Status::Error(e)),
         }
         self.prompt = None;
+        cx.notify();
+    }
+
+    /// Make the password store writable (unlock it, or set the first master
+    /// password), then run `f` on the panel.
+    fn when_writable(
+        &mut self,
+        f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        self.passwords.update(cx, |p, cx| {
+            p.with_writable(
+                Box::new(move |window, cx| {
+                    let _ = panel.update(cx, |this, cx| f(this, window, cx));
+                }),
+                cx,
+            )
+        });
+    }
+
+    /// Move the passwords to another store (Save on the Passwords page).
+    fn start_move(&mut self, to: StoreKind, cx: &mut Context<Self>) {
+        let networks = self
+            .config
+            .networks
+            .networks
+            .iter()
+            .map(|n| n.name.clone())
+            .collect();
+        let panel = cx.weak_entity();
+        self.passwords.update(cx, |p, cx| {
+            p.move_to(
+                to,
+                networks,
+                move |result, window, cx| {
+                    let _ = panel.update(cx, |this, cx| this.moved(result, window, cx));
+                },
+                cx,
+            )
+        });
+    }
+
+    fn moved(&mut self, result: MoveResult, window: &mut Window, cx: &mut Context<Self>) {
+        match result {
+            MoveResult::Moved(message) => {
+                if let Some(paths) = self.paths.clone() {
+                    self.reload(&paths);
+                }
+                self.show(Section::Passwords, window, cx);
+                self.status = Some(Status::Ok(message));
+                cx.emit(SettingsEvent::Saved);
+            }
+            MoveResult::Cancelled => self.status = None,
+            MoveResult::Failed(e) => {
+                self.status = Some(Status::Error(format!("The passwords were not moved: {e}")));
+            }
+        }
         cx.notify();
     }
 
@@ -501,6 +630,7 @@ impl SettingsPanel {
             .child(self.nav_item("nav-messages", "Messages", Section::Messages, cx))
             .child(self.nav_item("nav-logging", "Logging", Section::Logging, cx))
             .child(self.nav_item("nav-privacy", "Privacy", Section::Privacy, cx))
+            .child(self.nav_item("nav-passwords", "Passwords", Section::Passwords, cx))
             .child(heading("NETWORKS"))
             .children(networks.into_iter().enumerate().map(|(i, name)| {
                 self.nav_item(
@@ -513,16 +643,6 @@ impl SettingsPanel {
             .child(self.nav_item("nav-new", "+ Add network", Section::NewNetwork, cx))
             // Pushed to the bottom: notes and the way to the files themselves.
             .child(div().flex_1())
-            .when(self.store.is_none(), |d| {
-                d.child(
-                    div()
-                        .px_3()
-                        .pb_2()
-                        .text_size(px(11.))
-                        .text_color(theme::warning())
-                        .child("No credential store available: passwords are saved in secrets.toml (plain text)."),
-                )
-            })
             .when(self.paths.is_some(), |d| {
                 d.child(
                     div()
@@ -694,12 +814,80 @@ impl SettingsPanel {
             })
     }
 
+    /// On the Passwords page: the store in use and what can be done with it.
+    /// On a network page while locked: a way to unlock.
+    fn render_password_strip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let store = self.passwords.read(cx);
+        let (locked, unlocked_encrypted) = (store.is_locked(), store.is_unlocked_encrypted());
+        let on_network = matches!(self.section, Section::Network(_) | Section::NewNetwork);
+        let text = match &self.section {
+            Section::Passwords => store.status(),
+            _ if on_network && locked => {
+                "The passwords are locked: password fields can't show whether one is stored.".into()
+            }
+            _ => return None,
+        };
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        let action = |id: &'static str,
+                      label: &'static str,
+                      f: fn(&mut PasswordStore, &mut Context<PasswordStore>),
+                      cx: &mut Context<Self>| {
+            button(id, label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.passwords.update(cx, f);
+                }))
+                .into_any_element()
+        };
+        if locked {
+            buttons.push(action(
+                "pw-unlock",
+                "Unlock",
+                |p, cx| p.request_unlock(None, cx),
+                cx,
+            ));
+        } else if matches!(self.section, Section::Passwords) && unlocked_encrypted {
+            buttons.push(action("pw-lock", "Lock now", PasswordStore::lock, cx));
+            buttons.push(action(
+                "pw-change",
+                "Change master password",
+                PasswordStore::change_password,
+                cx,
+            ));
+        }
+        let warn = on_network || locked;
+        Some(
+            div()
+                .flex_none()
+                .mx_6()
+                .mb_2()
+                .px_3()
+                .py_2()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .rounded_sm()
+                .border_1()
+                .border_color(theme::border())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(warn, |d| d.text_color(theme::warning()))
+                        .child(text),
+                )
+                .children(buttons)
+                .into_any_element(),
+        )
+    }
+
     fn title(&self) -> String {
         match &self.section {
             Section::Identity => "Identity".into(),
             Section::Messages => "Messages".into(),
             Section::Logging => "Logging".into(),
             Section::Privacy => "Privacy".into(),
+            Section::Passwords => "Passwords".into(),
             Section::Network(name) => name.clone(),
             Section::NewNetwork => "New network".into(),
         }
@@ -794,6 +982,7 @@ impl Render for SettingsPanel {
                                     .text_size(px(18.))
                                     .child(self.title()),
                             )
+                            .children(self.render_password_strip(cx))
                             // The form scrolls itself, below its tabs.
                             .child(div().flex_1().min_h_0().child(self.view.clone()))
                             .child(self.render_footer(cx)),

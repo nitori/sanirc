@@ -28,7 +28,7 @@ Every form `id` has a contract registered in code. It lists the form's **fields*
 - **name**: local to the form, e.g. `nick`, `servers`, `remote_media`
 - **type**:
   - `string`, `bool`, `int`, `enum(values…)`, `duration`, `path`, `color`
-  - `secret`: kept in the keyring, never in TOML
+  - `secret`: kept in the [password store](storage.md#secrets), never in `networks.toml` or `settings.toml`
   - `list<T>`
   - records: named groups of fields, e.g. `server { host: string, port: int, tls: bool }`
 - **constraints**: range, regex, non-empty, max length, and conditional ones (e.g. "non-empty when `login_mode`

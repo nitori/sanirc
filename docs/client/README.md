@@ -60,6 +60,7 @@ Requirement language follows RFC 2119 loosely: **must**, **should**, **may**.
 - [features/logging.md](features/logging.md): chat logs, scrollback restore, raw protocol log
 - [features/keybindings.md](features/keybindings.md): configurable keyboard shortcuts and their actions
 - [features/custom-actions.md](features/custom-actions.md): user-defined nick actions, buttons, menus, startup commands
+- [features/dialogs.md](features/dialogs.md): modal dialogs for confirmations, passwords and errors
 
 ### Configuration
 - [configuration/settings.md](configuration/settings.md): settings model, scopes, and the settings catalogue

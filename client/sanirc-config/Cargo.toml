@@ -4,8 +4,14 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+# The encrypted password file: argon2id derives the key from the master
+# password, XChaCha20-Poly1305 encrypts (docs/client/configuration/storage.md).
+argon2 = "0.6.0"
+base64 = "0.23.1"
+chacha20poly1305 = "0.11.0"
 dirs = "7.0.0"
 encoding_rs = "0.8.44"
+getrandom = "0.4.3"
 keyring = "4.2.0"
 sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
 sanirc-forms = { version = "0.1.0", path = "../sanirc-forms" }
@@ -13,6 +19,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_ignored = "0.1.14"
 toml = "1.2.3"
 toml_edit = "0.25.21"
+zeroize = "1.9.2"
 
 [lints]
 workspace = true

@@ -6,15 +6,13 @@ use sanirc_forms::{
     Condition, Constraint, Contract, Draft, FieldDef, Finding, Form, Record, SecretEdit, Value,
 };
 
-use crate::Paths;
-use crate::edit::edit_secrets;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
     BanType, BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
     CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
     NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    ServerNoticeTarget, SettingsFile, VersionReply,
+    ServerNoticeTarget, SettingsFile, StoreKind, VersionReply,
 };
 
 pub const NETWORK_FORM: &str = "network.edit";
@@ -22,12 +20,14 @@ pub const IDENTITY_FORM: &str = "identity.edit";
 pub const MESSAGES_FORM: &str = "messages.edit";
 pub const LOGGING_FORM: &str = "logging.edit";
 pub const PRIVACY_FORM: &str = "privacy.edit";
+pub const PASSWORDS_FORM: &str = "passwords.edit";
 
 const NETWORK_LAYOUT: &str = include_str!("../forms/network.edit.toml");
 const IDENTITY_LAYOUT: &str = include_str!("../forms/identity.edit.toml");
 const MESSAGES_LAYOUT: &str = include_str!("../forms/messages.edit.toml");
 const LOGGING_LAYOUT: &str = include_str!("../forms/logging.edit.toml");
 const PRIVACY_LAYOUT: &str = include_str!("../forms/privacy.edit.toml");
+const PASSWORDS_LAYOUT: &str = include_str!("../forms/passwords.edit.toml");
 
 fn no_spaces(v: &Value) -> Result<(), String> {
     if v.as_str().trim().contains(char::is_whitespace) {
@@ -303,6 +303,43 @@ pub fn privacy_contract() -> Contract {
             int_field(CTCP_FLOOD_SECONDS),
         ],
     )
+}
+
+/// The passwords form: which store passwords are kept in (`[secrets] store`).
+/// Saving another choice moves them; the app does that, not this form.
+pub fn passwords_contract() -> Contract {
+    let stores: Vec<(&'static str, &'static str)> = StoreKind::ALL
+        .iter()
+        .map(|&k| {
+            let label = match k {
+                StoreKind::Keyring => {
+                    "The system's keyring (Credential Manager, Keychain, Secret Service)"
+                }
+                StoreKind::Encrypted => "An encrypted file, unlocked with a master password",
+                StoreKind::Plain => "A plain text file, secrets.toml (not recommended)",
+            };
+            (k.name(), label)
+        })
+        .collect();
+    Contract::new(
+        PASSWORDS_FORM,
+        vec![FieldDef::enumeration("store", &stores)],
+    )
+}
+
+/// The passwords form with its built-in layout.
+pub fn passwords_form() -> Result<Form, Vec<Finding>> {
+    Form::load(passwords_contract(), PASSWORDS_LAYOUT)
+}
+
+/// The store in use, as the form's value.
+pub fn passwords_values(store: StoreKind) -> Vec<(String, Value)> {
+    vec![("store".into(), Value::str(store.name()))]
+}
+
+/// The store chosen in the form.
+pub fn passwords_entry(draft: &Draft) -> Option<StoreKind> {
+    StoreKind::from_name(draft.get("store").as_str())
 }
 
 /// The privacy form with its built-in layout.
@@ -654,43 +691,50 @@ pub fn identity_entry(draft: &Draft) -> Identity {
 
 // --------------------------------------------------------------- secrets
 
-/// Where a network's passwords get written: the credential store if there is
-/// one (plain-text copies in `secrets.toml` are then removed), else
-/// `secrets.toml`.
+/// Writes a network's passwords to the active password store.
 pub struct SecretWriter<'a> {
-    pub store: Option<&'a dyn SecretStore>,
-    pub paths: &'a Paths,
-    /// The current contents of `secrets.toml`.
-    pub file: &'a crate::SecretsFile,
+    pub store: &'a dyn SecretStore,
 }
 
 impl SecretWriter<'_> {
+    /// Whether these edits write or delete anything (a locked store must be
+    /// unlocked first).
+    pub fn touches_store(
+        old_name: Option<&str>,
+        name: &str,
+        edits: &[(SecretKind, SecretEdit)],
+    ) -> bool {
+        let renamed = old_name.is_some_and(|old| !old.eq_ignore_ascii_case(name));
+        edits.iter().any(|(_, edit)| match edit {
+            SecretEdit::Unchanged { stored } => *stored && renamed,
+            SecretEdit::Set(_) | SecretEdit::Clear => true,
+        })
+    }
+
     /// Carry out the password edits of a saved network. `old_name` is the
     /// network's name before the save (`None` for a new network); passwords
-    /// that weren't changed move along with a rename. Returns notes for the
-    /// user (e.g. that `secrets.toml` was used).
+    /// that weren't changed move along with a rename.
     pub fn save(
         &self,
         old_name: Option<&str>,
         name: &str,
         edits: &[(SecretKind, SecretEdit)],
-    ) -> Result<Vec<String>, String> {
-        let mut notes = Vec::new();
+    ) -> Result<(), String> {
         let renamed = old_name.filter(|old| !old.eq_ignore_ascii_case(name));
         for (kind, edit) in edits {
             match edit {
-                SecretEdit::Unchanged { stored: true } => {
-                    if let Some(old) = renamed {
-                        let secrets = Secrets::new(self.store, self.file);
-                        if let Some(value) = secrets.get(old, *kind)? {
-                            self.put(name, *kind, &value, &mut notes)?;
-                        }
+                // Looked up even when the form saw nothing stored: it may
+                // have been opened while the passwords were locked.
+                SecretEdit::Unchanged { .. } => {
+                    if let Some(old) = renamed
+                        && let Some(value) = self.store.get(old, *kind)?
+                    {
+                        self.put(name, *kind, &value)?;
                         self.remove(old, *kind)?;
                     }
                 }
-                SecretEdit::Unchanged { stored: false } => {}
                 SecretEdit::Set(value) if !value.is_empty() => {
-                    self.put(name, *kind, value, &mut notes)?;
+                    self.put(name, *kind, value)?;
                     if let Some(old) = renamed {
                         self.remove(old, *kind)?;
                     }
@@ -703,8 +747,7 @@ impl SecretWriter<'_> {
                 }
             }
         }
-        notes.dedup();
-        Ok(notes)
+        Ok(())
     }
 
     /// Remove every password of a deleted network.
@@ -715,51 +758,16 @@ impl SecretWriter<'_> {
         Ok(())
     }
 
-    fn put(
-        &self,
-        network: &str,
-        kind: SecretKind,
-        value: &str,
-        notes: &mut Vec<String>,
-    ) -> Result<(), String> {
-        match self.store {
-            Some(store) => {
-                store.set(network, kind, value).map_err(|e| {
-                    format!(
-                        "Couldn't save the {} in the credential store: {e}",
-                        kind.label()
-                    )
-                })?;
-                self.remove_from_file(network, kind)
-            }
-            None => {
-                notes.push(format!(
-                    "No credential store is available, so passwords are kept in plain text in {}.",
-                    self.paths.secrets().display()
-                ));
-                edit_secrets(self.paths, |doc| doc.set_secret(network, kind, Some(value)))
-            }
-        }
+    fn put(&self, network: &str, kind: SecretKind, value: &str) -> Result<(), String> {
+        self.store
+            .set(network, kind, value)
+            .map_err(|e| format!("Couldn't save the {}: {e}", kind.label()))
     }
 
     fn remove(&self, network: &str, kind: SecretKind) -> Result<(), String> {
-        if let Some(store) = self.store {
-            store.delete(network, kind).map_err(|e| {
-                format!(
-                    "Couldn't remove the {} from the credential store: {e}",
-                    kind.label()
-                )
-            })?;
-        }
-        self.remove_from_file(network, kind)
-    }
-
-    /// Only touches `secrets.toml` if it has this password.
-    fn remove_from_file(&self, network: &str, kind: SecretKind) -> Result<(), String> {
-        if self.file.get(network, kind).is_none() {
-            return Ok(());
-        }
-        edit_secrets(self.paths, |doc| doc.set_secret(network, kind, None))
+        self.store
+            .delete(network, kind)
+            .map_err(|e| format!("Couldn't remove the {}: {e}", kind.label()))
     }
 }
 
@@ -769,7 +777,7 @@ mod tests {
 
     use super::*;
     use crate::secret_store::MemoryStore;
-    use crate::{NetworksFile, SecretsFile, parse};
+    use crate::{NetworksFile, parse};
 
     #[test]
     fn built_in_layouts_match_their_contracts() {
@@ -779,6 +787,7 @@ mod tests {
             messages_form(),
             logging_form(),
             privacy_form(),
+            passwords_form(),
         ] {
             match form {
                 Ok(form) => assert!(form.findings.is_empty(), "{:?}", form.findings),
@@ -823,12 +832,11 @@ encoding = "latin1"
         let form = network_form().unwrap();
         let file = sample();
         let entry = &file.networks[0];
-        let empty = SecretsFile::default();
         let store = MemoryStore::default();
         store
             .set("example", SecretKind::SaslPassword, "pw")
             .unwrap();
-        let values = network_values(entry, &Secrets::new(Some(&store), &empty));
+        let values = network_values(entry, &Secrets::new(Some(&store)));
         let mut draft = form.draft(values);
         assert!(form.errors(&draft).is_empty(), "{:?}", form.errors(&draft));
         assert_eq!(&network_entry(&draft), entry);
@@ -850,10 +858,10 @@ encoding = "latin1"
     #[test]
     fn new_network_needs_name_server_and_password() {
         let form = network_form().unwrap();
-        let empty = SecretsFile::default();
+        let empty = MemoryStore::default();
         let mut draft = form.draft(network_values(
             &NetworkEntry::new(""),
-            &Secrets::new(None, &empty),
+            &Secrets::new(Some(&empty)),
         ));
         let fields: Vec<_> = form.errors(&draft).into_iter().map(|e| e.field).collect();
         assert_eq!(fields, ["name", "servers"]);
@@ -973,46 +981,16 @@ encoding = "latin1"
         assert!(check_network_name("Rizon", others.into_iter()).is_none());
     }
 
-    fn temp_paths(tag: &str) -> Paths {
-        let dir = std::env::temp_dir().join(format!("sanirc-forms-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Paths::at(dir)
-    }
-
-    fn load_secrets(paths: &Paths) -> SecretsFile {
-        crate::load::<SecretsFile>(&paths.secrets()).unwrap().value
-    }
-
     #[test]
     fn secrets_go_to_the_store_and_follow_renames() {
-        let paths = temp_paths("store");
         let store = MemoryStore::default();
         let sasl = SecretKind::SaslPassword;
-        // A plain-text copy from before the keyring existed.
-        crate::edit_secrets(&paths, |d| d.set_secret("Net", sasl, Some("old"))).unwrap();
-        let file = load_secrets(&paths);
-        let writer = SecretWriter {
-            store: Some(&store),
-            paths: &paths,
-            file: &file,
-        };
-        let notes = writer
+        let writer = SecretWriter { store: &store };
+        writer
             .save(Some("Net"), "Net", &[(sasl, SecretEdit::Set("new".into()))])
             .unwrap();
-        assert!(notes.is_empty());
         assert_eq!(store.get("net", sasl).unwrap().as_deref(), Some("new"));
-        assert_eq!(
-            load_secrets(&paths).get("Net", sasl),
-            None,
-            "plain copy removed"
-        );
 
-        let file = load_secrets(&paths);
-        let writer = SecretWriter {
-            store: Some(&store),
-            paths: &paths,
-            file: &file,
-        };
         writer
             .save(
                 Some("Net"),
@@ -1033,38 +1011,46 @@ encoding = "latin1"
             .unwrap();
         assert_eq!(store.get("renamed", sasl).unwrap().as_deref(), Some("new"));
 
+        // The form was opened while locked, so it saw nothing stored: the
+        // password still follows the rename.
+        writer
+            .save(
+                Some("Renamed"),
+                "Again",
+                &[(sasl, SecretEdit::Unchanged { stored: false })],
+            )
+            .unwrap();
+        assert_eq!(store.get("again", sasl).unwrap().as_deref(), Some("new"));
+        writer
+            .save(
+                Some("Again"),
+                "Renamed",
+                &[(sasl, SecretEdit::Unchanged { stored: true })],
+            )
+            .unwrap();
+
         writer
             .save(Some("Renamed"), "Renamed", &[(sasl, SecretEdit::Clear)])
             .unwrap();
         assert_eq!(store.get("renamed", sasl).unwrap(), None);
-        let _ = std::fs::remove_dir_all(&paths.config_dir);
+
+        store.set("gone", sasl, "pw").unwrap();
+        writer.delete_all("Gone").unwrap();
+        assert!(store.entries().unwrap().is_empty());
     }
 
     #[test]
-    fn without_a_store_secrets_go_to_the_file() {
-        let paths = temp_paths("file");
-        let empty = SecretsFile::default();
-        let writer = SecretWriter {
-            store: None,
-            paths: &paths,
-            file: &empty,
-        };
-        let kind = SecretKind::ServerPassword;
-        let notes = writer
-            .save(None, "Bouncer", &[(kind, SecretEdit::Set("pw".into()))])
-            .unwrap();
-        assert_eq!(notes.len(), 1);
-        assert!(notes[0].contains("plain text"), "{notes:?}");
-        assert_eq!(load_secrets(&paths).get("bouncer", kind), Some("pw"));
-
-        let file = load_secrets(&paths);
-        let writer = SecretWriter {
-            store: None,
-            paths: &paths,
-            file: &file,
-        };
-        writer.delete_all("Bouncer").unwrap();
-        assert_eq!(load_secrets(&paths).get("bouncer", kind), None);
-        let _ = std::fs::remove_dir_all(&paths.config_dir);
+    fn which_edits_need_the_store() {
+        let sasl = SecretKind::SaslPassword;
+        let unchanged = [(sasl, SecretEdit::Unchanged { stored: true })];
+        assert!(!SecretWriter::touches_store(Some("A"), "a", &unchanged));
+        assert!(SecretWriter::touches_store(Some("A"), "B", &unchanged));
+        let none = [(sasl, SecretEdit::Unchanged { stored: false })];
+        assert!(!SecretWriter::touches_store(Some("A"), "B", &none));
+        assert!(SecretWriter::touches_store(
+            None,
+            "A",
+            &[(sasl, SecretEdit::Clear)]
+        ));
     }
 }

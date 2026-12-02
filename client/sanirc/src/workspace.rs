@@ -17,8 +17,8 @@ use sanirc_client::proto::formatting::{self, Color};
 use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
 use sanirc_config::{
     BanType, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config, Layout,
-    NetworkEntry, NetworkSession, OsKeyring, Pane, Paths, RAW_KEEP_DAYS, RAW_MAX_SIZE, SecretStore,
-    Secrets, Server, Session, StsPolicies, VersionReply, edit_networks,
+    NetworkEntry, NetworkSession, Pane, Paths, PortableError, RAW_KEEP_DAYS, RAW_MAX_SIZE, Server,
+    Session, StsPolicies, VersionReply, edit_networks,
 };
 use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
 use sanirc_net::{TlsMode, TransportEvent};
@@ -27,9 +27,11 @@ use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes};
 use crate::actions::*;
 use crate::banmask;
 use crate::buffer::{Activity, Buffer, BufferKind, Delivery, Line, LineKind};
+use crate::dialog::{DialogEvent, DialogHost, DialogSpec, Outcome};
 use crate::input::{self, InputEvent, TextInput};
 use crate::menu::{MenuEvent, MenuItem, PopupMenu};
 use crate::network::{self, Network, NetworkSpec, RAW_TARGET};
+use crate::passwords::{PasswordEvent, PasswordStore};
 use crate::replay;
 use crate::router::{self, Action};
 use crate::selection::{self, CopyLine, Granularity, TextPos, TextSelection};
@@ -161,14 +163,18 @@ pub struct Workspace {
     sts: StsPolicies,
     /// `state/sts.toml` could not be read; don't overwrite it.
     sts_broken: bool,
-    /// The OS credential store, where passwords are looked up first.
-    secret_store: Option<OsKeyring>,
+    /// The password store in use, and its dialogs.
+    passwords: Entity<PasswordStore>,
+    /// Networks that connect once the passwords are unlocked.
+    waiting_for_unlock: Vec<String>,
     /// The settings overlay, while open.
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     /// Counts openings, so the fade-in replays each time.
     settings_opened: usize,
     /// The notify list view, when open: its "nick to add" field.
     notify_view: Option<Entity<TextInput>>,
+    /// Modal dialogs, drawn above everything else.
+    dialogs: Entity<DialogHost>,
     status: Buffer,
     /// How text events are formatted into lines.
     templates: Templates,
@@ -276,12 +282,29 @@ impl Focusable for Workspace {
 impl Workspace {
     pub fn new(
         paths: Option<Paths>,
+        portable_error: Option<PortableError>,
         window_memory: WindowMemory,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| TextInput::new("Type a message or /command", cx));
+        let dialogs = cx.new(DialogHost::new);
+        let passwords = {
+            let (dialogs, handle) = (dialogs.clone(), window.window_handle());
+            cx.new(|_| PasswordStore::new(dialogs, handle))
+        };
         let subscriptions = vec![
+            cx.subscribe_in(
+                &dialogs,
+                window,
+                |this, _, ev: &DialogEvent, window, cx| match ev {
+                    DialogEvent::Closed => this.focus_input(window, cx),
+                },
+            ),
+            cx.subscribe(&passwords, |this, _, ev: &PasswordEvent, cx| match ev {
+                PasswordEvent::Unlocked => this.connect_waiting(cx),
+                PasswordEvent::Changed => cx.notify(),
+            }),
             cx.subscribe_in(
                 &input,
                 window,
@@ -317,10 +340,12 @@ impl Workspace {
             config: Config::default(),
             sts: StsPolicies::default(),
             sts_broken: false,
-            secret_store: None,
+            passwords,
+            waiting_for_unlock: Vec::new(),
             settings: None,
             settings_opened: 0,
             notify_view: None,
+            dialogs,
             status,
             templates: Templates::default(),
             test: None,
@@ -389,26 +414,48 @@ impl Workspace {
                     paths.networks().display()
                 ))),
             },
-            None => ws.status_line(Line::error(
-                "No configuration directory found; set SANIRC_CONFIG_DIR. Using defaults.",
-            )),
+            None => match &portable_error {
+                Some(e) => ws.status_line(Line::error(format!(
+                    "{e} Running with defaults; nothing is saved."
+                ))),
+                None => ws.status_line(Line::error(
+                    "No configuration directory found; set SANIRC_CONFIG_DIR. Using defaults.",
+                )),
+            },
         }
-        ws.load_config();
+        // No network is open yet, so loading the config reads no passwords;
+        // it names the password store to open.
+        ws.load_config(cx);
+        let (paths, store) = (ws.paths.clone(), ws.config.settings.secrets.store);
+        ws.passwords
+            .update(cx, |p, cx| p.configure(paths, store, cx));
         ws.load_sts();
-        match OsKeyring::new() {
-            Ok(store) => ws.secret_store = Some(store),
-            Err(e) => ws.status_line(
-                Line::new(
-                    LineKind::Event,
-                    "warn",
-                    format!(
-                        "No credential store available ({e}); passwords are kept in secrets.toml."
-                    ),
-                )
-                .colored(theme::warning()),
-            ),
-        }
         ws.networks_hint();
+        // Unlock (if the encrypted store is locked) and report passwords left
+        // in another store. Comes after a portable error, if any, in the queue.
+        let names = ws.network_names();
+        ws.passwords.update(cx, |p, cx| p.start(names, cx));
+        if let Some(e) = portable_error {
+            let spec = DialogSpec::new(
+                "The portable folder can't be used",
+                format!("{e}\n\nsanirc can run with default settings, but nothing will be saved."),
+            )
+            .default_button("quit", "Quit")
+            .cancel_button("continue", "Continue without saving");
+            ws.dialogs.update(cx, |d, cx| {
+                d.open(
+                    spec,
+                    |id, _, _, cx| {
+                        if id == "quit" {
+                            cx.quit();
+                        }
+                        Outcome::Close
+                    },
+                    window,
+                    cx,
+                )
+            });
+        }
         ws
     }
 
@@ -423,14 +470,16 @@ impl Workspace {
         let paths = self.paths.clone();
         let config = self.config.clone();
         let nick = self.default_nick.clone();
-        let panel = cx.new(|cx| SettingsPanel::new(paths, config, nick, section, window, cx));
+        let passwords = self.passwords.clone();
+        let panel =
+            cx.new(|cx| SettingsPanel::new(paths, config, nick, passwords, section, window, cx));
         let events = cx.subscribe_in(&panel, window, |this, _, ev: &SettingsEvent, window, cx| {
             match ev {
                 SettingsEvent::Close => {
                     this.settings = None;
                     this.focus_input(window, cx);
                 }
-                SettingsEvent::Saved => this.load_config(),
+                SettingsEvent::Saved => this.load_config(cx),
                 SettingsEvent::NetworkRenamed { old, new } => this.network_renamed(old, new),
             }
             cx.notify();
@@ -546,7 +595,7 @@ impl Workspace {
 
     /// (Re)read the configuration files. Open networks pick up changes on their
     /// next connection.
-    fn load_config(&mut self) {
+    fn load_config(&mut self, cx: &App) {
         let Some(paths) = self.paths.clone() else {
             return;
         };
@@ -572,11 +621,22 @@ impl Workspace {
                 None => self.logger = Some(Logger::start(cfg)),
             }
         }
+        let locked = self.passwords.read(cx).is_locked();
         for ni in 0..self.networks.len() {
             let Some(name) = self.networks[ni].spec.name.clone() else {
                 continue;
             };
-            match self.spec_for(&name) {
+            // Its passwords can't be read now: it keeps the settings it has.
+            if locked
+                && self
+                    .config
+                    .networks
+                    .find(&name)
+                    .is_some_and(NetworkEntry::needs_unlock)
+            {
+                continue;
+            }
+            match self.spec_for(&name, cx) {
                 Some(Ok(spec)) => self.networks[ni].spec = spec,
                 Some(Err(e)) => self.push(ni, 0, Line::error(e), Activity::Highlight),
                 None => {}
@@ -657,17 +717,68 @@ impl Workspace {
             .map(|n| n.name.clone())
             .collect();
         for name in names {
+            if self.waits_for_unlock(&name, cx) {
+                continue;
+            }
+            self.connect_named(&name, cx);
+        }
+    }
+
+    /// The configured networks' names.
+    fn network_names(&self) -> Vec<String> {
+        self.config
+            .networks
+            .networks
+            .iter()
+            .map(|n| n.name.clone())
+            .collect()
+    }
+
+    /// While the passwords are locked, a network whose login needs one waits:
+    /// it is noted, and connects once they are unlocked
+    /// (`docs/client/configuration/storage.md#unlocking`).
+    fn waits_for_unlock(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let needs = self
+            .config
+            .networks
+            .find(name)
+            .is_some_and(NetworkEntry::needs_unlock);
+        if !needs || !self.passwords.read(cx).is_locked() {
+            return false;
+        }
+        if !self
+            .waiting_for_unlock
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(name))
+        {
+            self.waiting_for_unlock.push(name.to_string());
+            self.status_line(
+                Line::new(
+                    LineKind::Event,
+                    "warn",
+                    format!(
+                        "{name} waits for the passwords to be unlocked (Settings → Passwords)."
+                    ),
+                )
+                .colored(theme::warning()),
+            );
+        }
+        true
+    }
+
+    /// Connect the networks that waited for the passwords.
+    fn connect_waiting(&mut self, cx: &mut Context<Self>) {
+        for name in std::mem::take(&mut self.waiting_for_unlock) {
             self.connect_named(&name, cx);
         }
     }
 
     /// Connection settings for a configured network; `None` if there is none by that name.
-    fn spec_for(&self, name: &str) -> Option<Result<NetworkSpec, String>> {
+    fn spec_for(&self, name: &str, cx: &App) -> Option<Result<NetworkSpec, String>> {
         let entry = self.config.networks.find(name)?;
-        let store = self.secret_store.as_ref().map(|s| s as &dyn SecretStore);
         let client = entry.connection_config(
             &self.config.networks.identity,
-            &Secrets::new(store, &self.config.secrets),
+            &self.passwords.read(cx).secrets(),
             &self.default_nick,
         );
         Some(client.map(|mut client| {
@@ -709,8 +820,12 @@ impl Workspace {
         }
     }
 
+    /// Focus the input line, unless a dialog is open: it keeps the focus and
+    /// hands it back when it closes.
     pub fn focus_input(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.input.focus_handle(cx));
+        if !self.dialogs.read(cx).is_open() {
+            window.focus(&self.input.focus_handle(cx));
+        }
     }
 
     // ------------------------------------------------------------ selection
@@ -1725,7 +1840,13 @@ impl Workspace {
 
     /// Connect a configured network by name. Returns `false` if there is none.
     fn connect_named(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        match self.spec_for(name) {
+        if self.waits_for_unlock(name, cx) {
+            // Asked by hand: ask for the master password now.
+            self.passwords
+                .update(cx, |p, cx| p.request_unlock(None, cx));
+            return true;
+        }
+        match self.spec_for(name, cx) {
             None => false,
             Some(Ok(spec)) => {
                 self.open_network(spec, cx);
@@ -2651,7 +2772,7 @@ impl Workspace {
                 };
                 cx.defer(move |cx| cx.dispatch_action(action.as_ref()));
             }
-            "reload" => self.reload_config(),
+            "reload" => self.reload_config(cx),
             "rawlog" => self.show_raw_log(),
             "nick" => {
                 if arg1.is_empty() {
@@ -3044,8 +3165,17 @@ impl Workspace {
         self.start_connection(ni, cx);
     }
 
-    fn reload_config(&mut self) {
-        self.load_config();
+    fn reload_config(&mut self, cx: &mut Context<Self>) {
+        self.load_config(cx);
+        // `[secrets] store` edited by hand: open that store (no moving).
+        let store = self.config.settings.secrets.store;
+        if store != self.passwords.read(cx).setting() {
+            let paths = self.paths.clone();
+            self.passwords
+                .update(cx, |p, cx| p.configure(paths, store, cx));
+            let names = self.network_names();
+            self.passwords.update(cx, |p, cx| p.start(names, cx));
+        }
         self.push_current(Line::event(
             "Configuration reloaded. Open networks use it from their next connection.",
         ));
@@ -3774,7 +3904,9 @@ impl Workspace {
                 }),
             )
             .on_action(run(cx, |this, _: &ListNetworks, _, _| this.list_networks()))
-            .on_action(run(cx, |this, _: &ReloadConfig, _, _| this.reload_config()))
+            .on_action(run(cx, |this, _: &ReloadConfig, _, cx| {
+                this.reload_config(cx)
+            }))
             .on_action(run(cx, |this, _: &OpenConfigFolder, _, cx| {
                 this.open_config_folder(cx)
             }))
@@ -4945,6 +5077,7 @@ impl Render for Workspace {
             .child(main)
             .children(self.render_settings(cx))
             .children(self.render_notify_view(cx))
+            .child(self.dialogs.clone())
     }
 }
 

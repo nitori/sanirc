@@ -1,6 +1,7 @@
 //! `secrets.toml`: passwords in plain text, kept out of `networks.toml` so that
-//! file can be shared. The fallback for systems without a credential store
-//! (`docs/client/configuration/storage.md#secrets`); see `secret_store`.
+//! file can be shared. The plain text password store, and the schema of the
+//! encrypted file's contents (`docs/client/configuration/storage.md#secrets`);
+//! see `secret_store`.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -44,6 +45,19 @@ impl SecretsFile {
             SecretKind::OperPassword => s.oper_password.as_deref(),
         }
         .filter(|pw| !pw.is_empty())
+    }
+
+    /// Every stored password, by network (as written) and kind.
+    pub fn entries(&self) -> Vec<(String, SecretKind)> {
+        self.network
+            .keys()
+            .flat_map(|name| {
+                SecretKind::ALL
+                    .into_iter()
+                    .filter(|kind| self.get(name, *kind).is_some())
+                    .map(|kind| (name.clone(), kind))
+            })
+            .collect()
     }
 }
 

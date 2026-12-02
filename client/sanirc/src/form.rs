@@ -88,6 +88,9 @@ pub struct FormView {
     select_boxes: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The shown page (tab) of a form with several pages.
     page: usize,
+    /// The password store is locked: secret fields can't tell whether
+    /// anything is stored.
+    secrets_locked: bool,
 }
 
 impl FormView {
@@ -113,6 +116,7 @@ impl FormView {
             show_all_errors: false,
             select: None,
             select_boxes: Rc::default(),
+            secrets_locked: false,
             page: 0,
         }
     }
@@ -158,6 +162,11 @@ impl FormView {
             self.page = first;
         }
         cx.notify();
+    }
+
+    /// Secret fields say "locked" instead of "not set".
+    pub fn set_secrets_locked(&mut self, locked: bool) {
+        self.secrets_locked = locked;
     }
 
     /// The shown page (tab).
@@ -731,6 +740,9 @@ impl FormView {
         let placeholder = match &edit {
             SecretEdit::Unchanged { stored: true } => "•••••••• stored; type to replace",
             SecretEdit::Clear => "removed when you save",
+            SecretEdit::Unchanged { stored: false } if self.secrets_locked => {
+                "locked; type to replace"
+            }
             _ => "not set",
         };
         let can_clear = matches!(

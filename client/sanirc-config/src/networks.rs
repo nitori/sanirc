@@ -259,6 +259,13 @@ impl NetworkEntry {
         }
     }
 
+    /// Whether connecting should wait while the passwords are locked: the
+    /// login method needs a password, or there is an operator login
+    /// (`docs/client/configuration/storage.md#unlocking`).
+    pub fn needs_unlock(&self) -> bool {
+        self.login != Login::None || self.oper_name.as_ref().is_some_and(|n| !n.is_empty())
+    }
+
     /// Build the protocol configuration, pulling passwords from `secrets`.
     pub fn connection_config(
         &self,
@@ -267,14 +274,25 @@ impl NetworkEntry {
         fallback_nick: &str,
     ) -> Result<ConnectionConfig, String> {
         let mut cfg = identity_config(global, &self.identity(), fallback_nick);
+        let read_error = |kind: SecretKind, e: String| {
+            format!(
+                "cannot read the {} of network `{}`: {e}",
+                kind.label(),
+                self.name
+            )
+        };
+        // A password the login method needs: an error while locked.
         let lookup = |kind: SecretKind| {
-            secrets.get(&self.name, kind).map_err(|e| {
-                format!(
-                    "cannot read the {} of network `{}` from the credential store: {e}",
-                    kind.label(),
-                    self.name
-                )
-            })
+            secrets
+                .get(&self.name, kind)
+                .map_err(|e| read_error(kind, e))
+        };
+        // One that may be missing (a server password beside another login, an
+        // operator login): skipped while locked.
+        let optional = |kind: SecretKind| {
+            secrets
+                .get_optional(&self.name, kind)
+                .map_err(|e| read_error(kind, e))
         };
         let missing = |kind: SecretKind| {
             format!(
@@ -283,7 +301,10 @@ impl NetworkEntry {
                 kind.label()
             )
         };
-        let server_password = lookup(SecretKind::ServerPassword)?;
+        let server_password = match self.login {
+            Login::ServerPassword => lookup(SecretKind::ServerPassword)?,
+            _ => optional(SecretKind::ServerPassword)?,
+        };
         match self.login {
             Login::None => {}
             Login::ServerPassword => {
@@ -321,7 +342,7 @@ impl NetworkEntry {
         }
         // An operator login is optional: without a password, there is none.
         if let Some(name) = self.oper_name.clone().filter(|n| !n.is_empty())
-            && let Some(password) = lookup(SecretKind::OperPassword)?
+            && let Some(password) = optional(SecretKind::OperPassword)?
         {
             cfg.oper = Some(OperConfig { name, password });
         }
@@ -398,8 +419,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::parse;
     use crate::secret_store::{MemoryStore, SecretStore};
-    use crate::{SecretsFile, parse};
 
     fn networks(text: &str) -> crate::Loaded<NetworksFile> {
         parse(text, Path::new("networks.toml")).unwrap()
@@ -432,14 +453,12 @@ throttle = false
         assert_eq!(net.servers[0].port(), 6697);
         assert_eq!(net.servers[1].port(), 6667);
 
-        let secrets: SecretsFile = parse(
-            "[network.Example]\nsasl_password = \"pw\"\n",
-            Path::new("secrets.toml"),
-        )
-        .unwrap()
-        .value;
+        let store = MemoryStore::default();
+        store
+            .set("Example", SecretKind::SaslPassword, "pw")
+            .unwrap();
         let cfg = net
-            .connection_config(&file.identity, &Secrets::new(None, &secrets), "fallback")
+            .connection_config(&file.identity, &Secrets::new(Some(&store)), "fallback")
             .unwrap();
         assert_eq!(cfg.nick, "alice2");
         assert_eq!(cfg.alt_nicks, vec!["alice_"]);
@@ -466,24 +485,45 @@ throttle = false
     #[test]
     fn missing_secret_is_an_error() {
         let file = networks(SAMPLE).value;
-        let empty = SecretsFile::default();
+        let store = MemoryStore::default();
         let err = file.networks[0]
-            .connection_config(&file.identity, &Secrets::new(None, &empty), "x")
+            .connection_config(&file.identity, &Secrets::new(Some(&store)), "x")
             .unwrap_err();
         assert!(err.contains("no account password stored"), "{err}");
 
-        // The credential store is consulted first.
-        let store = MemoryStore::default();
         store
-            .set("example", SecretKind::SaslPassword, "from-keyring")
+            .set("example", SecretKind::SaslPassword, "from-store")
             .unwrap();
         let cfg = file.networks[0]
-            .connection_config(&file.identity, &Secrets::new(Some(&store), &empty), "x")
+            .connection_config(&file.identity, &Secrets::new(Some(&store)), "x")
             .unwrap();
         assert!(matches!(
             cfg.sasl.unwrap().mechanism,
-            SaslMechanism::Plain { password, .. } if password == "from-keyring"
+            SaslMechanism::Plain { password, .. } if password == "from-store"
         ));
+    }
+
+    #[test]
+    fn locked_store() {
+        let file = networks(SAMPLE).value;
+        let sasl = &file.networks[0];
+        assert!(sasl.needs_unlock());
+        let err = sasl
+            .connection_config(&file.identity, &Secrets::new(None), "x")
+            .unwrap_err();
+        assert!(err.contains("locked"), "{err}");
+
+        // No login, no operator: connects without its optional server password.
+        let plain = NetworkEntry::new("Plain");
+        assert!(!plain.needs_unlock());
+        let cfg = plain
+            .connection_config(&file.identity, &Secrets::new(None), "x")
+            .unwrap();
+        assert!(cfg.password.is_none());
+
+        let mut oper = NetworkEntry::new("Oper");
+        oper.oper_name = Some("admin".into());
+        assert!(oper.needs_unlock());
     }
 
     #[test]
@@ -495,8 +535,7 @@ throttle = false
         .value;
         let store = MemoryStore::default();
         store.set("A", SecretKind::SaslPassword, "pw").unwrap();
-        let empty = SecretsFile::default();
-        let secrets = Secrets::new(Some(&store), &empty);
+        let secrets = Secrets::new(Some(&store));
         let cfg = file.networks[0]
             .connection_config(&file.identity, &secrets, "x")
             .unwrap();

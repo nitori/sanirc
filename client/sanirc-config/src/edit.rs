@@ -10,7 +10,7 @@ use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Ser
 use crate::secret_store::SecretKind;
 use crate::settings::{
     BufferSettings, CtcpSettings, DisplaySettings, FloodSettings, InputSettings, LogSettings,
-    SettingsFile, settings_template,
+    SecretsSettings, SettingsFile, StoreKind, settings_template,
 };
 use crate::{NotifyFile, Paths, SecretsFile, networks_template, parse};
 
@@ -398,8 +398,26 @@ pub fn edit_notify(
     Ok(file.value)
 }
 
-const SECRETS_HEADER: &str = "# Passwords sanirc couldn't put in the system's credential store.\n\
-# Plain text: keep this file private.\nversion = 1\n";
+const SECRETS_HEADER: &str = "# sanirc passwords in plain text (Settings → Passwords).\n\
+# Keep this file private.\nversion = 1\n";
+
+/// Set (`Some`) or remove (`None`) a password in a document in the schema
+/// of `secrets.toml` (`text`, empty for a new one), returning the new text.
+pub(crate) fn set_secret_in(
+    text: &str,
+    network: &str,
+    kind: SecretKind,
+    value: Option<&str>,
+) -> Result<String, String> {
+    let text = if text.is_empty() {
+        "version = 1\n"
+    } else {
+        text
+    };
+    let mut doc = TomlDoc::parse(text)?;
+    doc.set_secret(network, kind, value)?;
+    Ok(doc.text())
+}
 
 /// Edit `secrets.toml` like [`edit_networks`]; it is created private (0600
 /// on Unix) if it doesn't exist.
@@ -497,6 +515,19 @@ impl TomlDoc {
                 || new.version_reply.name().into(),
             );
             s.bool("time_reply", old.time_reply, new.time_reply, d.time_reply);
+        })
+    }
+
+    /// Write `[secrets] store` if it changed; unset removes the key.
+    pub fn set_secrets(
+        &mut self,
+        old: &SecretsSettings,
+        new: &SecretsSettings,
+    ) -> Result<(), String> {
+        self.edit_table("secrets", |s| {
+            s.key("store", old.store != new.store, new.store.is_none(), || {
+                new.store.map_or("", StoreKind::name).into()
+            });
         })
     }
 
@@ -864,6 +895,36 @@ servers = [{ host = "irc.oftc.net" }]
             assert_eq!(mode & 0o777, 0o600);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn password_store_setting() {
+        let dir = std::env::temp_dir().join(format!("sanirc-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::at(dir.clone());
+        let unset = SecretsSettings::default();
+        let encrypted = SecretsSettings {
+            store: Some(StoreKind::Encrypted),
+        };
+        let file = edit_settings(&paths, |doc| doc.set_secrets(&unset, &encrypted)).unwrap();
+        assert_eq!(file.secrets, encrypted);
+        let text = std::fs::read_to_string(paths.settings()).unwrap();
+        assert!(text.contains("[secrets]\nstore = \"encrypted\""), "{text}");
+        let file = edit_settings(&paths, |doc| doc.set_secrets(&encrypted, &unset)).unwrap();
+        assert_eq!(file.secrets, unset);
+
+        // The default when unset.
+        assert_eq!(StoreKind::effective(None, false, true), StoreKind::Keyring);
+        assert_eq!(
+            StoreKind::effective(None, false, false),
+            StoreKind::Encrypted
+        );
+        assert_eq!(StoreKind::effective(None, true, true), StoreKind::Encrypted);
+        assert_eq!(
+            StoreKind::effective(Some(StoreKind::Plain), true, true),
+            StoreKind::Plain
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -70,7 +70,7 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 |---|---|---|---|---|
 | `proxy.type` | enum | none | none / socks4 / socks5 / http / system | P2 |
 | `proxy.host`, `proxy.port` | string, int | — | Proxy endpoint | P2 |
-| `proxy.auth`, `proxy.user` | bool, string | false | Proxy authentication (password in keyring) | P2 |
+| `proxy.auth`, `proxy.user` | bool, string | false | Proxy authentication (password in the [password store](storage.md#secrets)) | P2 |
 | `proxy.scope` | enum | all | all / irc / dcc | P2 |
 
 ### Display
@@ -186,6 +186,23 @@ Grouped by area. "Pri" is the priority of supporting the setting. Defaults are i
 | `flood.msg_count` / `flood.msg_seconds` | int | 5 / 30 | PM flood threshold | P2 |
 | `ctcp.version_reply` | enum | full | full ("sanirc 0.1 (Windows)") / minimal ("sanirc") / none (Settings → Privacy; done) | P1 |
 | `ctcp.time_reply` | bool | false | Answer CTCP TIME (Settings → Privacy; done) | P2 |
+
+### Passwords
+| Key | Type | Default | Description | Pri |
+|---|---|---|---|---|
+| `secrets.store` | enum | see below | keyring / encrypted / plain: where passwords are kept ([storage](storage.md#secrets)). Unset: `encrypted` in portable mode, else `keyring` when the system has one, else `encrypted`; written on the first saved password. | P1 |
+
+The **Passwords** page (Settings → General → Passwords) shows:
+
+- the three stores as a choice, each with its state: available or why not (the keyring), locked or unlocked and
+  how many passwords it holds (the active one);
+- a warning under plain text, and the note that a forgotten master password can't be recovered under the
+  encrypted file;
+- for the encrypted store: **Unlock** (while locked), **Lock now** and **Change master password**.
+
+Saving with another store selected [moves the passwords](storage.md#moving-between-stores), with confirmations.
+While the encrypted store is locked, network pages show a strip with an **Unlock** button, their password fields
+say "locked", and saving a password change asks for the master password first.
 
 ### DCC
 | Key | Type | Default | Description | Pri |

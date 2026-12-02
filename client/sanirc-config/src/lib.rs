@@ -4,6 +4,7 @@
 //! validation, so it can be tested without a UI.
 
 mod edit;
+mod encrypted;
 pub mod forms;
 mod networks;
 mod notify;
@@ -21,22 +22,32 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 pub use edit::{TomlDoc, edit_networks, edit_notify, edit_secrets, edit_settings};
+pub use encrypted::{EncryptedStore, KdfCost, NewKey, UnlockError};
 pub use networks::{AutoJoin, Identity, Login, NetworkEntry, NetworksFile, Server};
 pub use notify::{NotifyEntry, NotifyFile};
-pub use secret_store::{MemoryStore, OsKeyring, SecretKind, SecretStore, Secrets};
+pub use secret_store::{
+    LOCKED, MemoryStore, OsKeyring, PlainStore, SecretKind, SecretStore, Secrets, delete_moved,
+    move_secrets, stored_in,
+};
 pub use secrets::{NetworkSecrets, SecretsFile};
 pub use session::{NetworkSession, Session};
 pub use settings::{
     BanType, BufferSettings, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS,
     CtcpSettings, DisplaySettings, FloodSettings, InputSettings, IntRange, LogSettings,
     NoticeTarget, RAW_KEEP_DAYS, RAW_MAX_SIZE, REPLAY_LINES, ReplyTarget, SCROLLBACK_LINES,
-    ServerNoticeTarget, SettingsFile, VersionReply, settings_template,
+    SecretsSettings, ServerNoticeTarget, SettingsFile, StoreKind, VersionReply, settings_template,
 };
 pub use sts::{StsPolicies, StsPolicy};
 pub use template::networks_template;
 pub use window::{
     Layout, Pane, Rect, WindowMode, WindowPlacement, WindowState, place as place_window,
 };
+
+/// The file beside the executable that turns on portable mode.
+pub const PORTABLE_MARKER: &str = "portable.txt";
+
+/// The folder beside the executable that holds a portable copy's data.
+pub const PORTABLE_DATA_DIR: &str = "data";
 
 /// sanirc's directory and the files in it.
 #[derive(Clone, Debug)]
@@ -45,16 +56,67 @@ pub struct Paths {
     /// Logs and history (`docs/client/configuration/storage.md`). The same directory
     /// as the configuration, so everything of sanirc is in one place.
     pub data_dir: PathBuf,
+    /// A portable copy: everything lives beside the executable, and nothing
+    /// may be written elsewhere (no OS credential store either).
+    pub portable: bool,
 }
 
+/// A portable copy's data folder can't be used. sanirc then runs with
+/// defaults and writes nothing, rather than spreading the user's data over
+/// two places.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortableError {
+    pub dir: PathBuf,
+    pub message: String,
+}
+
+impl fmt::Display for PortableError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PortableError {}
+
 impl Paths {
-    /// `override_dir` (e.g. `--config-dir`), else `$SANIRC_CONFIG_DIR`, else the
-    /// platform config directory plus `sanirc`. Logs and history live there too.
-    pub fn resolve(override_dir: Option<PathBuf>) -> Option<Self> {
-        let dir = override_dir
-            .or_else(|| std::env::var_os("SANIRC_CONFIG_DIR").map(PathBuf::from))
-            .or_else(|| dirs::config_dir().map(|d| d.join("sanirc")))?;
-        Some(Self::at(dir))
+    /// The first of (`docs/client/configuration/storage.md#locations`):
+    /// `override_dir` (`--config-dir`); portable mode, when
+    /// [`PORTABLE_MARKER`] sits beside the executable; `$SANIRC_CONFIG_DIR`;
+    /// the platform config directory plus `sanirc`. Logs and history live
+    /// there too. `Ok(None)` when no directory is known at all.
+    pub fn resolve(override_dir: Option<PathBuf>) -> Result<Option<Self>, PortableError> {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        Self::resolve_from(
+            override_dir,
+            exe_dir.as_deref(),
+            std::env::var_os("SANIRC_CONFIG_DIR").map(PathBuf::from),
+            dirs::config_dir().map(|d| d.join("sanirc")),
+            &std::env::temp_dir(),
+        )
+    }
+
+    /// [`Self::resolve`] with its inputs given, for tests.
+    pub fn resolve_from(
+        override_dir: Option<PathBuf>,
+        exe_dir: Option<&Path>,
+        env_dir: Option<PathBuf>,
+        platform_dir: Option<PathBuf>,
+        temp_dir: &Path,
+    ) -> Result<Option<Self>, PortableError> {
+        if let Some(dir) = override_dir {
+            return Ok(Some(Self::at(dir)));
+        }
+        if let Some(exe_dir) = exe_dir.filter(|d| d.join(PORTABLE_MARKER).is_file()) {
+            let dir = exe_dir.join(PORTABLE_DATA_DIR);
+            check_portable(exe_dir, &dir, temp_dir)?;
+            return Ok(Some(Self {
+                portable: true,
+                ..Self::at(dir)
+            }));
+        }
+        Ok(env_dir.or(platform_dir).map(Self::at))
     }
 
     /// Configuration and data both in `dir`.
@@ -62,6 +124,7 @@ impl Paths {
         Self {
             data_dir: dir.clone(),
             config_dir: dir,
+            portable: false,
         }
     }
 
@@ -80,6 +143,11 @@ impl Paths {
 
     pub fn secrets(&self) -> PathBuf {
         self.config_dir.join("secrets.toml")
+    }
+
+    /// The encrypted password store.
+    pub fn secrets_encrypted(&self) -> PathBuf {
+        self.config_dir.join("secrets.encrypted.toml")
     }
 
     pub fn settings(&self) -> PathBuf {
@@ -102,6 +170,37 @@ impl Paths {
     pub fn window(&self) -> PathBuf {
         self.state_dir().join("window.toml")
     }
+}
+
+/// A portable copy's data folder must be writable and must not be in the
+/// temporary folder: opening the archive and starting the program from it
+/// runs it from there, and everything would be gone once it closes.
+fn check_portable(exe_dir: &Path, dir: &Path, temp_dir: &Path) -> Result<(), PortableError> {
+    let fail = |message: String| PortableError {
+        dir: dir.to_path_buf(),
+        message,
+    };
+    // Compare canonical forms: Windows may name the temporary folder by its
+    // short (8.3) name.
+    let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    if canonical(exe_dir).starts_with(canonical(temp_dir)) {
+        return Err(fail(format!(
+            "sanirc runs from a temporary folder ({}), probably from inside the archive. \
+             Extract the archive first, then start sanirc from the extracted folder.",
+            exe_dir.display()
+        )));
+    }
+    let probe = dir.join(".sanirc-write-test");
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&probe, b""))
+        .and_then(|()| std::fs::remove_file(&probe))
+        .map_err(|e| {
+            fail(format!(
+                "Cannot write to the portable data folder {}: {e}. \
+                 Move sanirc to a folder you can write to.",
+                dir.display()
+            ))
+        })
 }
 
 /// A file that could not be read or parsed. The file is left untouched.
@@ -165,8 +264,9 @@ pub fn write_atomic(path: &Path, contents: &str) -> std::io::Result<()> {
     write_file(path, contents, false)
 }
 
-/// Like [`write_atomic`], but readable only by the user (mode 0600 on Unix;
-/// `%APPDATA%` is private on Windows anyway).
+/// Like [`write_atomic`], but readable only by the user (mode 0600 on Unix
+/// where the file system has permissions; `%APPDATA%` is private on Windows
+/// anyway).
 pub fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     write_file(path, contents, true)
 }
@@ -181,10 +281,11 @@ fn write_file(path: &Path, contents: &str, private: bool) -> std::io::Result<()>
     let tmp = PathBuf::from(tmp);
     let result = (|| {
         let mut f = std::fs::File::create(&tmp)?;
+        // Best effort: FAT and exFAT (USB sticks) have no Unix permissions.
         #[cfg(unix)]
         if private {
             use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
         }
         #[cfg(not(unix))]
         let _ = private;
@@ -252,7 +353,10 @@ impl Config {
         let secrets = match load::<SecretsFile>(&paths.secrets()) {
             Ok(l) => {
                 warnings.extend(l.warnings);
-                warnings.extend(secrets::permission_warning(&paths.secrets()));
+                // Removable media have no permissions to check.
+                if !paths.portable {
+                    warnings.extend(secrets::permission_warning(&paths.secrets()));
+                }
                 l.value
             }
             Err(e) => {
@@ -296,5 +400,96 @@ impl Config {
             warnings,
             errors,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder for one test; `portable` puts the marker in it.
+    fn exe_dir(tag: &str, portable: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("sanirc-paths-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if portable {
+            std::fs::write(dir.join(PORTABLE_MARKER), "portable").unwrap();
+        }
+        dir
+    }
+
+    /// Stands in for the system's temporary folder, so the test folders
+    /// (which are in the real one) don't count as "inside the archive".
+    fn no_temp() -> PathBuf {
+        PathBuf::from("/sanirc-test-no-such-temp-dir")
+    }
+
+    #[test]
+    fn precedence() {
+        let exe = exe_dir("precedence", true);
+        let env = Some(PathBuf::from("/env"));
+        let platform = Some(PathBuf::from("/platform"));
+        let resolve = |over: Option<&str>, exe: Option<&Path>, env: Option<PathBuf>| {
+            Paths::resolve_from(
+                over.map(PathBuf::from),
+                exe,
+                env,
+                platform.clone(),
+                &no_temp(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        let p = resolve(Some("/override"), Some(&exe), env.clone());
+        assert_eq!(
+            (p.config_dir, p.portable),
+            (PathBuf::from("/override"), false)
+        );
+
+        // The marker beats the environment variable.
+        let p = resolve(None, Some(&exe), env.clone());
+        assert_eq!(p.config_dir, exe.join(PORTABLE_DATA_DIR));
+        assert_eq!(p.data_dir, exe.join(PORTABLE_DATA_DIR));
+        assert!(p.portable);
+        assert!(
+            exe.join(PORTABLE_DATA_DIR).is_dir(),
+            "created by the write check"
+        );
+
+        let plain = exe_dir("precedence-plain", false);
+        let p = resolve(None, Some(&plain), env);
+        assert_eq!((p.config_dir, p.portable), (PathBuf::from("/env"), false));
+        let p = resolve(None, Some(&plain), None);
+        assert_eq!(p.config_dir, PathBuf::from("/platform"));
+
+        assert!(
+            Paths::resolve_from(None, None, None, None, &no_temp())
+                .unwrap()
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&exe);
+        let _ = std::fs::remove_dir_all(&plain);
+    }
+
+    #[test]
+    fn portable_inside_the_temporary_folder_is_refused() {
+        let exe = exe_dir("in-temp", true);
+        let err =
+            Paths::resolve_from(None, Some(&exe), None, None, &std::env::temp_dir()).unwrap_err();
+        assert!(err.message.contains("Extract the archive"), "{err}");
+        assert!(!exe.join(PORTABLE_DATA_DIR).exists(), "nothing written");
+        let _ = std::fs::remove_dir_all(&exe);
+    }
+
+    #[test]
+    fn portable_data_folder_must_be_writable() {
+        let exe = exe_dir("unwritable", true);
+        // A file where the data folder should be: it can't be created.
+        std::fs::write(exe.join(PORTABLE_DATA_DIR), "in the way").unwrap();
+        let err = Paths::resolve_from(None, Some(&exe), None, None, &no_temp()).unwrap_err();
+        assert_eq!(err.dir, exe.join(PORTABLE_DATA_DIR));
+        assert!(err.message.contains("Cannot write"), "{err}");
+        let _ = std::fs::remove_dir_all(&exe);
     }
 }

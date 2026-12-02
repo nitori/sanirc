@@ -8,10 +8,12 @@
 mod actions;
 mod banmask;
 mod buffer;
+mod dialog;
 mod form;
 mod input;
 mod menu;
 mod network;
+mod passwords;
 mod replay;
 mod replies;
 mod router;
@@ -43,7 +45,12 @@ fn main() {
             _ => server_args.push(arg),
         }
     }
-    let paths = sanirc_config::Paths::resolve(config_dir);
+    // A portable copy whose folder can't be used runs with defaults and
+    // writes nothing; the workspace tells why.
+    let (paths, portable_error) = match sanirc_config::Paths::resolve(config_dir) {
+        Ok(paths) => (paths, None),
+        Err(e) => (None, Some(e)),
+    };
     // Kept alive until exit; dropping it stops file logging.
     let _app_log = paths.as_ref().and_then(|p| start_app_log(&p.logs_dir()));
     log::info!("sanirc {} starting", env!("CARGO_PKG_VERSION"));
@@ -72,7 +79,15 @@ fn main() {
         };
         let window = cx
             .open_window(options, |window, cx| {
-                let ws = cx.new(|cx| Workspace::new(paths.clone(), memory.clone(), window, cx));
+                let ws = cx.new(|cx| {
+                    Workspace::new(
+                        paths.clone(),
+                        portable_error.clone(),
+                        memory.clone(),
+                        window,
+                        cx,
+                    )
+                });
                 ws.update(cx, |ws, cx| ws.focus_input(window, cx));
                 memory.track(&ws, window, cx);
                 ws

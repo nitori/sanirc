@@ -222,6 +222,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-s", SaveSettings, settings),
         KeyBinding::new("secondary-pagedown", NextFormPage, settings),
         KeyBinding::new("secondary-pageup", PrevFormPage, settings),
+        // Modal dialogs: Enter presses the default button, Escape the cancel one.
+        KeyBinding::new("enter", Submit, Some("Dialog")),
+        KeyBinding::new("escape", CloseSettings, Some("Dialog")),
+        KeyBinding::new("tab", FocusNextField, Some("Dialog")),
+        KeyBinding::new("shift-tab", FocusPrevField, Some("Dialog")),
         // The notify list view.
         KeyBinding::new("escape", CloseSettings, Some("NotifyView")),
         KeyBinding::new("enter", Submit, Some("NotifyView")),

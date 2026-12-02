@@ -27,6 +27,64 @@ pub struct SettingsFile {
     pub ctcp: CtcpSettings,
     #[serde(default)]
     pub flood: FloodSettings,
+    #[serde(default)]
+    pub secrets: SecretsSettings,
+}
+
+/// `[secrets]`: where passwords are kept (`docs/client/configuration/storage.md#secrets`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct SecretsSettings {
+    /// Unset: [`StoreKind::effective`] picks the default.
+    pub store: Option<StoreKind>,
+}
+
+/// `secrets.store`: one of the three password stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StoreKind {
+    /// The OS credential store.
+    Keyring,
+    /// `secrets.encrypted.toml`, unlocked with a master password.
+    Encrypted,
+    /// `secrets.toml`, plain text.
+    Plain,
+}
+
+impl StoreKind {
+    pub const ALL: [Self; 3] = [Self::Keyring, Self::Encrypted, Self::Plain];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Keyring => "keyring",
+            Self::Encrypted => "encrypted",
+            Self::Plain => "plain",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    /// For messages: "the OS keyring", …
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keyring => "the OS keyring",
+            Self::Encrypted => "the encrypted file",
+            Self::Plain => "the plain text file",
+        }
+    }
+
+    /// The store in use: the setting, else the encrypted file for a
+    /// portable copy, else the keyring if the system has one, else the
+    /// encrypted file.
+    pub fn effective(setting: Option<Self>, portable: bool, keyring_available: bool) -> Self {
+        match setting {
+            Some(kind) => kind,
+            None if portable || !keyring_available => Self::Encrypted,
+            None => Self::Keyring,
+        }
+    }
 }
 
 impl Default for SettingsFile {
@@ -39,6 +97,7 @@ impl Default for SettingsFile {
             input: InputSettings::default(),
             ctcp: CtcpSettings::default(),
             flood: FloodSettings::default(),
+            secrets: SecretsSettings::default(),
         }
     }
 }

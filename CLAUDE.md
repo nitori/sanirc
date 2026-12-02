@@ -57,7 +57,7 @@ The design docs are the spec.
 | `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring), timers. |
 | `sanirc-forms` | The form engine: contracts (fields, types, constraints), TOML layouts, validation, drafts. No IRC, files or UI. |
 | `sanirc-log` | Writing logs and history on a background thread: chat logs and the raw log (size/daily rotation, gzip, retention), the SQLite history for replay, filesystem-safe names. |
-| `sanirc-config` | User configuration files (networks, settings, secrets, STS, window and session state): loading, validation, comment-preserving writes, the OS keyring, and the settings forms' contracts and built-in layouts (`forms/`). |
+| `sanirc-config` | User configuration files (networks, settings, secrets, STS, window and session state): loading, validation, comment-preserving writes, portable mode (`portable.txt` beside the exe), the password stores (OS keyring, encrypted file with argon2id + XChaCha20-Poly1305, plain file) and moving between them, and the settings forms' contracts and built-in layouts (`forms/`). |
 | `sanirc-text` | Rich text for displayed lines: `RichText` and its entities, link and nick detection, text events and templates. |
 | `sanirc-cli` | Headless test client for trying the stack against a real server. |
 | `sanirc` | The GPUI desktop app. |
@@ -72,6 +72,8 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `replies.rs` | Matches numerics to the commands the user typed, so replies go where they were typed |
 | `replay.rs` | Stored raw history lines → buffer lines (and their chat log text); GPUI-free |
 | `settings.rs` | The settings overlay: sections, save/revert, writing config and passwords |
+| `passwords.rs` | The password store in use (keyring, encrypted file, plain file): unlocking, the master password, moving passwords between stores, leftovers |
+| `dialog.rs` | Modal dialogs: queued, buttons, masked fields, busy and error states |
 | `form.rs` | Renders any form (contract + layout) and edits its draft |
 | `buffer.rs` | Buffers and lines |
 | `input.rs` | The input line |
