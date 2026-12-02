@@ -2,6 +2,7 @@
 //! `config module=services` gives a server with services over a fresh
 //! in-memory store, cheap password hashing and guest nicks from 10000.
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use sanircd_core::Module;
@@ -73,9 +74,13 @@ b< :NickServ!NickServ@services.irc.test NOTICE alice :You are now logged in as a
 fn channels_survive_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sanircd.db");
+    // A handle kept back, to wait for the channel state (saved without
+    // waiting) before the restart, as the server does when it exits.
+    let opened = RefCell::new(None);
     let with_db = |name: &str| -> Option<Box<dyn Module>> {
         (name == "db").then(|| {
             let (store, snapshot) = Store::open(&path).expect("store");
+            *opened.borrow_mut() = Some(store.clone());
             Box::new(Services::new(test_config(), store, snapshot)) as Box<dyn Module>
         })
     };
@@ -95,6 +100,7 @@ a: PRIVMSG ChanServ :INFO #kept
 a< :ChanServ!ChanServ@services.irc.test NOTICE alice :Channel: #kept
 ";
     run_script(before, &with_db).unwrap();
+    opened.take().expect("store opened").flush().unwrap();
     // A stranger comes first and needs the key, but gets no @; then alice.
     let after = "\
 config module=db
