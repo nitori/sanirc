@@ -1,6 +1,6 @@
 //! `/msg NickServ <command>`: REGISTER, IDENTIFY, LOGOUT, INFO,
-//! SET PASSWORD, DROP, GHOST, HELP. Passwords are single words here (SASL
-//! has no such limit).
+//! SET PASSWORD, DROP, GHOST, HELP (and CERT, in `certs`). Passwords are
+//! single words here (SASL has no such limit).
 
 use sanircd_core::{Ctx, SessionId, UserId, casefold, utc_date};
 use sanircd_store::StoreError;
@@ -30,6 +30,12 @@ const HELP: &[(&str, &str, &str)] = &[
         "Change your password, or whether your host is cloaked (logged in).",
     ),
     (
+        "CERT",
+        "CERT ADD [fingerprint] | CERT DEL [fingerprint] | CERT LIST",
+        "Manage the client certificates that log in to your account with SASL EXTERNAL \
+         (logged in). Without a fingerprint: this connection's certificate.",
+    ),
+    (
         "DROP",
         "DROP <password>",
         "Delete your account (logged in).",
@@ -54,12 +60,13 @@ impl Services {
         };
         let args: Vec<&str> = words.collect();
         match command.to_ascii_uppercase().as_str() {
-            "HELP" => help(ctx, user, args.first().copied()),
+            "HELP" => help(ctx, user, args.first().copied(), self.certs_enabled()),
             "REGISTER" => self.ns_register(ctx, session, user, &args),
             "IDENTIFY" | "LOGIN" => self.ns_identify(ctx, session, user, &args),
             "LOGOUT" => self.ns_logout(ctx, user),
             "INFO" => self.ns_info(ctx, user, &args),
             "SET" => self.ns_set(ctx, user, &args),
+            "CERT" => self.ns_cert(ctx, session, user, &args),
             "DROP" => self.ns_drop(ctx, session, user, &args),
             "GHOST" => self.ns_ghost(ctx, user, &args),
             other => notice(
@@ -164,6 +171,9 @@ impl Services {
         {
             let cloak = if account.cloak { "on" } else { "off" };
             lines.push(format!("Cloak: {cloak}"));
+            if self.certs_enabled() {
+                lines.push(format!("Certificates: {}", account.certs.len()));
+            }
         }
         for line in lines {
             notice(ctx, user, &line);
@@ -397,9 +407,14 @@ impl Services {
     }
 }
 
-fn help(ctx: &mut Ctx, user: UserId, topic: Option<&str>) {
+/// `certs`: client certificates are on (otherwise CERT isn't listed).
+fn help(ctx: &mut Ctx, user: UserId, topic: Option<&str>, certs: bool) {
+    let entries = HELP.iter().filter(|(c, ..)| certs || *c != "CERT");
     match topic {
-        Some(topic) => match HELP.iter().find(|(c, ..)| c.eq_ignore_ascii_case(topic)) {
+        Some(topic) => match entries
+            .clone()
+            .find(|(c, ..)| c.eq_ignore_ascii_case(topic))
+        {
             Some((_, usage, text)) => {
                 notice(ctx, user, &format!("Syntax: {usage}"));
                 notice(ctx, user, text);
@@ -408,14 +423,14 @@ fn help(ctx: &mut Ctx, user: UserId, topic: Option<&str>) {
         },
         None => {
             notice(ctx, user, "NickServ manages accounts. Commands:");
-            for (_, usage, text) in HELP {
+            for (_, usage, text) in entries {
                 notice(ctx, user, &format!("{usage}: {text}"));
             }
         }
     }
 }
 
-fn syntax(ctx: &mut Ctx, user: UserId, command: &str) {
+pub(crate) fn syntax(ctx: &mut Ctx, user: UserId, command: &str) {
     if let Some((_, usage, _)) = HELP.iter().find(|(c, ..)| *c == command) {
         notice(ctx, user, &format!("Syntax: {usage}"));
     }

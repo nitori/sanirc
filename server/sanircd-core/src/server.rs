@@ -284,6 +284,15 @@ impl Server {
         }
     }
 
+    /// The TLS handshake of a session finished with a client certificate:
+    /// its fingerprint (SHA-256, lowercase hex). Comes before its first line.
+    pub fn client_certificate(&mut self, id: SessionId, fingerprint: String, now: Time) {
+        self.core.now = now;
+        if let Some(session) = self.core.sessions.get_mut(&id) {
+            session.certfp = Some(fingerprint);
+        }
+    }
+
     /// The host name lookup for a session finished: `None` when there is no
     /// name, or it doesn't point back to the address. Ignored once
     /// registration stopped waiting for it.

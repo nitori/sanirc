@@ -9,7 +9,68 @@ fn record(name: &str, password: &str) -> AccountRecord {
         registered: 1000,
         last_seen: 1000,
         cloak: true,
+        certs: Vec::new(),
     }
+}
+
+#[test]
+fn certificate_fingerprints() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("services.db");
+    let (store, _) = Store::open(&path).unwrap();
+    store.create_account(record("Alice", "p")).unwrap();
+    store.create_account(record("Bob", "p")).unwrap();
+    store.create_account(record("Carol", "p")).unwrap();
+
+    store.add_cert("ALICE", "aa", 10).unwrap();
+    store.add_cert("alice", "bb", 11).unwrap();
+    // One account per fingerprint, the same one included.
+    assert!(matches!(
+        store.add_cert("alice", "aa", 12),
+        Err(StoreError::Exists)
+    ));
+    assert!(matches!(
+        store.add_cert("bob", "aa", 12),
+        Err(StoreError::Exists)
+    ));
+    assert!(matches!(
+        store.add_cert("nobody", "cc", 12),
+        Err(StoreError::NotFound)
+    ));
+    store.add_cert("bob", "cc", 13).unwrap();
+    store.add_cert("carol", "dd", 14).unwrap();
+    // Only from the account it is on.
+    assert!(matches!(
+        store.remove_cert("bob", "bb"),
+        Err(StoreError::NotFound)
+    ));
+    store.remove_cert("alice", "bb").unwrap();
+    store.add_cert("alice", "ee", 15).unwrap();
+    // Dropping an account frees its fingerprints.
+    store.drop_account("carol").unwrap();
+    store.create_account(record("Dave", "p")).unwrap();
+    store.add_cert("dave", "dd", 16).unwrap();
+    drop(store);
+
+    let (_store, snapshot) = Store::open(&path).unwrap();
+    let certs: Vec<(&str, Vec<&str>)> = snapshot
+        .accounts
+        .iter()
+        .map(|a| {
+            (
+                a.name.as_str(),
+                a.certs.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        certs,
+        vec![
+            ("Alice", vec!["aa", "ee"]),
+            ("Bob", vec!["cc"]),
+            ("Dave", vec!["dd"]),
+        ]
+    );
 }
 
 #[test]
@@ -76,6 +137,7 @@ fn reopen_shows_committed_state() {
             registered: 1000,
             last_seen: 5000,
             cloak: false,
+            certs: Vec::new(),
         }]
     );
 }
@@ -400,7 +462,7 @@ fn v1_database_is_migrated() {
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 6);
 }
 
 #[test]

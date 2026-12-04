@@ -220,6 +220,9 @@ pub struct ServicesSection {
     /// Failed logins per connection before it is closed.
     pub max_failed_logins: u32,
     pub min_password_len: usize,
+    /// Client certificate fingerprints per account (NickServ CERT ADD); 0
+    /// turns client certificates off (no CERT, no SASL EXTERNAL).
+    pub max_certs: usize,
 }
 
 impl Default for ServicesSection {
@@ -229,6 +232,7 @@ impl Default for ServicesSection {
             guard_delay: 30,
             max_failed_logins: 5,
             min_password_len: 8,
+            max_certs: 5,
         }
     }
 }

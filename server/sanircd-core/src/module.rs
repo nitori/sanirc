@@ -336,6 +336,12 @@ impl<'a> Ctx<'a> {
         self.core.sessions.get(&session).is_some_and(|s| s.tls)
     }
 
+    /// The fingerprint of a session's TLS client certificate (SHA-256,
+    /// lowercase hex), if it presented one.
+    pub fn session_certfp(&self, session: SessionId) -> Option<String> {
+        self.core.sessions.get(&session)?.certfp.clone()
+    }
+
     pub fn session_has_cap(&self, session: SessionId, cap: &str) -> bool {
         let Some(id) = self.core.caps.find(cap) else {
             return false;

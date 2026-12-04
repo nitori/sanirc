@@ -14,6 +14,9 @@ pub struct Session {
     pub ip: IpAddr,
     /// Connected over TLS.
     pub tls: bool,
+    /// The fingerprint of the client's TLS certificate (CertFP): SHA-256,
+    /// lowercase hex.
+    pub certfp: Option<String>,
     pub caps: CapSet,
     /// 302 when the client sent `CAP LS 302` (cap values, multi-line LS).
     pub cap_version: u16,
@@ -41,6 +44,7 @@ impl Session {
             user,
             ip,
             tls,
+            certfp: None,
             caps: CapSet::default(),
             cap_version: 0,
             cap_negotiating: false,

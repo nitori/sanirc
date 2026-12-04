@@ -19,7 +19,8 @@
 //!                    module=<name> adds a module (from the factory given to
 //!                    `run_fixtures`); motd=line|line last, taking the rest
 //!                    of the line
-//! connect <c> <ip> [tls]  client c connects from ip (over TLS)
+//! connect <c> <ip> [tls [certfp=<hex>]]  client c connects from ip (over
+//!                    TLS, with a client certificate of that fingerprint)
 //! register <c> <nick>  NICK + USER (user = nick, realname = nick); the
 //!                    welcome burst is checked to be there and discarded
 //! <c>: <line>        client c sends a line
@@ -338,6 +339,13 @@ impl Harness {
                 let now = self.now();
                 let tls = words.next() == Some("tls");
                 self.server.connected(id, ip, tls, now);
+                if let Some(word) = words.next() {
+                    let fp = word
+                        .strip_prefix("certfp=")
+                        .filter(|_| tls)
+                        .ok_or_else(|| format!("connect: unexpected {word}"))?;
+                    self.server.client_certificate(id, fp.to_string(), now);
+                }
                 self.drain();
                 return Ok(());
             }

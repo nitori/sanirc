@@ -57,6 +57,7 @@ b< :alice!~alice@vf6v3sgr.n34eks32.5ecbfek3.ip CHGHOST ~alice 192.0.2.3
 b!
 c: PRIVMSG NickServ :INFO
 c~ :NickServ!NickServ@services.irc.test NOTICE alice :Cloak: off
+c< :NickServ!NickServ@services.irc.test NOTICE alice :Certificates: 0
 c: QUIT
 b*
 

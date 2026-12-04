@@ -1,0 +1,179 @@
+# NickServ CERT and SASL EXTERNAL. A fingerprint is the SHA-256 of a client
+# certificate, in hex; `connect … tls certfp=…` gives a connection one.
+config module=services
+connect a 192.0.2.1 tls certfp=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+register a alice
+a: PRIVMSG NickServ :CERT LIST
+a< :NickServ!NickServ@services.irc.test NOTICE alice :You must be logged in to manage your certificates.
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a*
+a: PRIVMSG NickServ :CERT LIST
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Your account has no certificates.
+a: PRIVMSG NickServ :CERT
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: CERT ADD [fingerprint] | CERT DEL [fingerprint] | CERT LIST
+a: PRIVMSG NickServ :CERT LIST aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Syntax: CERT ADD [fingerprint] | CERT DEL [fingerprint] | CERT LIST
+
+# Without a fingerprint: the one of this connection.
+a: PRIVMSG NickServ :CERT ADD
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Certificate aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa added to your account. It can log in with SASL EXTERNAL now.
+a: PRIVMSG NickServ :cert add
+a< :NickServ!NickServ@services.irc.test NOTICE alice :That certificate is on your account already.
+# Typed: colons and case don't matter, but it must be a SHA-256.
+a: PRIVMSG NickServ :CERT ADD BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB:BB
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Certificate bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb added to your account. It can log in with SASL EXTERNAL now.
+a: PRIVMSG NickServ :CERT ADD abc
+a< :NickServ!NickServ@services.irc.test NOTICE alice :abc is not a certificate fingerprint (SHA-256, 64 hex digits).
+a: PRIVMSG NickServ :CERT LIST
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Certificates of alice:
+a< :NickServ!NickServ@services.irc.test NOTICE alice :aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (this connection)
+a< :NickServ!NickServ@services.irc.test NOTICE alice :bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+a: PRIVMSG NickServ :INFO
+a~ :NickServ!NickServ@services.irc.test NOTICE alice :Cloak: on
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Certificates: 2
+
+# At most five; additions still being written count.
+a: PRIVMSG NickServ :CERT ADD cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+a: PRIVMSG NickServ :CERT ADD dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+a: PRIVMSG NickServ :CERT ADD eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+a: PRIVMSG NickServ :CERT ADD ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Your account has the most certificates it can have (5). Remove one with CERT DEL first.
+J: run
+a*
+a: PRIVMSG NickServ :CERT DEL eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+J: run
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Certificate eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee removed from your account.
+a: PRIVMSG NickServ :CERT DEL eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+a< :NickServ!NickServ@services.irc.test NOTICE alice :That certificate is not on your account.
+J!
+
+# Another account: a fingerprint belongs to one account only.
+connect b 192.0.2.2
+register b bob
+b: PRIVMSG NickServ :REGISTER hunter22
+J: run
+b*
+b: PRIVMSG NickServ :CERT ADD
+b< :NickServ!NickServ@services.irc.test NOTICE bob :This connection has no client certificate. Connect with one, or give its fingerprint.
+b: PRIVMSG NickServ :CERT DEL
+b< :NickServ!NickServ@services.irc.test NOTICE bob :This connection has no client certificate. Connect with one, or give its fingerprint.
+b: PRIVMSG NickServ :CERT ADD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+b< :NickServ!NickServ@services.irc.test NOTICE bob :That certificate is registered to another account.
+b: PRIVMSG NickServ :CERT DEL aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+b< :NickServ!NickServ@services.irc.test NOTICE bob :That certificate is not on your account.
+J!
+
+# EXTERNAL before registration: the certificate's account, whatever the nick.
+connect c 192.0.2.3 tls certfp=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+c: CAP LS 302
+c*
+c: CAP REQ sasl
+c< :irc.test CAP * ACK :sasl
+c: NICK ally
+c: USER ally 0 * :Ally
+c: AUTHENTICATE EXTERNAL
+c< :irc.test AUTHENTICATE +
+c: AUTHENTICATE +
+c< :irc.test 900 ally ally!~ally@192.0.2.3 alice :You are now logged in as alice
+c< :irc.test 903 ally :SASL authentication successful
+J!
+c: CAP END
+c~ :irc.test 422 ally :MOTD File is missing
+c!
+
+# An authorization identity must name the certificate's account.
+#   Ym9i       bob
+#   YWxpY2U=   alice
+connect d 192.0.2.4 tls certfp=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+d: CAP LS 302
+d*
+d: CAP REQ sasl
+d< :irc.test CAP * ACK :sasl
+d: NICK dan
+d: USER dan 0 * :Dan
+d: AUTHENTICATE EXTERNAL
+d< :irc.test AUTHENTICATE +
+d: AUTHENTICATE Ym9i
+d< :irc.test 904 dan :SASL authentication failed
+d: AUTHENTICATE EXTERNAL
+d< :irc.test AUTHENTICATE +
+d: AUTHENTICATE YWxpY2U=
+d< :irc.test 900 dan dan!~dan@192.0.2.4 alice :You are now logged in as alice
+d< :irc.test 903 dan :SASL authentication successful
+d: CAP END
+d*
+
+# An unknown certificate, a removed one, none at all: failed. Aborting
+# works as with PLAIN.
+connect e 192.0.2.5 tls certfp=9999999999999999999999999999999999999999999999999999999999999999
+e: CAP LS 302
+e*
+e: CAP REQ sasl
+e< :irc.test CAP * ACK :sasl
+e: NICK eve
+e: USER eve 0 * :Eve
+e: AUTHENTICATE EXTERNAL
+e< :irc.test AUTHENTICATE +
+e: AUTHENTICATE +
+e< :irc.test 904 eve :SASL authentication failed
+e: AUTHENTICATE EXTERNAL
+e< :irc.test AUTHENTICATE +
+e: AUTHENTICATE *
+e< :irc.test 906 eve :SASL authentication aborted
+e!
+connect f 192.0.2.6 tls certfp=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+f: CAP LS 302
+f*
+f: CAP REQ sasl
+f< :irc.test CAP * ACK :sasl
+f: NICK fay
+f: USER fay 0 * :Fay
+f: AUTHENTICATE EXTERNAL
+f< :irc.test AUTHENTICATE +
+f: AUTHENTICATE +
+f< :irc.test 904 fay :SASL authentication failed
+connect g 192.0.2.7
+g: CAP LS 302
+g*
+g: CAP REQ sasl
+g< :irc.test CAP * ACK :sasl
+g: NICK gus
+g: USER gus 0 * :Gus
+g: AUTHENTICATE EXTERNAL
+g< :irc.test AUTHENTICATE +
+g: AUTHENTICATE +
+g< :irc.test 904 gus :SASL authentication failed
+
+# A client coming back with its certificate replaces its ghost.
+connect h 192.0.2.8 tls certfp=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+h: CAP LS 302
+h*
+h: CAP REQ sasl
+h< :irc.test CAP * ACK :sasl
+h: NICK alice
+h: USER alice 0 * :Alice
+h!
+h: AUTHENTICATE EXTERNAL
+h< :irc.test AUTHENTICATE +
+h: AUTHENTICATE +
+h< :irc.test 900 alice alice!~alice@192.0.2.8 alice :You are now logged in as alice
+h< :irc.test 903 alice :SASL authentication successful
+h: CAP END
+a< ERROR :Closing Link: 192.0.2.1 (Ghosted!)
+A: closed a
+h< :irc.test 001 alice :Welcome to the Test IRC Network alice!~alice@192.0.2.8
+h~ :irc.test 422 alice :MOTD File is missing
+h!
+
+# Dropping the account frees its certificates.
+h: PRIVMSG NickServ :DROP hunter22
+J: run
+h*
+c*
+d*
+b: PRIVMSG NickServ :CERT ADD aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+J: run
+b< :NickServ!NickServ@services.irc.test NOTICE bob :Certificate aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa added to your account. It can log in with SASL EXTERNAL now.

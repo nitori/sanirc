@@ -17,6 +17,15 @@ pub(crate) enum Op {
         key: String,
         cloak: bool,
     },
+    AddCert {
+        key: String,
+        fingerprint: String,
+        added_at: i64,
+    },
+    RemoveCert {
+        key: String,
+        fingerprint: String,
+    },
     DropAccount {
         key: String,
     },
@@ -138,8 +147,35 @@ fn apply(conn: &Connection, op: &Op) -> Result<(), StoreError> {
                 return Err(StoreError::NotFound);
             }
         }
+        Op::AddCert {
+            key,
+            fingerprint,
+            added_at,
+        } => {
+            if !exists(conn, "accounts", key)? {
+                return Err(StoreError::NotFound);
+            }
+            let n = conn.execute(
+                "INSERT INTO account_certs (fingerprint, account, added_at)
+                 VALUES (?1, ?2, ?3) ON CONFLICT (fingerprint) DO NOTHING",
+                params![fingerprint, key, added_at],
+            )?;
+            if n == 0 {
+                return Err(StoreError::Exists);
+            }
+        }
+        Op::RemoveCert { key, fingerprint } => {
+            let n = conn.execute(
+                "DELETE FROM account_certs WHERE fingerprint = ?1 AND account = ?2",
+                params![fingerprint, key],
+            )?;
+            if n == 0 {
+                return Err(StoreError::NotFound);
+            }
+        }
         Op::DropAccount { key } => {
-            // Cascades to the channels it founded and its access entries.
+            // Cascades to the channels it founded, its access entries and
+            // its certificate fingerprints.
             let n = conn.execute("DELETE FROM accounts WHERE key = ?1", params![key])?;
             if n == 0 {
                 return Err(StoreError::NotFound);

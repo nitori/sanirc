@@ -32,6 +32,10 @@ pub struct AccountRecord {
     pub last_seen: i64,
     /// Its users get their host cloaked (user mode `+x`) when they log in.
     pub cloak: bool,
+    /// Client certificate fingerprints (CertFP) that log in to it with SASL
+    /// EXTERNAL, in the order added. Each belongs to one account only.
+    /// Ignored by [`Store::create_account`]; see [`Store::add_cert`].
+    pub certs: Vec<String>,
 }
 
 /// A channel topic.
@@ -199,8 +203,29 @@ impl Store {
         })
     }
 
+    /// Blocks until committed: adds a client certificate fingerprint to the
+    /// account. `Err(Exists)` if the fingerprint is on any account already;
+    /// `Err(NotFound)` if no such account.
+    pub fn add_cert(&self, name: &str, fingerprint: &str, added_at: i64) -> Result<(), StoreError> {
+        self.call(Op::AddCert {
+            key: key(name),
+            fingerprint: fingerprint.to_owned(),
+            added_at,
+        })
+    }
+
+    /// Blocks until committed. `Err(NotFound)` if the fingerprint isn't on
+    /// that account.
+    pub fn remove_cert(&self, name: &str, fingerprint: &str) -> Result<(), StoreError> {
+        self.call(Op::RemoveCert {
+            key: key(name),
+            fingerprint: fingerprint.to_owned(),
+        })
+    }
+
     /// Blocks until committed. `Err(NotFound)` if no such account. Also
-    /// deletes the channels it founded and its access entries.
+    /// deletes the channels it founded, its access entries and its
+    /// certificate fingerprints.
     pub fn drop_account(&self, name: &str) -> Result<(), StoreError> {
         self.call(Op::DropAccount { key: key(name) })
     }

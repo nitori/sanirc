@@ -16,6 +16,7 @@ pub const RPL_ADMINME: u16 = 256;
 pub const RPL_ADMINLOC1: u16 = 257;
 pub const RPL_ADMINLOC2: u16 = 258;
 pub const RPL_ADMINEMAIL: u16 = 259;
+pub const RPL_WHOISCERTFP: u16 = 276;
 pub const RPL_AWAY: u16 = 301;
 pub const RPL_USERHOST: u16 = 302;
 pub const RPL_ISON: u16 = 303;

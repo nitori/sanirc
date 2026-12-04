@@ -170,7 +170,9 @@ fn tls_setup(
             }
         }
     }
-    match sanircd_net::load_tls(&cert, &key) {
+    // Client certificates are only asked for while services use them.
+    let client_certs = config.services.max_certs > 0;
+    match sanircd_net::load_tls(&cert, &key, client_certs) {
         Ok(tls) => {
             log::info!(
                 "TLS certificate {}: SHA-256 {}",
@@ -491,6 +493,7 @@ async fn main() -> ExitCode {
         guard_delay: Duration::from_secs(config.services.guard_delay),
         max_failed_logins: config.services.max_failed_logins,
         min_password_len: config.services.min_password_len,
+        max_certs: config.services.max_certs,
         ..ServicesConfig::default()
     };
     let services = Services::new(services_config, store.clone(), snapshot);

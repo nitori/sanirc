@@ -183,6 +183,19 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
         u.ip.map(host_of)
             .filter(|ip| may_see && (u.host != u.real_host || u.real_host != *ip));
     let real = real.map(|ip| format!("is connecting from *@{} {ip}", u.real_host));
+    // Client certificate fingerprints: for the same eyes as the real host.
+    let mut certfps: Vec<String> = Vec::new();
+    if may_see {
+        for fp in u
+            .sessions
+            .iter()
+            .filter_map(|sid| s.sessions.get(sid)?.certfp.clone())
+        {
+            if !certfps.contains(&fp) {
+                certfps.push(fp);
+            }
+        }
+    }
     let server = s.config.name.clone();
     let info = s.config.version.clone();
 
@@ -208,6 +221,10 @@ pub fn whois(srv: &mut Server, id: SessionId, p: &[String]) {
             RPL_WHOISSECURE,
             [nick.as_str(), "is using a secure connection"],
         );
+    }
+    for fp in certfps {
+        let text = format!("has client certificate fingerprint {fp}");
+        s.numeric(id, RPL_WHOISCERTFP, [nick.as_str(), text.as_str()]);
     }
     if let Some(away) = away {
         s.numeric(id, RPL_AWAY, [nick.as_str(), away.as_str()]);

@@ -149,3 +149,34 @@ a< :irc.test 311 alice bob ~bob 192.0.2.2 * :bob
 a< :irc.test 312 alice bob irc.test :sanircd-test
 a< :irc.test 317 alice bob 0 1800000000 :seconds idle, signon time
 a< :irc.test 318 alice bob :End of /WHOIS list
+
+# A client certificate's fingerprint (276): shown to the user themselves and
+# to operators, like the real host.
+config oper=admin:secret:*@192.0.2.*
+connect a 192.0.2.1 tls certfp=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+register a alice
+connect b 192.0.2.2
+register b bob
+a: WHOIS alice
+a< :irc.test 311 alice alice ~alice 192.0.2.1 * :alice
+a< :irc.test 312 alice alice irc.test :sanircd-test
+a< :irc.test 671 alice alice :is using a secure connection
+a< :irc.test 276 alice alice :has client certificate fingerprint 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+a< :irc.test 317 alice alice 0 1800000000 :seconds idle, signon time
+a< :irc.test 318 alice alice :End of /WHOIS list
+b: WHOIS alice
+b< :irc.test 311 bob alice ~alice 192.0.2.1 * :alice
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b< :irc.test 671 bob alice :is using a secure connection
+b< :irc.test 317 bob alice 0 1800000000 :seconds idle, signon time
+b< :irc.test 318 bob alice :End of /WHOIS list
+b: OPER admin secret
+J: run
+b*
+b: WHOIS alice
+b< :irc.test 311 bob alice ~alice 192.0.2.1 * :alice
+b< :irc.test 312 bob alice irc.test :sanircd-test
+b< :irc.test 671 bob alice :is using a secure connection
+b< :irc.test 276 bob alice :has client certificate fingerprint 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+b< :irc.test 317 bob alice 0 1800000000 :seconds idle, signon time
+b< :irc.test 318 bob alice :End of /WHOIS list

@@ -63,6 +63,14 @@ const MIGRATIONS: &[&str] = &[
     // v5: whether the account's users get their host cloaked (NickServ SET
     // CLOAK)
     "ALTER TABLE accounts ADD COLUMN cloak INTEGER NOT NULL DEFAULT 1;",
+    // v6: client certificate fingerprints (CertFP) for SASL EXTERNAL; one
+    // account per fingerprint
+    "CREATE TABLE account_certs (
+        fingerprint TEXT PRIMARY KEY,
+        account     TEXT NOT NULL REFERENCES accounts(key) ON DELETE CASCADE,
+        added_at    INTEGER NOT NULL
+    );
+    CREATE INDEX account_certs_account ON account_certs (account);",
 ];
 
 /// Opens (creating it if missing), configures and migrates the database.
@@ -110,7 +118,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
     let mut stmt = conn.prepare(
         "SELECT name, password, registered, last_seen, cloak FROM accounts ORDER BY key",
     )?;
-    let accounts = stmt
+    let mut accounts: Vec<AccountRecord> = stmt
         .query_map([], |r| {
             Ok(AccountRecord {
                 name: r.get(0)?,
@@ -118,9 +126,22 @@ pub(crate) fn load(conn: &Connection) -> Result<Snapshot, StoreError> {
                 registered: r.get(2)?,
                 last_seen: r.get(3)?,
                 cloak: r.get(4)?,
+                certs: Vec::new(),
             })
         })?
         .collect::<Result<_, _>>()?;
+    let mut certs =
+        conn.prepare("SELECT account, fingerprint FROM account_certs ORDER BY added_at, rowid")?;
+    let mut by_key: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for row in certs.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+        let (account, fingerprint) = row?;
+        by_key.entry(account).or_default().push(fingerprint);
+    }
+    for account in &mut accounts {
+        if let Some(list) = by_key.remove(&crate::key(&account.name)) {
+            account.certs = list;
+        }
+    }
     let mut stmt =
         conn.prepare("SELECT mask, reason, set_by, set_at, expires FROM klines ORDER BY rowid")?;
     let klines = stmt

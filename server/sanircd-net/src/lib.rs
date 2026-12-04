@@ -161,6 +161,12 @@ enum Input {
         tls: bool,
         conn: Conn,
     },
+    /// The TLS handshake finished with a client certificate: its
+    /// fingerprint (CertFP). Comes before the connection's first line.
+    Certificate {
+        id: SessionId,
+        fingerprint: String,
+    },
     Line {
         id: SessionId,
         line: Line,
@@ -251,7 +257,25 @@ async fn start_connection(
         return connection(stream, id, tx, out, kill, alive).await;
     };
     let reason = match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
-        Ok(Ok(stream)) => return connection(stream, id, tx, out, kill, alive).await,
+        Ok(Ok(stream)) => {
+            // Before any line is read, so the core knows the fingerprint
+            // before the client's first CAP or AUTHENTICATE.
+            let fingerprint = stream
+                .get_ref()
+                .1
+                .peer_certificates()
+                .and_then(|certs| certs.first())
+                .map(tls::certfp);
+            if let Some(fingerprint) = fingerprint
+                && tx
+                    .send(Input::Certificate { id, fingerprint })
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            return connection(stream, id, tx, out, kill, alive).await;
+        }
         Ok(Err(e)) => format!("TLS handshake failed: {e}"),
         Err(_) => "TLS handshake timed out".to_string(),
     };
@@ -333,6 +357,10 @@ fn handle(server: &mut Server, conns: &mut HashMap<SessionId, Conn>, input: Inpu
             log::info!("#{}: connection from {addr}{how}", id.0);
             conns.insert(id, conn);
             server.connected(id, addr.ip(), tls, now());
+        }
+        Input::Certificate { id, fingerprint } => {
+            log::debug!("#{}: client certificate {fingerprint}", id.0);
+            server.client_certificate(id, fingerprint, now());
         }
         Input::Line { id, line } => match line {
             Line::Message(msg) => server.message(id, msg, now()),

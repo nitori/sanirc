@@ -496,7 +496,8 @@ The core never runs a job itself. Tests run them on demand.
   binary hands the snapshot to the services before binding. Reads (a SASL login, an access list on join)
   come from memory, never from the store.
 - **A write that confirms something to a user is confirmed only once it is durable**: an account registered,
-  a password changed, an account dropped (later: channels, access changes). These calls block until
+  a password changed, a certificate fingerprint added or removed, an account dropped (later: channels,
+  access changes). These calls block until
   committed, so they run inside jobs.
 - **Group commit:** the writer takes everything queued, runs it in one transaction (a savepoint per request,
   so one failure doesn't fail the others), commits once, then answers each request.
@@ -512,8 +513,8 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
 - **Accounts in the data model.** Every user has an optional account, set only by modules (`set_account`).
   WHOIS (`330`), `account-tag`, `account-notify` and `extended-join` show it.
 - **NickServ** (done): `/msg NickServ` REGISTER (the nick becomes the account), IDENTIFY, LOGOUT, INFO,
-  SET PASSWORD, SET CLOAK (see [Host cloaking](#host-cloaking)), DROP, GHOST (disconnects someone else on your
-  account's nick: `QUIT :Ghosted!`) and HELP. The
+  SET PASSWORD, SET CLOAK (see [Host cloaking](#host-cloaking)), CERT, DROP, GHOST (disconnects someone else
+  on your account's nick: `QUIT :Ghosted!`) and HELP. The
   IRCv3 `REGISTER` command (`draft/account-registration`, value `before-connect`) shares the same flow:
   the account is the nick, no email.
 - **Nick protection** (done): someone using a registered nick without being logged in to it is warned and,
@@ -530,6 +531,17 @@ Services are one module, `Services` in the `sanircd-services` crate, with a subm
   - The others see a quit and a join. Attaching the new connection to the old user instead (no quit, the
     channels kept) is later work; see [Host cloaking](#host-cloaking) for the rule it must follow.
 - **Passwords** are argon2id hashes, computed and checked in jobs.
+- **Certificates** (`CERT ADD [fingerprint]`, `CERT DEL [fingerprint]`, `CERT LIST`; logged in only): an
+  account keeps up to `[services] max_certs` (default 5) client certificate fingerprints. Without an argument
+  ADD and DEL take the fingerprint of the certificate the current connection presented, so "connect with
+  the certificate, log in with the password, `CERT ADD`" is all it takes. A fingerprint may be given with
+  colons or in upper case; it is normalised. A fingerprint belongs to one account at most; adding one taken
+  by another account says so without naming it. Pending adds are reserved in memory, so two at once can't
+  both pass, and are confirmed once stored. LIST marks the current connection's certificate; INFO counts
+  them. Dropping the account removes them. REGISTER doesn't add one by itself. `max_certs = 0` turns client
+  certificates off: CERT is refused (and left out of HELP and INFO), and SASL offers only `PLAIN`. Stored
+  fingerprints are kept for when they are turned on again. The TLS listener then doesn't ask for client
+  certificates at all, so there is no fingerprint and no WHOIS `276` either.
 - **ChanServ** (done): `/msg ChanServ` REGISTER (logged in and operator or above in the channel; you become
   its founder and get `~`), INFO, ACCESS LIST/ADD/DEL, SET FOUNDER (the old founder stays as admin), DROP and
   HELP.
@@ -553,8 +565,14 @@ Where an IRCv3 spec exists, it is preferred over a services command.
 The NickServ module provides the `sasl` capability and the `AUTHENTICATE` command itself. The core only holds
 registration until `CAP END` and tells modules (`on_cap_end`), so SASL needs nothing special in the core.
 
-- **SASL is the main way to log in.** `PLAIN` for now (`sasl=PLAIN`); payloads in 400-byte chunks, at most
-  1600 bytes of base64. Before or after registration; `CAP END` during SASL aborts it (`906`).
+- **SASL is the main way to log in.** `PLAIN` and `EXTERNAL` (`sasl=PLAIN,EXTERNAL`; an unknown mechanism
+  gets `908` with that list); payloads in 400-byte chunks, at most 1600 bytes of base64. Before or after
+  registration; `CAP END` during SASL aborts it (`906`).
+- **EXTERNAL** logs in to the account that holds the connection's client certificate fingerprint (see
+  "Client certificates" under [Milestones](#milestones) and NickServ `CERT`). The client answers `AUTHENTICATE +` with `+` (no
+  authorization identity) or the base64 account name, which must name that account. No certificate, an
+  unknown one or a different account name: `904`, counted as a failed login like a wrong password. No job is
+  needed: the lookup is in memory.
 - In a session that negotiated `sasl`, NickServ refuses `IDENTIFY` and points to SASL.
 - Without `sasl`, `IDENTIFY` is the fallback.
 - If SASL fails, that session stays logged out. To retry, the client reconnects.
@@ -575,7 +593,7 @@ defaults. `sanircd.example.toml` in the repository shows every setting. Flags (`
 | `sanirc-proto` | `shared/` | The role-neutral message layer, shared with the client: parsing, encoding, tags, casemapping, ISUPPORT and mode types. Its ADR already anticipates reuse by a server. |
 | `sanircd-core` | `server/` | The sans-IO server: users and sessions, channels, registries (capabilities, commands, modes, ranks), events and per-session rendering, the module API (`Module`, `Ctx`, pseudo-users, jobs). No IO, no runtime, no clock. |
 | `sanircd-net` | `server/` | The driver: listeners, TLS (rustls), connection tasks with framing, validation and queues, timers, signals, running jobs on the blocking pool, host name lookups (hickory-resolver). |
-| `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL, the REGISTER command, nick protection) and ChanServ (registered channels, access lists). |
+| `sanircd-services` | `server/` | Built-in services as one module: NickServ (accounts, SASL PLAIN and EXTERNAL, certificate fingerprints, the REGISTER command, nick protection) and ChanServ (registered channels, access lists). |
 | `sanircd-store` | `server/` | Persistence: SQLite on a writer thread with group commit, a snapshot loaded before listening, confirmed writes (called from jobs). |
 | `sanircd-config` | `server/` | The config file (TOML): server and network name, listeners, TLS certificate, MOTD (a file or the text), limits, services settings, log level. Every setting has a default; unknown keys and bad values are errors with the line they're on; relative paths are relative to the file. Operators and which capabilities are enabled come later. |
 | `sanircd` | `server/` | The binary: reads config, sets up logging, runs the driver. |
@@ -627,7 +645,15 @@ default. The certificate comes from PEM files (`--tls-cert`, `--tls-key`, defaul
 warning; asked for explicitly, a missing or bad certificate stops the start. The handshake runs in the
 connection task with a 10-second limit. The certificate's SHA-256 fingerprint is logged at startup, and WHOIS
 shows TLS users (`671`). No STS yet: with a self-signed certificate it would push clients into verifying it.
-Client certificates (CertFP, SASL EXTERNAL) come later.
+
+**Client certificates (CertFP):** unless `[services] max_certs = 0` turns them off, the TLS listener asks for
+a client certificate but doesn't require one, and accepts any (self-signed included; the handshake still proves the client holds the key). Its
+fingerprint is the SHA-256 of the DER certificate in lowercase hex without colons. The connection task hands
+it to the core (`Server::client_certificate`) right after the handshake, before reading the first line, so
+it is known before `CAP` and `AUTHENTICATE`. Modules read it with `Ctx::session_certfp`. WHOIS shows it as
+`276` to the user themselves and to operators. Accounts keep fingerprints (NickServ `CERT`), and SASL
+`EXTERNAL` logs in with them (see [Login and SASL](#login-and-sasl)). Operator blocks matched by
+fingerprint come later.
 
 The core has been restructured for modules: users and sessions are separate, handlers build events that
 `deliver` renders per session, capabilities and commands live in registries, and modules plug in through
@@ -643,7 +669,7 @@ commands specced with them (`REGISTER`, `SETNAME`); `batch` has no other users y
 `netsplit` or `draft/multiline`).
 
 The services are done (see [Room for built-in services](#room-for-built-in-services)): NickServ with SASL
-PLAIN, the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
+PLAIN and EXTERNAL (client certificates), the IRCv3 `REGISTER` command and nick protection; ChanServ with access lists and saved channel
 state; owner and admin ranks; everything durable in `sanircd-store`. TLS, the config file and operators (see
 [Server operators](#server-operators)) are done too.
 

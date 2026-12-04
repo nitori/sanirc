@@ -124,6 +124,11 @@ guard_delay = 30
 ## Failed logins (SASL, IDENTIFY, DROP) on one connection before it is closed.
 max_failed_logins = 5
 min_password_len = 8
+## Client certificates per account (NickServ CERT ADD), for logging in with
+## SASL EXTERNAL. 0 turns them off: TLS connections aren't asked for a client
+## certificate, there is no CERT command, and SASL offers only PLAIN.
+## Fingerprints already stored are kept for when they are turned on again.
+max_certs = 5
 
 ## Operators: `/oper <name> <password>` from a matching host. The name is
 ## only for OPER (not a nick or an account). The password is an argon2 hash:

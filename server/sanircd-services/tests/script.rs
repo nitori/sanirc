@@ -33,6 +33,49 @@ fn fixtures() {
     );
 }
 
+/// `max_certs = 0` turns client certificates off: SASL offers only PLAIN,
+/// EXTERNAL is refused like an unknown mechanism, CERT is refused and isn't
+/// in HELP or INFO.
+#[test]
+fn certificates_turned_off() {
+    let no_certs = |name: &str| -> Option<Box<dyn Module>> {
+        (name == "nocerts").then(|| {
+            let (store, snapshot) = Store::open_in_memory().expect("in-memory store");
+            let config = ServicesConfig {
+                max_certs: 0,
+                ..test_config()
+            };
+            Box::new(Services::new(config, store, snapshot)) as Box<dyn Module>
+        })
+    };
+    let fp = "a".repeat(64);
+    let script = format!(
+        "\
+config module=nocerts
+connect a 192.0.2.1 tls certfp={fp}
+a: CAP LS 302
+a< :irc.test CAP * LS :account-notify account-tag away-notify batch cap-notify chghost draft/account-registration=before-connect echo-message extended-join invite-notify labeled-response message-tags multi-prefix sasl=PLAIN server-time setname userhost-in-names
+a: CAP REQ sasl
+a< :irc.test CAP * ACK :sasl
+a: NICK alice
+a: USER alice 0 * :Alice
+a: AUTHENTICATE EXTERNAL
+a< :irc.test 908 alice PLAIN :are available SASL mechanisms
+a< :irc.test 904 alice :SASL authentication failed
+a: CAP END
+a*
+a: PRIVMSG NickServ :REGISTER hunter22
+J: run
+a*
+a: PRIVMSG NickServ :CERT ADD
+a< :NickServ!NickServ@services.irc.test NOTICE alice :Client certificates are turned off on this server.
+a: PRIVMSG NickServ :HELP CERT
+a< :NickServ!NickServ@services.irc.test NOTICE alice :No help for CERT.
+"
+    );
+    run_script(&script, &no_certs).unwrap();
+}
+
 /// Accounts registered before a restart are there after it.
 #[test]
 fn accounts_survive_a_restart() {

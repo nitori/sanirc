@@ -10,6 +10,7 @@
 //! core thread. See `docs/server/design.md`.
 
 mod accounts;
+mod certs;
 mod channels;
 mod chanserv;
 mod guard;
@@ -46,6 +47,10 @@ pub struct ServicesConfig {
     pub hash_cost: HashCost,
     /// The number of the first `Guest<n>` nick.
     pub first_guest: u32,
+    /// Client certificate fingerprints per account (NickServ CERT ADD). 0
+    /// turns client certificates off: no CERT, no SASL EXTERNAL (stored
+    /// fingerprints are kept for when they are turned on again).
+    pub max_certs: usize,
 }
 
 impl Default for ServicesConfig {
@@ -56,6 +61,7 @@ impl Default for ServicesConfig {
             min_password_len: 8,
             hash_cost: HashCost::Default,
             first_guest: 10_000,
+            max_certs: 5,
         }
     }
 }
@@ -105,6 +111,13 @@ enum Pending {
         user: UserId,
         name: String,
         cloak: bool,
+    },
+    /// CERT ADD (`add`) or CERT DEL.
+    Cert {
+        user: UserId,
+        name: String,
+        fingerprint: String,
+        add: bool,
     },
     Drop {
         session: SessionId,
@@ -226,6 +239,7 @@ impl Services {
                 registered: now,
                 last_seen: now,
                 cloak: true,
+                certs: Vec::new(),
             };
             Outcome::Registered(store.create_account(record.clone()).map(|()| record))
         });
@@ -337,7 +351,7 @@ impl Module for Services {
 
     fn caps(&self) -> Vec<CapSpec> {
         vec![
-            CapSpec::new("sasl").value("PLAIN"),
+            CapSpec::new("sasl").value(self.mechanisms()),
             CapSpec::new("draft/account-registration").value("before-connect"),
         ]
     }
@@ -471,6 +485,15 @@ impl Module for Services {
             (Pending::SetCloak { user, name, cloak }, Outcome::Stored(result)) => {
                 self.cloak_set(ctx, user, &name, cloak, result);
             }
+            (
+                Pending::Cert {
+                    user,
+                    name,
+                    fingerprint,
+                    add,
+                },
+                Outcome::Stored(result),
+            ) => self.cert_stored(ctx, user, &name, &fingerprint, add, result),
             (pending, Outcome::Stored(result)) => self.chan_stored(ctx, pending, result),
             _ => {}
         }

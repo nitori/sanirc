@@ -15,7 +15,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::crypto::ring::default_provider;
-use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
+use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -109,13 +109,31 @@ impl Client {
 
     /// Over TLS, trusting only `cert`.
     async fn connect_tls(addr: SocketAddr, cert: &TestCert) -> Self {
+        Self::connect_tls_as(addr, cert, None).await
+    }
+
+    /// Over TLS, trusting only `cert`, presenting `identity` (a client
+    /// certificate) if given.
+    async fn connect_tls_as(
+        addr: SocketAddr,
+        cert: &TestCert,
+        identity: Option<&rcgen::CertifiedKey<rcgen::KeyPair>>,
+    ) -> Self {
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(cert.der.clone())).unwrap();
-        let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
+        let builder = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+            .with_root_certificates(roots);
+        let config = match identity {
+            Some(id) => {
+                let key = PrivateKeyDer::try_from(id.signing_key.serialize_der()).unwrap();
+                builder
+                    .with_client_auth_cert(vec![id.cert.der().clone()], key)
+                    .unwrap()
+            }
+            None => builder.with_no_client_auth(),
+        };
         let tcp = TcpStream::connect(addr).await.unwrap();
         let name = ServerName::try_from("localhost").unwrap();
         let stream = TlsConnector::from(Arc::new(config))
@@ -170,7 +188,7 @@ impl Client {
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_and_plain_side_by_side() {
     let cert = test_cert();
-    let tls = sanircd_net::load_tls(&cert.cert, &cert.key).unwrap();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key, true).unwrap();
     // The fingerprint is the certificate's SHA-256.
     let digest = ring::digest::digest(&ring::digest::SHA256, &cert.der);
     let hex: Vec<String> = digest.as_ref().iter().map(|b| format!("{b:02X}")).collect();
@@ -224,9 +242,70 @@ async fn tls_and_plain_side_by_side() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn client_certificates_are_fingerprinted() {
+    let cert = test_cert();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key, true).unwrap();
+    let srv = start_tls(&tls).await;
+    let tls_addr = srv.tls_addr.unwrap();
+    // Self-signed, nothing the server could verify: accepted all the same.
+    let identity = rcgen::generate_simple_self_signed(vec!["alice".to_string()]).unwrap();
+    let digest = ring::digest::digest(&ring::digest::SHA256, identity.cert.der());
+    let fp: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let mut a = Client::connect_tls_as(tls_addr, &cert, Some(&identity))
+        .await
+        .registered("alice")
+        .await;
+    a.send("WHOIS alice").await;
+    assert_eq!(
+        a.until(" 276 ").await,
+        format!(":irc.test 276 alice alice :has client certificate fingerprint {fp}")
+    );
+    a.until(" 318 ").await;
+    // Without a certificate: connected, no fingerprint.
+    let mut b = Client::connect_tls(tls_addr, &cert)
+        .await
+        .registered("bob")
+        .await;
+    b.send("WHOIS bob").await;
+    loop {
+        let line = b.next().await.unwrap();
+        assert!(!line.contains(" 276 "), "{line}");
+        if line.contains(" 318 ") {
+            break;
+        }
+    }
+    srv.stop.send(()).unwrap();
+    srv.task.await.unwrap();
+}
+
+/// With client certificates off, none is asked for: a client that has one
+/// connects all the same, and nothing is fingerprinted.
+#[tokio::test(flavor = "multi_thread")]
+async fn client_certificates_can_be_left_out() {
+    let cert = test_cert();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key, false).unwrap();
+    let srv = start_tls(&tls).await;
+    let identity = rcgen::generate_simple_self_signed(vec!["alice".to_string()]).unwrap();
+    let mut a = Client::connect_tls_as(srv.tls_addr.unwrap(), &cert, Some(&identity))
+        .await
+        .registered("alice")
+        .await;
+    a.send("WHOIS alice").await;
+    loop {
+        let line = a.next().await.unwrap();
+        assert!(!line.contains(" 276 "), "{line}");
+        if line.contains(" 318 ") {
+            break;
+        }
+    }
+    srv.stop.send(()).unwrap();
+    srv.task.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn plaintext_on_the_tls_port_fails_alone() {
     let cert = test_cert();
-    let tls = sanircd_net::load_tls(&cert.cert, &cert.key).unwrap();
+    let tls = sanircd_net::load_tls(&cert.cert, &cert.key, true).unwrap();
     let srv = start_tls(&tls).await;
     let tls_addr = srv.tls_addr.unwrap();
     // Not a TLS handshake: the server answers with a TLS alert (no IRC
@@ -255,13 +334,15 @@ async fn plaintext_on_the_tls_port_fails_alone() {
 fn loading_bad_certificates_fails() {
     let cert = test_cert();
     let missing = cert.cert.with_file_name("missing.pem");
-    let err = sanircd_net::load_tls(&missing, &cert.key).err().unwrap();
+    let err = sanircd_net::load_tls(&missing, &cert.key, true)
+        .err()
+        .unwrap();
     assert!(err.to_string().contains("missing.pem"), "{err}");
     // A key file where the certificate should be.
-    assert!(sanircd_net::load_tls(&cert.key, &cert.key).is_err());
+    assert!(sanircd_net::load_tls(&cert.key, &cert.key, true).is_err());
     // A certificate where the key should be.
-    assert!(sanircd_net::load_tls(&cert.cert, &cert.cert).is_err());
-    assert!(sanircd_net::load_tls(&cert.cert, &cert.key).is_ok());
+    assert!(sanircd_net::load_tls(&cert.cert, &cert.cert, true).is_err());
+    assert!(sanircd_net::load_tls(&cert.cert, &cert.key, true).is_ok());
 }
 
 #[tokio::test(flavor = "multi_thread")]

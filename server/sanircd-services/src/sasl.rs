@@ -1,4 +1,6 @@
-//! SASL PLAIN (`AUTHENTICATE`), per connection.
+//! SASL (`AUTHENTICATE`), per connection: PLAIN (account and password) and
+//! EXTERNAL (the TLS client certificate's fingerprint, added with NickServ
+//! CERT ADD).
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -11,6 +13,10 @@ use crate::{LoginVia, Services};
 const CHUNK: usize = 400;
 /// More base64 than this is refused (`905`).
 const MAX_LEN: usize = 1600;
+/// The mechanisms, for `908` and the `sasl` cap's value.
+pub const MECHANISMS: &str = "PLAIN,EXTERNAL";
+/// The same with client certificates turned off (`max_certs = 0`).
+pub const MECHANISMS_NO_CERTS: &str = "PLAIN";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub enum Sasl {
@@ -18,11 +24,23 @@ pub enum Sasl {
     Idle,
     /// `AUTHENTICATE PLAIN` was accepted; collecting the base64 payload.
     Plain(String),
+    /// `AUTHENTICATE EXTERNAL` was accepted; collecting the (optional)
+    /// authorization identity.
+    External(String),
     /// The password is being checked (a job).
     Verifying,
 }
 
 impl Services {
+    /// The mechanisms offered: EXTERNAL only while client certificates are on.
+    pub(crate) fn mechanisms(&self) -> &'static str {
+        if self.certs_enabled() {
+            MECHANISMS
+        } else {
+            MECHANISMS_NO_CERTS
+        }
+    }
+
     pub(crate) fn authenticate(&mut self, ctx: &mut Ctx, session: SessionId, arg: &str) {
         let Some(user) = ctx.session_user(session) else {
             return;
@@ -45,29 +63,84 @@ impl Services {
                 if arg.eq_ignore_ascii_case("PLAIN") {
                     self.state(session).sasl = Sasl::Plain(String::new());
                     ctx.send(session, None, "AUTHENTICATE", ["+"]);
+                } else if arg.eq_ignore_ascii_case("EXTERNAL") && self.certs_enabled() {
+                    self.state(session).sasl = Sasl::External(String::new());
+                    ctx.send(session, None, "AUTHENTICATE", ["+"]);
                 } else {
                     ctx.numeric(
                         session,
                         RPL_SASLMECHS,
-                        ["PLAIN", "are available SASL mechanisms"],
+                        [self.mechanisms(), "are available SASL mechanisms"],
                     );
                     ctx.numeric(session, ERR_SASLFAIL, ["SASL authentication failed"]);
                 }
             }
-            Sasl::Plain(mut payload) => {
-                if arg != "+" {
-                    payload.push_str(arg);
-                }
-                if payload.len() > MAX_LEN {
-                    ctx.numeric(session, ERR_SASLTOOLONG, ["SASL message too long"]);
-                } else if arg.len() == CHUNK {
-                    self.state(session).sasl = Sasl::Plain(payload);
-                } else {
+            Sasl::Plain(payload) => {
+                if let Some(payload) = self.collect(ctx, session, payload, arg, Sasl::Plain) {
                     self.sasl_plain(ctx, session, user, &payload);
+                }
+            }
+            Sasl::External(payload) => {
+                if let Some(payload) = self.collect(ctx, session, payload, arg, Sasl::External) {
+                    self.sasl_external(ctx, session, user, &payload);
                 }
             }
             // Nothing more to say while the password is checked.
             Sasl::Verifying => self.state(session).sasl = Sasl::Verifying,
+        }
+    }
+
+    /// Add a chunk to the payload. The whole payload once a chunk shorter
+    /// than [`CHUNK`] (or `+`) ends it; `None` while more is to come (the
+    /// state is put back with `again`) or when it got too long (`905`).
+    fn collect(
+        &mut self,
+        ctx: &mut Ctx,
+        session: SessionId,
+        mut payload: String,
+        arg: &str,
+        again: fn(String) -> Sasl,
+    ) -> Option<String> {
+        if arg != "+" {
+            payload.push_str(arg);
+        }
+        if payload.len() > MAX_LEN {
+            ctx.numeric(session, ERR_SASLTOOLONG, ["SASL message too long"]);
+            None
+        } else if arg.len() == CHUNK {
+            self.state(session).sasl = again(payload);
+            None
+        } else {
+            Some(payload)
+        }
+    }
+
+    /// EXTERNAL: the account the connection's client certificate is on. An
+    /// authorization identity, if given, must name that account.
+    fn sasl_external(&mut self, ctx: &mut Ctx, session: SessionId, user: UserId, payload: &str) {
+        let authzid = if payload.is_empty() {
+            Some(String::new())
+        } else {
+            STANDARD
+                .decode(payload)
+                .ok()
+                .and_then(|raw| String::from_utf8(raw).ok())
+        };
+        let account = ctx
+            .session_certfp(session)
+            .and_then(|fp| self.accounts.by_cert(&fp))
+            .map(|a| a.name.clone());
+        match (authzid, account) {
+            (Some(authzid), Some(name))
+                if authzid.is_empty() || casefold(&authzid) == casefold(&name) =>
+            {
+                self.log_in(ctx, session, user, &name);
+                ctx.numeric(session, RPL_SASLSUCCESS, ["SASL authentication successful"]);
+            }
+            _ => {
+                ctx.numeric(session, ERR_SASLFAIL, ["SASL authentication failed"]);
+                self.fail(ctx, session);
+            }
         }
     }
 
