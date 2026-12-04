@@ -125,7 +125,7 @@ impl Value {
             }
             (FieldType::Enum(options), toml::Value::String(s)) => options
                 .iter()
-                .any(|o| o.value == s)
+                .any(|o| o.value == *s)
                 .then(|| Value::Str(s.clone())),
             (FieldType::StringList, toml::Value::Array(items)) => items
                 .iter()
@@ -309,7 +309,7 @@ impl Draft {
                     return message;
                 }
             }
-            (FieldType::Enum(options), Value::Str(s)) if !options.iter().any(|o| o.value == s) => {
+            (FieldType::Enum(options), Value::Str(s)) if !options.iter().any(|o| o.value == *s) => {
                 return Some("Choose one of the options.".into());
             }
             _ => {}

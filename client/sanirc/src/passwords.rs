@@ -246,6 +246,11 @@ impl PasswordStore {
         self.kind
     }
 
+    /// Where dialogs about passwords (and certificates) are shown.
+    pub fn dialogs(&self) -> Entity<DialogHost> {
+        self.dialogs.clone()
+    }
+
     /// `[secrets] store` as last read or written.
     pub fn setting(&self) -> Option<StoreKind> {
         self.setting
@@ -1102,15 +1107,30 @@ fn close_then(this: &WeakEntity<PasswordStore>, step: Option<Step>) -> Outcome {
     }
 }
 
-/// "3 passwords for 2 networks", "1 password for Libera.Chat".
+/// "3 passwords for 2 networks", "1 password for Libera.Chat", with
+/// ", 1 client certificate" after it when there are any.
 fn describe(entries: &[(String, SecretKind)]) -> String {
-    let mut networks: Vec<String> = entries.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let (certs, passwords): (Vec<_>, Vec<_>) = entries
+        .iter()
+        .partition(|(_, kind)| *kind == SecretKind::ClientCert);
+    let mut networks: Vec<String> = passwords.iter().map(|(n, _)| n.to_lowercase()).collect();
     networks.sort();
     networks.dedup();
-    match (entries.len(), networks.len()) {
+    let text = match (passwords.len(), networks.len()) {
+        (0, _) if !certs.is_empty() => String::new(),
         (0, _) => "No passwords".into(),
-        (1, _) => format!("1 password for {}", entries[0].0),
-        (n, 1) => format!("{n} passwords for {}", entries[0].0),
+        (1, _) => format!("1 password for {}", passwords[0].0),
+        (n, 1) => format!("{n} passwords for {}", passwords[0].0),
         (n, m) => format!("{n} passwords for {m} networks"),
+    };
+    let certs = match certs.len() {
+        0 => return text,
+        1 => "1 client certificate".to_string(),
+        n => format!("{n} client certificates"),
+    };
+    if text.is_empty() {
+        certs
+    } else {
+        format!("{text}, {certs}")
     }
 }

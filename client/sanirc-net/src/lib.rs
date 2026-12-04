@@ -7,6 +7,8 @@
 
 mod tls;
 
+pub use tls::ClientCert;
+
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -52,16 +54,20 @@ pub struct NetConfig {
     pub host: String,
     pub port: u16,
     pub tls: TlsMode,
+    /// Presented in the TLS handshake (CertFP, SASL EXTERNAL). Unused
+    /// without TLS.
+    pub client_cert: Option<ClientCert>,
 }
 
 impl NetConfig {
-    /// TLS on 6697 by default; plain TCP on 6667.
+    /// TLS on 6697 by default; plain TCP on 6667. No client certificate.
     pub fn new(host: impl Into<String>, port: Option<u16>, tls: TlsMode) -> Self {
         let default_port = if tls == TlsMode::Off { 6667 } else { 6697 };
         Self {
             host: host.into(),
             port: port.unwrap_or(default_port),
             tls,
+            client_cert: None,
         }
     }
 }
@@ -104,7 +110,7 @@ pub async fn connect(net: &NetConfig) -> io::Result<Transport> {
     let stream: Box<dyn Io> = match net.tls {
         TlsMode::Off => Box::new(tcp),
         mode => {
-            let config = tls::client_config(mode == TlsMode::Insecure)?;
+            let config = tls::client_config(mode == TlsMode::Insecure, net.client_cert.as_ref())?;
             let name = ServerName::try_from(net.host.clone())
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
             let connector = TlsConnector::from(Arc::new(config));

@@ -3,6 +3,7 @@
 //! See `docs/client/configuration/storage.md`. Everything here is plain data plus
 //! validation, so it can be tested without a UI.
 
+pub mod certs;
 mod channels;
 mod edit;
 mod encrypted;
@@ -22,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
+pub use certs::{CertEntry, CertKind, CertsFile};
 pub use channels::{ChannelEntry, ChannelsFile};
 pub use edit::{TomlDoc, edit_channels, edit_networks, edit_notify, edit_secrets, edit_settings};
 pub use encrypted::{EncryptedStore, KdfCost, NewKey, UnlockError};
@@ -163,6 +165,11 @@ impl Paths {
 
     pub fn channels(&self) -> PathBuf {
         self.config_dir.join("channels.toml")
+    }
+
+    /// The client certificate library (`certs`).
+    pub fn certs(&self) -> PathBuf {
+        self.config_dir.join("certs.toml")
     }
 
     /// Machine-managed state, as opposed to files the user edits.
@@ -334,9 +341,19 @@ pub struct Config {
     pub settings: SettingsFile,
     pub notify: NotifyFile,
     pub channels: ChannelsFile,
+    pub certs: CertsFile,
 }
 
 impl Config {
+    /// What the password store holds secrets for: the networks' names and
+    /// the generated client certificates' ids (for moving between stores).
+    pub fn secret_owners(&self) -> Vec<String> {
+        let networks = self.networks.networks.iter().map(|n| n.name.clone());
+        networks
+            .chain(self.certs.generated_ids().map(String::from))
+            .collect()
+    }
+
     /// Load all files. Broken files are reported and replaced by defaults in
     /// memory only; problems come back as messages for the user.
     pub fn load(paths: &Paths) -> (Self, Vec<String>, Vec<ConfigError>) {
@@ -408,6 +425,16 @@ impl Config {
                 ChannelsFile::default()
             }
         };
+        let certs = match load::<CertsFile>(&paths.certs()) {
+            Ok(l) => {
+                warnings.extend(l.warnings);
+                l.value
+            }
+            Err(e) => {
+                errors.push(e);
+                CertsFile::default()
+            }
+        };
         (
             Self {
                 networks,
@@ -415,6 +442,7 @@ impl Config {
                 settings,
                 notify,
                 channels,
+                certs,
             },
             warnings,
             errors,

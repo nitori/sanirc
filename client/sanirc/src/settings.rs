@@ -25,6 +25,7 @@ use sanirc_forms::Form;
 use crate::actions::{
     CloseSettings, FocusNextField, FocusPrevField, NextFormPage, PrevFormPage, SaveSettings,
 };
+use crate::certs::{CertsEvent, CertsPage};
 use crate::form::{FormEvent, FormView};
 use crate::passwords::{MoveResult, PasswordEvent, PasswordStore};
 use crate::theme;
@@ -52,6 +53,8 @@ pub enum Section {
     Privacy,
     /// Where passwords are kept (`[secrets]` in `settings.toml`).
     Passwords,
+    /// The client certificate library (`certs.toml`): a list, not a form.
+    Certificates,
     /// An existing network, by name.
     Network(String),
     NewNetwork,
@@ -84,15 +87,18 @@ pub struct SettingsPanel {
     _password_events: Subscription,
     forms: Forms,
     section: Section,
-    view: Entity<FormView>,
+    /// The section's form; none on the Certificates page.
+    view: Option<Entity<FormView>>,
+    /// The Certificates page, while it is shown.
+    certs: Option<Entity<CertsPage>>,
     _view_events: Subscription,
     prompt: Option<Prompt>,
     status: Option<Status>,
 }
 
-/// The settings forms, loaded once.
+/// The settings forms, loaded once. (The network editor's is built for each
+/// network: it lists the client certificates.)
 struct Forms {
-    network: Rc<Form>,
     identity: Rc<Form>,
     messages: Rc<Form>,
     logging: Rc<Form>,
@@ -122,29 +128,27 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let forms = Forms {
-            network: built_in(network_form()),
             identity: built_in(identity_form()),
             messages: built_in(messages_form()),
             logging: built_in(logging_form()),
             privacy: built_in(privacy_form()),
             passwords: built_in(passwords_form()),
         };
-        let (view, events) = Self::make_view(&section, &config, &passwords, &forms, window, cx);
         // Unlocking, locking or moving changes what the forms show: rebuild
         // the page unless it has unsaved edits.
         let password_events = cx.subscribe_in(
             &passwords,
             window,
             |this, _, _: &PasswordEvent, window, cx| {
-                if !this.view.read(cx).is_dirty() {
-                    let page = this.view.read(cx).page();
+                if !this.is_dirty(cx) {
+                    let page = this.page(cx);
                     this.show(this.section.clone(), window, cx);
-                    this.view.update(cx, |v, cx| v.show_page(page, window, cx));
+                    this.show_page(page, window, cx);
                 }
                 cx.notify();
             },
         );
-        Self {
+        let mut panel = Self {
             focus_handle: cx.focus_handle(),
             paths,
             config,
@@ -152,12 +156,49 @@ impl SettingsPanel {
             passwords,
             _password_events: password_events,
             forms,
-            section,
-            view,
-            _view_events: events,
+            section: section.clone(),
+            view: None,
+            certs: None,
+            _view_events: Subscription::new(|| {}),
             prompt: None,
             status: None,
+        };
+        panel.show(section, window, cx);
+        panel
+    }
+
+    /// Whether the form has unsaved changes (the Certificates page has none).
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.view.as_ref().is_some_and(|v| v.read(cx).is_dirty())
+    }
+
+    /// The form's tab.
+    fn page(&self, cx: &App) -> usize {
+        self.view.as_ref().map_or(0, |v| v.read(cx).page())
+    }
+
+    fn show_page(&self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.view {
+            view.update(cx, |v, cx| v.show_page(page, window, cx));
         }
+    }
+
+    /// The Certificates page, from the files on disk.
+    fn make_certs_page(&self, cx: &mut Context<Self>) -> (Entity<CertsPage>, Subscription) {
+        let (paths, nick) = (self.paths.clone(), self.default_nick.clone());
+        let passwords = self.passwords.clone();
+        let config = &self.config;
+        let page = cx.new(|_| CertsPage::new(paths, config, nick, passwords));
+        // Its changes are on disk already: reload, and tell the workspace.
+        let events = cx.subscribe(&page, |this, _, _: &CertsEvent, cx| {
+            if let Some(paths) = this.paths.clone() {
+                this.reload(&paths);
+            }
+            this.status = None;
+            cx.emit(SettingsEvent::Saved);
+            cx.notify();
+        });
+        (page, events)
     }
 
     /// Build the form for a section from the files on disk.
@@ -173,15 +214,16 @@ impl SettingsPanel {
         let secrets = store.secrets();
         let locked = store.is_locked();
         let Forms {
-            network: network_form,
             identity: identity_form,
             messages: messages_form,
             logging: logging_form,
             privacy: privacy_form,
             passwords: passwords_form,
         } = forms;
+        let network_form = built_in(network_form(&config.certs));
         let (form, draft) = match section {
-            Section::Identity => (
+            // Certificates has no form (`show` builds its page instead).
+            Section::Identity | Section::Certificates => (
                 identity_form.clone(),
                 identity_form.draft(identity_values(&config.networks.identity)),
             ),
@@ -238,24 +280,35 @@ impl SettingsPanel {
         });
         // Focus the first field once it exists.
         cx.on_next_frame(window, |this, window, cx| {
-            let handle = this.view.read(cx).initial_focus(cx);
-            window.focus(&handle);
+            if let Some(view) = &this.view {
+                let handle = view.read(cx).initial_focus(cx);
+                window.focus(&handle);
+            }
         });
         (view, events)
     }
 
     fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        let (view, events) = Self::make_view(
-            &section,
-            &self.config,
-            &self.passwords,
-            &self.forms,
-            window,
-            cx,
-        );
+        if section == Section::Certificates {
+            let (page, events) = self.make_certs_page(cx);
+            self.view = None;
+            self.certs = Some(page);
+            self._view_events = events;
+            window.focus(&self.focus_handle);
+        } else {
+            let (view, events) = Self::make_view(
+                &section,
+                &self.config,
+                &self.passwords,
+                &self.forms,
+                window,
+                cx,
+            );
+            self.view = Some(view);
+            self.certs = None;
+            self._view_events = events;
+        }
         self.section = section;
-        self.view = view;
-        self._view_events = events;
         self.prompt = None;
         cx.notify();
     }
@@ -272,7 +325,7 @@ impl SettingsPanel {
     }
 
     fn request(&mut self, after: After, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view.read(cx).is_dirty() {
+        if self.is_dirty(cx) {
             self.prompt = Some(Prompt::Unsaved(after));
             cx.notify();
         } else {
@@ -301,17 +354,13 @@ impl SettingsPanel {
 
     /// Network names must be unique; only the panel knows the others.
     fn check_name(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.section,
-            Section::Identity
-                | Section::Messages
-                | Section::Logging
-                | Section::Privacy
-                | Section::Passwords
-        ) {
+        let Some(view) = self.view.clone() else {
+            return;
+        };
+        if !matches!(self.section, Section::Network(_) | Section::NewNetwork) {
             return;
         }
-        let name = self.view.read(cx).draft().get("name").as_str().to_string();
+        let name = view.read(cx).draft().get("name").as_str().to_string();
         let original = self.original_name().map(str::to_lowercase);
         let others = self
             .config
@@ -321,8 +370,7 @@ impl SettingsPanel {
             .map(|n| n.name.as_str())
             .filter(|n| Some(n.to_lowercase()) != original);
         let problem = check_network_name(&name, others);
-        self.view
-            .update(cx, |v, cx| v.set_extra_error("name", problem, cx));
+        view.update(cx, |v, cx| v.set_extra_error("name", problem, cx));
     }
 
     /// Validate and write the current form. Returns whether it was saved.
@@ -335,19 +383,25 @@ impl SettingsPanel {
             cx.notify();
             return false;
         };
+        // The Certificates page saves as it goes.
+        let Some(view) = self.view.clone() else {
+            return true;
+        };
         self.check_name(cx);
-        if !self.view.read(cx).errors().is_empty() {
-            self.view.update(cx, |v, cx| v.show_errors(cx));
+        if !view.read(cx).errors().is_empty() {
+            view.update(cx, |v, cx| v.show_errors(cx));
             self.status = Some(Status::Error("Some fields need attention.".into()));
             cx.notify();
             return false;
         }
-        let mut draft = self.view.read(cx).draft().clone();
-        self.view.read(cx).form().apply_hidden_values(&mut draft);
+        let mut draft = view.read(cx).draft().clone();
+        view.read(cx).form().apply_hidden_values(&mut draft);
 
         // A network's (old, new) name, if this save renames it.
         let mut renamed = None;
         let result = match &self.section {
+            // No form, so nothing to save (returned above).
+            Section::Certificates => return true,
             Section::Identity => {
                 let old = self.config.networks.identity.clone();
                 let new = identity_entry(&draft);
@@ -452,9 +506,9 @@ impl SettingsPanel {
             Ok(section) => {
                 self.reload(&paths);
                 // The form is rebuilt from the saved files; stay on its tab.
-                let page = self.view.read(cx).page();
+                let page = view.read(cx).page();
                 self.show(section, window, cx);
-                self.view.update(cx, |v, cx| v.show_page(page, window, cx));
+                self.show_page(page, window, cx);
                 self.status = Some(Status::Ok("Saved.".into()));
                 if let Some((old, new)) = renamed {
                     cx.emit(SettingsEvent::NetworkRenamed { old, new });
@@ -530,13 +584,8 @@ impl SettingsPanel {
 
     /// Move the passwords to another store (Save on the Passwords page).
     fn start_move(&mut self, to: StoreKind, cx: &mut Context<Self>) {
-        let networks = self
-            .config
-            .networks
-            .networks
-            .iter()
-            .map(|n| n.name.clone())
-            .collect();
+        // The networks' passwords and the generated certificates.
+        let networks = self.config.secret_owners();
         let panel = cx.weak_entity();
         self.passwords.update(cx, |p, cx| {
             p.move_to(
@@ -640,6 +689,7 @@ impl SettingsPanel {
             .child(self.nav_item("nav-logging", "Logging", Section::Logging, cx))
             .child(self.nav_item("nav-privacy", "Privacy", Section::Privacy, cx))
             .child(self.nav_item("nav-passwords", "Passwords", Section::Passwords, cx))
+            .child(self.nav_item("nav-certs", "Certificates", Section::Certificates, cx))
             .child(heading("NETWORKS"))
             .children(networks.into_iter().enumerate().map(|(i, name)| {
                 self.nav_item(
@@ -738,7 +788,7 @@ impl SettingsPanel {
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dirty = self.view.read(cx).is_dirty();
+        let dirty = self.is_dirty(cx);
         let status = self.status.as_ref().map(|s| match s {
             Status::Ok(t) => div().text_color(theme::dim()).child(t.clone()),
             Status::Error(t) => div().text_color(theme::error()).child(t.clone()),
@@ -755,7 +805,9 @@ impl SettingsPanel {
                 ui::button("settings-revert", "Revert")
                     .disabled(!dirty)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.view.update(cx, |v, cx| v.revert(cx));
+                        if let Some(view) = &this.view {
+                            view.update(cx, |v, cx| v.revert(cx));
+                        }
                         this.status = None;
                     })),
             )
@@ -839,6 +891,7 @@ impl SettingsPanel {
             Section::Logging => "Logging".into(),
             Section::Privacy => "Privacy".into(),
             Section::Passwords => "Passwords".into(),
+            Section::Certificates => "Client certificates".into(),
             Section::Network(name) => name.clone(),
             Section::NewNetwork => "New network".into(),
         }
@@ -866,10 +919,14 @@ impl Render for SettingsPanel {
             .on_action(cx.listener(|_, _: &FocusNextField, window, _| window.focus_next()))
             .on_action(cx.listener(|_, _: &FocusPrevField, window, _| window.focus_prev()))
             .on_action(cx.listener(|this, _: &NextFormPage, window, cx| {
-                this.view.update(cx, |v, cx| v.cycle_page(1, window, cx))
+                if let Some(view) = &this.view {
+                    view.update(cx, |v, cx| v.cycle_page(1, window, cx))
+                }
             }))
             .on_action(cx.listener(|this, _: &PrevFormPage, window, cx| {
-                this.view.update(cx, |v, cx| v.cycle_page(-1, window, cx))
+                if let Some(view) = &this.view {
+                    view.update(cx, |v, cx| v.cycle_page(-1, window, cx))
+                }
             }))
             .size_full()
             .flex()
@@ -903,8 +960,15 @@ impl Render for SettingsPanel {
                             .child(ui::page_title(self.title()))
                             .children(self.render_password_strip(cx))
                             // The form scrolls itself, below its tabs.
-                            .child(div().flex_1().min_h_0().child(self.view.clone()))
-                            .child(self.render_footer(cx)),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .children(self.view.clone())
+                                    .children(self.certs.clone()),
+                            )
+                            // The Certificates page saves as it goes.
+                            .when(self.view.is_some(), |d| d.child(self.render_footer(cx))),
                     ),
             )
     }

@@ -3,7 +3,9 @@
 //! (`docs/client/configuration/storage.md#secrets`).
 //!
 //! Keyring entries are keyed `sanirc` / `<network>/<kind>`, with the network
-//! name in lowercase so a change of case doesn't lose them.
+//! name in lowercase so a change of case doesn't lose them. Generated client
+//! certificates are kept the same way, under their id instead of a network
+//! name (`<id>/pem`).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,20 +15,27 @@ use crate::edit::edit_secrets;
 use crate::secrets::SecretsFile;
 use crate::{Paths, load};
 
-/// Which password of a network.
+/// Which secret: a password of a network, or a generated client certificate
+/// (its PEM, certificate and private key), stored under the certificate's id
+/// where the others take a network name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SecretKind {
     SaslPassword,
     ServerPassword,
     /// The IRC operator login's password (`OPER`).
     OperPassword,
+    /// A generated client certificate, under its id (`certs.toml`).
+    ClientCert,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 3] = [
+    /// Every kind. Looking one up under a name it isn't stored for finds
+    /// nothing, so lists of names may mix networks and certificate ids.
+    pub const ALL: [SecretKind; 4] = [
         SecretKind::SaslPassword,
         SecretKind::ServerPassword,
         SecretKind::OperPassword,
+        SecretKind::ClientCert,
     ];
 
     /// The key in `secrets.toml` and the last part of the keyring entry name.
@@ -35,6 +44,16 @@ impl SecretKind {
             SecretKind::SaslPassword => "sasl_password",
             SecretKind::ServerPassword => "server_password",
             SecretKind::OperPassword => "oper_password",
+            SecretKind::ClientCert => "pem",
+        }
+    }
+
+    /// The table in `secrets.toml` the secret lives in: `network` (keyed by
+    /// network name) or `cert` (keyed by certificate id).
+    pub fn table(self) -> &'static str {
+        match self {
+            SecretKind::ClientCert => "cert",
+            _ => "network",
         }
     }
 
@@ -45,6 +64,7 @@ impl SecretKind {
             SecretKind::SaslPassword => "account password",
             SecretKind::ServerPassword => "server password",
             SecretKind::OperPassword => "operator password",
+            SecretKind::ClientCert => "client certificate",
         }
     }
 }
@@ -437,6 +457,22 @@ mod tests {
             again.get("libera", SASL).unwrap().as_deref(),
             Some("hunter2")
         );
+        // A client certificate goes in its own table, keyed by its id.
+        let pem = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n";
+        again.set("0123abcd", SecretKind::ClientCert, pem).unwrap();
+        let text = std::fs::read_to_string(paths.secrets()).unwrap();
+        assert!(text.contains("[cert.0123abcd]"), "{text}");
+        let again = PlainStore::open(&paths).unwrap();
+        assert_eq!(
+            again
+                .get("0123abcd", SecretKind::ClientCert)
+                .unwrap()
+                .as_deref(),
+            Some(pem)
+        );
+        assert_eq!(again.get("0123abcd", SASL).unwrap(), None);
+        assert_eq!(again.entries().unwrap().len(), 2);
+        again.delete("0123abcd", SecretKind::ClientCert).unwrap();
         again.delete("LIBERA", SASL).unwrap();
         again.discard_if_empty().unwrap();
         assert!(!paths.secrets().exists());

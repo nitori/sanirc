@@ -18,10 +18,11 @@ use sanirc_client::{ClientCommand, Connection, CtcpConfig, Event, Typing};
 use sanirc_config::{
     BanType, CHAT_KEEP_DAYS, CHAT_MAX_SIZE, CTCP_FLOOD_COUNT, CTCP_FLOOD_SECONDS, Config,
     JoinPartMode, Layout, NetworkEntry, NetworkSession, Pane, Paths, PortableError, RAW_KEEP_DAYS,
-    RAW_MAX_SIZE, Server, Session, StsPolicies, VersionReply, edit_channels, edit_networks,
+    RAW_MAX_SIZE, Secrets, Server, Session, StsPolicies, VersionReply, certs, edit_channels,
+    edit_networks,
 };
 use sanirc_log::{HistoryRow, LogConfig, Logger, Record, Rotation, chat_line, renamed_from_line};
-use sanirc_net::{TlsMode, TransportEvent};
+use sanirc_net::{ClientCert, TlsMode, TransportEvent};
 use sanirc_text::{Inline, RichText, Style, Templates, TextEvent, passes, runs};
 
 use crate::actions::*;
@@ -118,6 +119,10 @@ const COMMANDS: &[&str] = &[
     "whois",
 ];
 const HISTORY_MAX: usize = 500;
+
+/// Server → Add certificate to account: NickServ takes the fingerprint of
+/// the certificate this connection presented.
+const ADD_CERT: &str = "/msg NickServ CERT ADD";
 /// Pastes with at least this many lines ask before sending.
 const PASTE_CONFIRM_LINES: usize = 3;
 /// Height of the buffer title row and the user count above the user list.
@@ -742,13 +747,10 @@ impl Workspace {
     }
 
     /// The configured networks' names.
+    /// Whose secrets the password store holds: the networks and the
+    /// generated client certificates.
     fn network_names(&self) -> Vec<String> {
-        self.config
-            .networks
-            .networks
-            .iter()
-            .map(|n| n.name.clone())
-            .collect()
+        self.config.secret_owners()
     }
 
     /// While the passwords are locked, a network whose login needs one waits:
@@ -793,26 +795,48 @@ impl Workspace {
     /// Connection settings for a configured network; `None` if there is none by that name.
     fn spec_for(&self, name: &str, cx: &App) -> Option<Result<NetworkSpec, String>> {
         let entry = self.config.networks.find(name)?;
-        let client = entry.connection_config(
-            &self.config.networks.identity,
-            &self.passwords.read(cx).secrets(),
-            &self.default_nick,
-        );
-        Some(client.map(|mut client| {
+        let secrets = self.passwords.read(cx).secrets();
+        let client =
+            entry.connection_config(&self.config.networks.identity, &secrets, &self.default_nick);
+        let client_cert = self.client_cert_for(entry, &secrets);
+        Some(client.and_then(|mut client| {
             client.notify = self.config.notify.nicks_for(Some(&entry.name));
             client.ctcp = self.ctcp_config();
-            NetworkSpec {
+            Ok(NetworkSpec {
                 name: Some(entry.name.clone()),
                 servers: entry.servers.clone(),
                 accept_invalid_cert: entry.accept_invalid_cert,
+                client_cert: client_cert?,
                 client,
                 reconnect: entry.reconnect,
                 log: entry.log,
                 restore_session: entry.restore_session,
                 log_folder: entry.log_folder.clone(),
                 connect_commands: entry.connect_commands.clone(),
-            }
+            })
         }))
+    }
+
+    /// The network's client certificate, read from the password store or its
+    /// file and checked (the key must belong to the certificate).
+    fn client_cert_for(
+        &self,
+        entry: &NetworkEntry,
+        secrets: &Secrets,
+    ) -> Result<Option<ClientCert>, String> {
+        let Some(id) = &entry.client_cert else {
+            return Ok(None);
+        };
+        let cert = self.config.certs.find(id).ok_or_else(|| {
+            format!(
+                "{}: its client certificate is no longer in Settings → Certificates",
+                entry.name
+            )
+        })?;
+        let pem = certs::load_pem(cert, secrets).map_err(|e| format!("{}: {e}", entry.name))?;
+        ClientCert::from_pem(&pem)
+            .map(Some)
+            .map_err(|e| format!("{}: client certificate {}: {e}", entry.name, cert.name))
     }
 
     fn adhoc_spec(&self, host: String, port: Option<u16>, tls: TlsMode) -> NetworkSpec {
@@ -828,6 +852,7 @@ impl Workspace {
                 tls: tls != TlsMode::Off,
             }],
             accept_invalid_cert: tls == TlsMode::Insecure,
+            client_cert: None,
             client,
             reconnect: true,
             log: true,
@@ -4535,6 +4560,8 @@ impl Workspace {
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::action("Become operator", run("/oper".into()))
                         .disabled(!net.is_some_and(Network::can_oper)),
+                    MenuItem::action("Add certificate to account", run(ADD_CERT.into()))
+                        .disabled(!net.is_some_and(Network::can_add_cert)),
                 ];
                 if let Some(ni) = self.current_net().filter(|_| online) {
                     items.push(MenuItem::separator());
@@ -4688,6 +4715,8 @@ impl Workspace {
                     MenuItem::action("Capabilities", run("/caps".into())).disabled(!online),
                     MenuItem::action("Become operator", run("/oper".into()))
                         .disabled(!net.can_oper()),
+                    MenuItem::action("Add certificate to account", run(ADD_CERT.into()))
+                        .disabled(!net.can_add_cert()),
                 ];
                 if online {
                     items.push(MenuItem::separator());

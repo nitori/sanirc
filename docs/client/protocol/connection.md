@@ -15,7 +15,27 @@ liveness, reconnection, rate limiting and character encoding. Registration and l
 | Bind to local address | P2 | Choose the source address or interface for outgoing connections (setting `net.bind_host`). |
 | Accept invalid certificate | P1 | A per-network opt-in. The connection view must clearly show that it is unverified. Show certificate details (subject, issuer, fingerprint, validity) when validation fails. |
 | Certificate pinning by fingerprint | P2 | Lets a user trust a self-signed server certificate without disabling validation entirely. |
-| Client certificates (CertFP) | P1 | A per-network client cert and key, used for SASL EXTERNAL or NickServ CertFP. The client should be able to **generate** a self-signed cert, **import** one, show its fingerprint, and delete it. |
+| Client certificates (CertFP) | P1 | Used for SASL EXTERNAL or NickServ CertFP, sent in the TLS handshake (never on plain TCP). **Done**, as an app-wide library that networks pick from (`client_cert` = a library id); see below. |
+
+### Client certificates
+
+Settings → Certificates lists the library (`certs.toml`): each entry's name, kind, fingerprint (SHA-256 of
+the DER certificate, shown as `AA:BB:…`, copied as the lowercase hex servers use) and the networks using it.
+
+- **Generate…** asks for a name (default: the nick) and makes an ECDSA P-256 key with a self-signed
+  certificate (CN = the name). The PEM (certificate and key) goes into the password store in use, like a
+  password (`SecretKind::ClientCert`, keyed by the entry's id), and moves with it between stores. A locked
+  store is unlocked first.
+- **Add file…** picks a PEM file holding the certificate and its key. It stays where it is and is read at
+  each connect; the key must match the certificate.
+- **Rename** changes only the shown name. **Delete** is refused while a network uses the certificate; for a
+  generated one it deletes the key from the password store (servers won't recognise it again), for a file it
+  only removes the entry.
+- Changes take effect at once (the page has no Save).
+
+Each network picks one (or none) on its Login tab. At connect the PEM is loaded and checked; a missing
+entry, file or stored key is reported like a missing password, and a network with a certificate waits for
+the password store to be unlocked.
 
 ## Strict Transport Security (STS)
 

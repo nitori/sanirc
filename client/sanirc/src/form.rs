@@ -338,7 +338,7 @@ impl FormView {
                     field: field.to_string(),
                     value: o.value.to_string(),
                 };
-                MenuItem::action(o.label, action).checked(o.value == current)
+                MenuItem::action(o.label.to_string(), action).checked(o.value == current)
             })
             .collect();
         let selected = options.iter().position(|o| o.value == current);
@@ -648,13 +648,16 @@ impl FormView {
         let options = def.ty.enum_options().unwrap_or_default();
         ui::radio_group(options.iter().map(|o| {
             let k = key.clone();
-            let value = o.value;
+            let value = o.value.to_string();
             let id = key.id(&format!("radio-{value}"));
-            ui::choice(id, ui::radio(o.value == current), Some(o.label.into())).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_value(&k, Value::str(value), cx);
-                }),
+            ui::choice(
+                id,
+                ui::radio(o.value == current),
+                Some(o.label.to_string().into()),
             )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.set_value(&k, Value::str(&value), cx);
+            }))
         }))
         .into_any_element()
     }

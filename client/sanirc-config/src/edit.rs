@@ -228,39 +228,41 @@ impl TomlDoc {
 
     // -------------------------------------------------------- secrets.toml
 
-    /// Set (`Some`) or remove (`None`) a password in `[network."<name>"]`.
+    /// Set (`Some`) or remove (`None`) a password in `[network."<name>"]`,
+    /// or a client certificate in `[cert."<id>"]` (see [`SecretKind::table`]).
     pub fn set_secret(
         &mut self,
-        network: &str,
+        owner: &str,
         kind: SecretKind,
         value: Option<&str>,
     ) -> Result<(), String> {
-        let networks = self
+        let name = kind.table();
+        let owners = self
             .0
-            .entry("network")
+            .entry(name)
             .or_insert(Item::Table(Table::new()))
             .as_table_like_mut()
-            .ok_or("`network` is not a table")?;
-        // Network names match case-insensitively.
-        let key = networks
+            .ok_or_else(|| format!("`{name}` is not a table"))?;
+        // Names match case-insensitively.
+        let key = owners
             .iter()
             .map(|(k, _)| k.to_string())
-            .find(|k| k.eq_ignore_ascii_case(network));
+            .find(|k| k.eq_ignore_ascii_case(owner));
         let key = match (key, value) {
             (Some(k), _) => k,
             (None, None) => return Ok(()),
             (None, Some(_)) => {
-                networks.insert(network, Item::Table(Table::new()));
-                network.to_string()
+                owners.insert(owner, Item::Table(Table::new()));
+                owner.to_string()
             }
         };
-        let table = networks
+        let table = owners
             .get_mut(&key)
             .and_then(Item::as_table_like_mut)
-            .ok_or_else(|| format!("`network.{key}` is not a table"))?;
+            .ok_or_else(|| format!("`{name}.{key}` is not a table"))?;
         set(table, kind.key(), value.map(Value::from));
         if table.is_empty() {
-            networks.remove(&key);
+            owners.remove(&key);
         }
         Ok(())
     }
@@ -395,6 +397,9 @@ fn write_network(t: &mut Table, before: Option<&NetworkEntry>, n: &NetworkEntry)
     }
     if changed!(oper_name) {
         set(t, "oper_name", opt_str(&n.oper_name));
+    }
+    if changed!(client_cert) {
+        set(t, "client_cert", opt_str(&n.client_cert));
     }
     if changed!(autojoin) {
         let v =

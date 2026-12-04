@@ -41,3 +41,39 @@ E: Mode #c +k secret
 closed connection reset by peer
 E: Disconnected connection reset by peer rejoin=#a:k1,#b,#c:secret
 E!
+
+# SASL EXTERNAL: the client certificate sent in the TLS handshake is the
+# credential, so the response is empty.
+config nick=alice sasl=external throttle=off
+connect
+C*
+S: :srv CAP * LS :sasl=PLAIN,EXTERNAL
+C: CAP REQ sasl
+S: :srv CAP alice ACK sasl
+E: Caps sasl
+C: AUTHENTICATE EXTERNAL
+C!
+S: AUTHENTICATE +
+C: AUTHENTICATE +
+C!
+S: :srv 900 alice alice!alice@host alice :You are now logged in as alice
+S: :srv 903 alice :SASL authentication successful
+E: SaslSucceeded
+C: CAP END
+C!
+
+# An unknown certificate with SASL required: quit.
+config nick=alice sasl=external sasl_required=true throttle=off
+connect
+C*
+S: :srv CAP * LS :sasl=PLAIN,EXTERNAL
+C: CAP REQ sasl
+S: :srv CAP alice ACK sasl
+E: Caps sasl
+C: AUTHENTICATE EXTERNAL
+S: AUTHENTICATE +
+C: AUTHENTICATE +
+S: :srv 904 alice :SASL authentication failed
+E: SaslFailed SASL authentication failed
+C: QUIT :SASL authentication failed: SASL authentication failed
+C!

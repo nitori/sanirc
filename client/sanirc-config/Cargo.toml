@@ -14,6 +14,11 @@ dirs = "7.0.0"
 encoding_rs = "0.8.44"
 getrandom = "0.4.3"
 keyring = "4.2.0"
+# Client certificates: generating them (ECDSA P-256), their SHA-256
+# fingerprints, reading PEM. All on ring, like the TLS driver.
+rcgen = "0.14.10"
+ring = "0.17.14"
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
 sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
 sanirc-forms = { version = "0.1.0", path = "../sanirc-forms" }
 serde = { version = "1.0.229", features = ["derive"] }

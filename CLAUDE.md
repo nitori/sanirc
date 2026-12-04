@@ -57,12 +57,12 @@ The design docs are the spec.
 | Crate | Role |
 |---|---|
 | `sanirc-client` | Sans-IO client state machine (`Connection`): registration, CAP, SASL, throttle, channel and user state, events. |
-| `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring), timers. |
+| `sanirc-net` | Executor-agnostic async driver for a `Connection`: TCP, TLS (rustls with ring, optional client certificate via `ClientCert`), timers. |
 | `sanirc-forms` | The form engine: contracts (fields, types, constraints), TOML layouts, validation, drafts. No IRC, files or UI. |
 | `sanirc-log` | Writing logs and history on a background thread: chat logs and the raw log (size/daily rotation, gzip, retention), the SQLite history for replay, filesystem-safe names. |
-| `sanirc-config` | User configuration files (networks, settings, per-channel options in `channels.toml`, secrets, STS, window and session state): loading, validation, comment-preserving writes, portable mode (`portable.txt` beside the exe), the password stores (OS keyring, encrypted file with argon2id + XChaCha20-Poly1305, plain file) and moving between them, and the settings forms' contracts and built-in layouts (`forms/`). |
+| `sanirc-config` | User configuration files (networks, settings, per-channel options in `channels.toml`, secrets, STS, window and session state): loading, validation, comment-preserving writes, portable mode (`portable.txt` beside the exe), the password stores (OS keyring, encrypted file with argon2id + XChaCha20-Poly1305, plain file) and moving between them, the client certificate library (`certs.toml`; generating with rcgen, generated PEMs kept in the password store, files by path), and the settings forms' contracts and built-in layouts (`forms/`). |
 | `sanirc-text` | Rich text for displayed lines: `RichText` and its entities, link and nick detection, text events and templates, the summary of a collapsed run of joins and parts (`runs`). |
-| `sanirc-cli` | Headless test client for trying the stack against a real server. |
+| `sanirc-cli` | Headless test client for trying the stack against a real server (`--cert <pem>` sends a client certificate, `--external` logs in with SASL EXTERNAL). |
 | `sanirc` | The GPUI desktop app. |
 
 Main modules in the GUI app (`client/sanirc/src/`):
@@ -76,6 +76,7 @@ Main modules in the GUI app (`client/sanirc/src/`):
 | `replay.rs` | Stored raw history lines → buffer lines (and their chat log text); GPUI-free |
 | `settings.rs` | The settings overlay: sections, save/revert, writing config and passwords |
 | `passwords.rs` | The password store in use (keyring, encrypted file, plain file): unlocking, the master password, moving passwords between stores, leftovers |
+| `certs.rs` | Settings → Certificates: the client certificate library (generate, add a file, copy the fingerprint, rename, delete) |
 | `dialog.rs` | Modal dialogs: queued, buttons, masked fields, busy and error states |
 | `form.rs` | Renders any form (contract + layout) and edits its draft |
 | `ui.rs` | Shared components (buttons, text boxes, fields, fieldsets, banners, …) and the spacing and text-size tokens; spec in `docs/client/ui/components.md` |
@@ -99,9 +100,9 @@ in the portable zips.
 | Crate | Role |
 |---|---|
 | `sanircd-core` | Sans-IO server (`Server`): users and sessions (separate), nicks, channels, the command, rank and mode tables, events rendered per session (`Core::deliver`), the capability registry and CAP negotiation, the module API (`Module` hooks, `Ctx`, pseudo-users, jobs), operators (OPER, KILL, WALLOPS, REHASH through a reloader the binary gives, DIE, channel override, server notices), connect modes and host cloaking (`cloak`, `refresh_host`), host name lookups through the driver, argon2 passwords (`password`), replies, timers. Tested with scripts in `tests/fixtures/*.irc`; load benchmark in `examples/load.rs`. |
-| `sanircd-net` | Tokio driver: plaintext and TLS listeners (rustls, ring; PEM certificate files), one task per connection (TLS handshake, framing, UTF-8 check, length limits, fakelag, send queue), the core task, jobs on the blocking pool, host name lookups (hickory-resolver, confirmed forward), shutdown. |
+| `sanircd-net` | Tokio driver: plaintext and TLS listeners (rustls, ring; PEM certificate files; client certificates requested, any accepted, fingerprint handed to the core), one task per connection (TLS handshake, framing, UTF-8 check, length limits, fakelag, send queue), the core task, jobs on the blocking pool, host name lookups (hickory-resolver, confirmed forward), shutdown. |
 | `sanircd-store` | Durable state for services (accounts, registered channels, access lists, bans) and K-lines: SQLite on a writer thread (group commit), a snapshot loaded before listening, confirmed writes called from jobs. |
-| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SET CLOAK, SASL PLAIN, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), passwords hashed with the core's `password` module. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
+| `sanircd-services` | Native services as one `Module`: NickServ (REGISTER/IDENTIFY/…, SET CLOAK, CERT ADD/DEL/LIST for client certificate fingerprints, SASL PLAIN and EXTERNAL, the IRCv3 `REGISTER` command, nick protection), ChanServ (REGISTER, ACCESS, SET FOUNDER, DROP; ranks from the access list on join and login; saved topic, modes and bans), passwords hashed with the core's `password` module. Fixtures run through the core's harness (`sanircd-core` feature `testing`). |
 | `sanircd-config` | `sanircd.toml`: settings with defaults, strict parsing (unknown keys are errors, with line numbers), MOTD from a file or inline text, paths relative to the file. |
 | `sanircd` | The server binary: reads `sanircd.toml` from the working directory (or `--config`; see `sanircd.example.toml`), flags override single settings (`--listen`, `--tls-listen`, `--tls-cert`, `--tls-key`, `--db`, …), logging to stderr (`--log-level`, `$SANIRCD_LOG`, `[log] level`), Ctrl-C shuts down. `--hash-password` makes an `[[oper]]` password hash. |
 

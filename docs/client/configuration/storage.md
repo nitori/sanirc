@@ -76,7 +76,7 @@ The format is **TOML** for everything the user might edit by hand.
 | `state/session.toml` | Channels and queries open at exit, per network; reopened (channels rejoined) with their history when `buffers.restore_session` is on for that network. Written on exit. Machine-managed. | P1 |
 | `state/session.toml` (more) | Buffer order, drafts | P2 |
 | `forms/<id>.toml` | Optional overrides of built-in [form layouts](forms.md). Delete one to restore the default. Broken overrides are moved aside as `*.bak-<timestamp>` on "restore default". | P2 |
-| `certs/<network>.pem` | Client certificates and keys (mode 0600) | P1 |
+| `certs.toml` | The client certificate library: per entry an `id` (the first 16 hex digits of the fingerprint), `name`, `kind` (`generated` or `file`), `path` (files only) and `fingerprint`. No secrets: a generated certificate's PEM is in the password store (`[cert.<id>] pem` in `secrets.toml`, `<id>/pem` in the keyring); a file stays where it is. Written whole by the Certificates page. **Done.** | P1 |
 | `plugins/` | Plugin files and their data dirs | P2 |
 | `sounds/` | User sound files | P2 |
 | `logs/` | App log; per network a folder with its raw log, chat logs and SQLite history for replay ([logging](../features/logging.md)) | P1 |
@@ -110,9 +110,14 @@ stores**, chosen on the Passwords page of the settings ([settings](settings.md#p
   `settings.toml`, so the store never changes by itself later (e.g. when a keyring stops being available).
 - **Only the active store is read.** Passwords found in another store are [leftovers](#leftovers).
 - **The keyring cannot list its entries.** Wherever all passwords are needed (moving, leftovers), the client
-  looks up every configured network × every password kind. Deleting a network deletes its passwords.
+  looks up every configured network and every generated client certificate × every kind. Deleting a network
+  deletes its passwords.
 - An unavailable keyring (no Secret Service running, for example) can't be chosen; the settings say why.
-- Client private keys are stored as files with restrictive permissions. Keyring storage is P2.
+- **Generated client certificates** (PEM: certificate and private key) are stored like passwords, keyed by
+  their library id: `[cert.<id>] pem` in `secrets.toml` (and the encrypted file), `<id>/pem` in the keyring.
+  A P-256 PEM (about 800 bytes) fits the Windows Credential Manager's limit. They move between stores and
+  count as leftovers like passwords; a network with a client certificate waits while the store is locked.
+  Certificates added from a file stay in that file (see [connection](../protocol/connection.md#client-certificates)).
 
 ### Unlocking
 
@@ -121,7 +126,7 @@ stores**, chosen on the Passwords page of the settings ([settings](settings.md#p
 - A wrong password keeps the dialog open with an error; each further wrong attempt waits a little longer before
   the next one is checked.
 - **Skip** starts the client **locked**. Networks whose login needs a password (by their login method in
-  `networks.toml`) don't connect; their server buffer says they are waiting for the passwords to be unlocked,
+  `networks.toml`), with an operator login or with a client certificate don't connect; their server buffer says they are waiting for the passwords to be unlocked,
   and they connect once that happens. Networks without passwords connect as usual. Connecting a waiting network
   by hand asks for the master password.
 - The Passwords page unlocks, locks ("Lock now") and changes the master password.

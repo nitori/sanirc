@@ -19,6 +19,9 @@ pub struct SecretsFile {
     /// Keyed by network name.
     #[serde(default)]
     pub network: BTreeMap<String, NetworkSecrets>,
+    /// Generated client certificates, keyed by id (`certs.toml`).
+    #[serde(default)]
+    pub cert: BTreeMap<String, CertSecrets>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -26,6 +29,12 @@ pub struct NetworkSecrets {
     pub server_password: Option<String>,
     pub sasl_password: Option<String>,
     pub oper_password: Option<String>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+pub struct CertSecrets {
+    /// The certificate and its private key, PEM.
+    pub pem: Option<String>,
 }
 
 impl SecretsFile {
@@ -37,20 +46,26 @@ impl SecretsFile {
             .map(|(_, v)| v)
     }
 
-    pub fn get(&self, network: &str, kind: SecretKind) -> Option<&str> {
-        let s = self.network(network)?;
-        match kind {
-            SecretKind::SaslPassword => s.sasl_password.as_deref(),
-            SecretKind::ServerPassword => s.server_password.as_deref(),
-            SecretKind::OperPassword => s.oper_password.as_deref(),
-        }
-        .filter(|pw| !pw.is_empty())
+    /// `owner`: the network, or for a client certificate its id.
+    pub fn get(&self, owner: &str, kind: SecretKind) -> Option<&str> {
+        let value = match kind {
+            SecretKind::ClientCert => self
+                .cert
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(owner))
+                .and_then(|(_, c)| c.pem.as_deref()),
+            SecretKind::SaslPassword => self.network(owner)?.sasl_password.as_deref(),
+            SecretKind::ServerPassword => self.network(owner)?.server_password.as_deref(),
+            SecretKind::OperPassword => self.network(owner)?.oper_password.as_deref(),
+        };
+        value.filter(|v| !v.is_empty())
     }
 
-    /// Every stored password, by network (as written) and kind.
+    /// Every stored secret, by owner (as written) and kind.
     pub fn entries(&self) -> Vec<(String, SecretKind)> {
         self.network
             .keys()
+            .chain(self.cert.keys())
             .flat_map(|name| {
                 SecretKind::ALL
                     .into_iter()
@@ -64,7 +79,15 @@ impl SecretsFile {
 // Never print secrets, not even in debug output.
 impl fmt::Debug for SecretsFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_set().entries(self.network.keys()).finish()
+        f.debug_set()
+            .entries(self.network.keys().chain(self.cert.keys()))
+            .finish()
+    }
+}
+
+impl fmt::Debug for CertSecrets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CertSecrets")
     }
 }
 

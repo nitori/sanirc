@@ -8,6 +8,7 @@
 mod actions;
 mod banmask;
 mod buffer;
+mod certs;
 mod dialog;
 mod form;
 mod input;

@@ -3,9 +3,11 @@
 //! (`docs/client/configuration/forms.md`).
 
 use sanirc_forms::{
-    Condition, Constraint, Contract, Draft, FieldDef, Finding, Form, Record, SecretEdit, Value,
+    Condition, Constraint, Contract, Draft, EnumOption, FieldDef, Finding, Form, Record,
+    SecretEdit, Value,
 };
 
+use crate::certs::CertsFile;
 use crate::networks::{AutoJoin, Identity, Login, NetworkEntry, Server};
 use crate::secret_store::{SecretKind, SecretStore, Secrets};
 use crate::settings::{
@@ -58,7 +60,9 @@ fn encoding_label(v: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn network_contract() -> Contract {
+/// The network editor's fields. `certs`: the client certificates to choose
+/// from.
+pub fn network_contract(certs: &CertsFile) -> Contract {
     use Constraint::{Custom, MaxLen, NonEmpty, NonEmptyWhen};
     let login_is = |name: &str| NonEmptyWhen(Condition::equals("login", name));
     let logins: Vec<(&'static str, &'static str)> = Login::ALL
@@ -68,10 +72,19 @@ pub fn network_contract() -> Contract {
                 Login::None => "None",
                 Login::ServerPassword => "Server password (PASS)",
                 Login::SaslPlain => "SASL PLAIN (account and password)",
+                Login::SaslExternal => "SASL EXTERNAL (client certificate)",
                 Login::NickServ => "NickServ (IDENTIFY after connecting)",
             };
             (l.name(), label)
         })
+        .collect();
+    let cert_choices: Vec<EnumOption> = std::iter::once(EnumOption::new("", "None"))
+        .chain(
+            certs
+                .cert
+                .iter()
+                .map(|c| EnumOption::new(c.id.clone(), c.name.clone())),
+        )
         .collect();
     Contract::new(
         NETWORK_FORM,
@@ -108,6 +121,9 @@ pub fn network_contract() -> Contract {
                 values: vec!["sasl-plain".into(), "nickserv".into()],
             })),
             FieldDef::bool("sasl_required", false),
+            FieldDef::choice("client_cert", cert_choices)
+                .describe("Presented over TLS; SASL EXTERNAL logs in with it.")
+                .constraint(login_is("sasl-external")),
             FieldDef::secret("server_password").constraint(login_is("server-password")),
             FieldDef::records(
                 "autojoin",
@@ -229,9 +245,9 @@ const JOINPART_CHOICES: [(&str, &str); 4] = [
     ("hide", "Hide them"),
 ];
 
-/// The network editor with its built-in layout.
-pub fn network_form() -> Result<Form, Vec<Finding>> {
-    Form::load(network_contract(), NETWORK_LAYOUT)
+/// The network editor with its built-in layout, offering `certs`.
+pub fn network_form(certs: &CertsFile) -> Result<Form, Vec<Finding>> {
+    Form::load(network_contract(certs), NETWORK_LAYOUT)
 }
 
 /// The global identity form with its built-in layout.
@@ -557,6 +573,7 @@ pub fn network_values(entry: &NetworkEntry, secrets: &Secrets) -> Vec<(String, V
         ("sasl_username", opt_str(&entry.sasl_username)),
         ("sasl_password", stored(SecretKind::SaslPassword)),
         ("sasl_required", Value::Bool(entry.sasl_required)),
+        ("client_cert", opt_str(&entry.client_cert)),
         ("oper_name", opt_str(&entry.oper_name)),
         ("oper_password", stored(SecretKind::OperPassword)),
         ("server_password", stored(SecretKind::ServerPassword)),
@@ -639,6 +656,7 @@ pub fn network_entry(draft: &Draft) -> NetworkEntry {
         login: Login::from_name(draft.get("login").as_str()).unwrap_or_default(),
         sasl_username: text(draft, "sasl_username"),
         sasl_required: draft.get("sasl_required").as_bool(),
+        client_cert: text(draft, "client_cert"),
         oper_name: text(draft, "oper_name"),
         autojoin,
         user_modes: text(draft, "user_modes"),
@@ -772,7 +790,10 @@ impl SecretWriter<'_> {
 
     /// Remove every password of a deleted network.
     pub fn delete_all(&self, name: &str) -> Result<(), String> {
-        for kind in SecretKind::ALL {
+        for kind in SecretKind::ALL
+            .into_iter()
+            .filter(|k| k.table() == "network")
+        {
             self.remove(name, kind)?;
         }
         Ok(())
@@ -802,7 +823,7 @@ mod tests {
     #[test]
     fn built_in_layouts_match_their_contracts() {
         for form in [
-            network_form(),
+            network_form(&CertsFile::default()),
             identity_form(),
             messages_form(),
             logging_form(),
@@ -849,7 +870,7 @@ encoding = "latin1"
 
     #[test]
     fn network_round_trip() {
-        let form = network_form().unwrap();
+        let form = network_form(&CertsFile::default()).unwrap();
         let file = sample();
         let entry = &file.networks[0];
         let store = MemoryStore::default();
@@ -877,7 +898,7 @@ encoding = "latin1"
 
     #[test]
     fn new_network_needs_name_server_and_password() {
-        let form = network_form().unwrap();
+        let form = network_form(&CertsFile::default()).unwrap();
         let empty = MemoryStore::default();
         let mut draft = form.draft(network_values(
             &NetworkEntry::new(""),

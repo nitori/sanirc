@@ -9,7 +9,7 @@ use async_channel::Sender;
 use gpui::{SharedString, Task};
 use sanirc_client::{Connection, ConnectionConfig};
 use sanirc_config::Server;
-use sanirc_net::{NetConfig, TlsMode};
+use sanirc_net::{ClientCert, NetConfig, TlsMode};
 use sanirc_text::passes;
 
 use crate::buffer::{Buffer, BufferKind, Line, LineKind};
@@ -32,6 +32,8 @@ pub struct NetworkSpec {
     pub name: Option<String>,
     pub servers: Vec<Server>,
     pub accept_invalid_cert: bool,
+    /// Presented when connecting over TLS (`client_cert` in `networks.toml`).
+    pub client_cert: Option<ClientCert>,
     pub client: ConnectionConfig,
     pub reconnect: bool,
     /// Write logs and history (`log` in `networks.toml`).
@@ -52,7 +54,9 @@ impl NetworkSpec {
             (true, true) => TlsMode::Insecure,
             (true, false) => TlsMode::Verified,
         };
-        NetConfig::new(server.host.clone(), Some(server.port()), tls)
+        let mut cfg = NetConfig::new(server.host.clone(), Some(server.port()), tls);
+        cfg.client_cert = self.client_cert.clone();
+        cfg
     }
 }
 
@@ -279,6 +283,12 @@ impl Network {
         self.is_online()
             && self.spec.client.oper.is_some()
             && !self.conn.state().user_modes.contains(&b'o')
+    }
+
+    /// "Add certificate to account" makes sense: online over TLS with a
+    /// client certificate (whether we are logged in, NickServ tells).
+    pub fn can_add_cert(&self) -> bool {
+        self.is_online() && self.tls != TlsMode::Off && self.spec.client_cert.is_some()
     }
 
     pub fn is_online(&self) -> bool {

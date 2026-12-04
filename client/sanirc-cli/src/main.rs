@@ -11,7 +11,7 @@ use sanirc_client::{
     ClientCommand, ConnectionConfig, Decoder, Event, MessageEvent, MessageKind, SaslConfig,
     SaslMechanism,
 };
-use sanirc_net::{NetConfig, NetEvent, TlsMode};
+use sanirc_net::{ClientCert, NetConfig, NetEvent, TlsMode};
 
 #[derive(Parser)]
 #[command(about = "Headless sanirc test client")]
@@ -32,6 +32,12 @@ struct Args {
     /// SASL PLAIN account; the password is read from $SANIRC_SASL_PASSWORD.
     #[arg(long)]
     sasl: Option<String>,
+    /// TLS client certificate: a PEM file with the certificate and its key.
+    #[arg(long, value_name = "PEM", conflicts_with = "plain")]
+    cert: Option<std::path::PathBuf>,
+    /// Log in with SASL EXTERNAL (the --cert certificate).
+    #[arg(long, requires = "cert", conflicts_with = "sasl")]
+    external: bool,
     /// Plain TCP instead of TLS.
     #[arg(long)]
     plain: bool,
@@ -56,7 +62,17 @@ fn main() {
         (false, true) => TlsMode::Insecure,
         (false, false) => TlsMode::Verified,
     };
-    let net = NetConfig::new(args.host.clone(), args.port, tls);
+    let mut net = NetConfig::new(args.host.clone(), args.port, tls);
+    if let Some(path) = &args.cert {
+        let cert = std::fs::read(path).and_then(|pem| ClientCert::from_pem(&pem));
+        match cert {
+            Ok(cert) => net.client_cert = Some(cert),
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                std::process::exit(2);
+            }
+        }
+    }
     let mut cfg = ConnectionConfig::new(args.nick.clone());
     if let Some(u) = &args.user {
         cfg.username = u.clone();
@@ -75,6 +91,12 @@ fn main() {
                 username: account.clone(),
                 password,
             },
+            required: false,
+        });
+    }
+    if args.external {
+        cfg.sasl = Some(SaslConfig {
+            mechanism: SaslMechanism::External,
             required: false,
         });
     }

@@ -54,7 +54,13 @@ row = [
 field = "sasl_required"
 label = "Disconnect if the login fails"
 help = "Otherwise sanirc stays connected without being logged in."
-visible_if = { field = "login", equals = "sasl-plain" }
+visible_if = { field = "login", in = ["sasl-plain", "sasl-external"] }
+
+[[page.fieldset.item]]
+field = "client_cert"
+label = "Client certificate"
+widget = "select"
+help = "Sent when connecting over TLS. Make or add certificates under Certificates. To log in with one, connect with it, log in with your password once, then use Server → Add certificate to account; after that, SASL EXTERNAL needs no password."
 
 [[page.fieldset.item]]
 field = "server_password"

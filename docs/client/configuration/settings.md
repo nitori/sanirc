@@ -203,6 +203,12 @@ Saving with another store selected [moves the passwords](storage.md#moving-betwe
 While the encrypted store is locked, network pages show a strip with an **Unlock** button, their password fields
 say "locked", and saving a password change asks for the master password first.
 
+### Certificates
+
+The **Certificates** page (Settings → General → Certificates) manages the client certificate library
+(`certs.toml`), which networks pick from on their Login tab. It is a list with buttons, not a form, and saves
+as it goes; see [connection](../protocol/connection.md#client-certificates). **P1, done.**
+
 ### DCC
 | Key | Type | Default | Description | Pri |
 |---|---|---|---|---|

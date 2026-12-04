@@ -53,6 +53,8 @@ struct Button {
 struct Field {
     label: SharedString,
     masked: bool,
+    /// What it starts with.
+    initial: SharedString,
 }
 
 /// What a dialog shows. Build with the methods, e.g.
@@ -79,6 +81,21 @@ impl DialogSpec {
         self.fields.push(Field {
             label: label.into(),
             masked: true,
+            initial: SharedString::default(),
+        });
+        self
+    }
+
+    /// A plain text field, starting with `initial`.
+    pub fn text(
+        mut self,
+        label: impl Into<SharedString>,
+        initial: impl Into<SharedString>,
+    ) -> Self {
+        self.fields.push(Field {
+            label: label.into(),
+            masked: false,
+            initial: initial.into(),
         });
         self
     }
@@ -201,6 +218,9 @@ impl DialogHost {
                 cx.new(|cx| {
                     let mut t = TextInput::new("", cx).with_tab_stop();
                     t.set_masked(f.masked);
+                    if !f.initial.is_empty() {
+                        t.set_text(f.initial.clone(), cx);
+                    }
                     t
                 })
             })

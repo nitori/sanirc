@@ -11,7 +11,7 @@ then just connect.
 | Servers | P0 | Ordered. Each has a host, port, and TLS on/off (default on). |
 | Identity | P1 | Nick, two alternative nicks, username and real name. Each can be "use global defaults" or overridden per network. |
 | Login method and credentials | P1 | See [registration-and-auth](../protocol/registration-and-auth.md#login-methods). Credentials live in the keyring. |
-| Client certificate | P1 | For SASL EXTERNAL or CertFP. Generate, import, inspect or delete. |
+| Client certificate | P1 | For SASL EXTERNAL or CertFP. Picked from the app-wide library (Settings → Certificates: generate, add a file, show and copy the fingerprint, rename, delete; see [connection](../protocol/connection.md#client-certificates)). **Done.** |
 | Auto-join channels | P1 | A list of channels with optional keys. Kept in order. |
 | Connect commands | P1 | Ordered commands run after registration. **Done** (the "On connect" tab, with the user modes and the auto-join list; see [registration](../protocol/registration-and-auth.md#post-registration)). |
 | User modes on connect | P2 | E.g. `+iw` or `-x`, set at the end of the MOTD. **Done.** |

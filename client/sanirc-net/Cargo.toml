@@ -13,5 +13,8 @@ futures-rustls = { version = "0.26.0", default-features = false, features = ["ri
 rustls-platform-verifier = "0.7.1"
 sanirc-client = { version = "0.1.0", path = "../sanirc-client" }
 
+[dev-dependencies]
+rcgen = "0.14.10"
+
 [lints]
 workspace = true

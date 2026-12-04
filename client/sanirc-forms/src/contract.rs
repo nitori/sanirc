@@ -1,5 +1,7 @@
 //! The contract: what a form must provide, defined in code.
 
+use std::borrow::Cow;
+
 use crate::condition::Condition;
 use crate::value::{SecretEdit, Value};
 
@@ -67,11 +69,20 @@ impl FieldDef {
 
     /// One of `options`; the first is the default.
     pub fn enumeration(name: &'static str, options: &[(&'static str, &'static str)]) -> Self {
-        let options: Vec<EnumOption> = options
+        let options = options
             .iter()
-            .map(|&(value, label)| EnumOption { value, label })
+            .map(|&(value, label)| EnumOption {
+                value: Cow::Borrowed(value),
+                label: Cow::Borrowed(label),
+            })
             .collect();
-        let default = Value::Str(options.first().map_or("", |o| o.value).to_string());
+        Self::choice(name, options)
+    }
+
+    /// One of `options`, known only at runtime (e.g. the user's
+    /// certificates); the first is the default.
+    pub fn choice(name: &'static str, options: Vec<EnumOption>) -> Self {
+        let default = Value::Str(options.first().map_or("", |o| &o.value).to_string());
         Self::new(name, FieldType::Enum(options), default)
     }
 
@@ -141,10 +152,19 @@ impl FieldType {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumOption {
-    pub value: &'static str,
-    pub label: &'static str,
+    pub value: Cow<'static, str>,
+    pub label: Cow<'static, str>,
+}
+
+impl EnumOption {
+    pub fn new(value: impl Into<Cow<'static, str>>, label: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
 }
 
 #[derive(Debug)]

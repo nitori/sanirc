@@ -94,16 +94,20 @@ pub enum Login {
     /// `PASS` before registration (bouncers, some networks).
     ServerPassword,
     SaslPlain,
+    /// The network's client certificate (`client_cert`) identifies the
+    /// account.
+    SaslExternal,
     /// `IDENTIFY <account> <password>` to NickServ once registered.
     #[serde(rename = "nickserv")]
     NickServ,
 }
 
 impl Login {
-    pub const ALL: [Login; 4] = [
+    pub const ALL: [Login; 5] = [
         Login::None,
         Login::ServerPassword,
         Login::SaslPlain,
+        Login::SaslExternal,
         Login::NickServ,
     ];
 
@@ -113,6 +117,7 @@ impl Login {
             Login::None => "none",
             Login::ServerPassword => "server-password",
             Login::SaslPlain => "sasl-plain",
+            Login::SaslExternal => "sasl-external",
             Login::NickServ => "nickserv",
         }
     }
@@ -144,6 +149,10 @@ pub struct NetworkEntry {
     /// The IRC operator login's name (`OPER <name> <password>`; the password
     /// is a secret).
     pub oper_name: Option<String>,
+    /// The client certificate presented over TLS: an id from `certs.toml`.
+    /// Needed by SASL EXTERNAL; with other logins, servers can still match it
+    /// (CertFP).
+    pub client_cert: Option<String>,
     #[serde(default)]
     pub autojoin: Vec<AutoJoin>,
     /// User modes to set once connected, e.g. `+iw` or `-x`.
@@ -241,6 +250,7 @@ impl NetworkEntry {
             sasl_username: None,
             sasl_required: false,
             oper_name: None,
+            client_cert: None,
             autojoin: Vec::new(),
             user_modes: None,
             connect_commands: Vec::new(),
@@ -265,10 +275,13 @@ impl NetworkEntry {
     }
 
     /// Whether connecting should wait while the passwords are locked: the
-    /// login method needs a password, or there is an operator login
+    /// login method needs a password, there is an operator login, or a
+    /// client certificate (generated ones are in the password store)
     /// (`docs/client/configuration/storage.md#unlocking`).
     pub fn needs_unlock(&self) -> bool {
-        self.login != Login::None || self.oper_name.as_ref().is_some_and(|n| !n.is_empty())
+        self.login != Login::None
+            || self.oper_name.as_ref().is_some_and(|n| !n.is_empty())
+            || self.client_cert.is_some()
     }
 
     /// Build the protocol configuration, pulling passwords from `secrets`.
@@ -327,6 +340,19 @@ impl NetworkEntry {
                             .unwrap_or_else(|| cfg.nick.clone()),
                         password,
                     },
+                    required: self.sasl_required,
+                });
+            }
+            Login::SaslExternal => {
+                if self.client_cert.is_none() {
+                    return Err(format!(
+                        "network `{}` logs in with SASL EXTERNAL but has no client certificate \
+                         (choose one in Settings → Networks)",
+                        self.name
+                    ));
+                }
+                cfg.sasl = Some(SaslConfig {
+                    mechanism: SaslMechanism::External,
                     required: self.sasl_required,
                 });
             }
@@ -506,6 +532,28 @@ throttle = false
             cfg.sasl.unwrap().mechanism,
             SaslMechanism::Plain { password, .. } if password == "from-store"
         ));
+    }
+
+    #[test]
+    fn sasl_external_needs_a_certificate() {
+        let text = "[[network]]\nname = \"N\"\nservers = [{ host = \"h\" }]\n\
+                    login = \"sasl-external\"\nsasl_required = true\n";
+        let mut file = networks(text).value;
+        let store = MemoryStore::default();
+        let secrets = Secrets::new(Some(&store));
+        let err = file.networks[0]
+            .connection_config(&file.identity, &secrets, "x")
+            .unwrap_err();
+        assert!(err.contains("no client certificate"), "{err}");
+        file.networks[0].client_cert = Some("0123456789abcdef".into());
+        assert!(file.networks[0].needs_unlock());
+        let sasl = file.networks[0]
+            .connection_config(&file.identity, &secrets, "x")
+            .unwrap()
+            .sasl
+            .unwrap();
+        assert_eq!(sasl.mechanism, SaslMechanism::External);
+        assert!(sasl.required);
     }
 
     #[test]

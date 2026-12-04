@@ -47,7 +47,7 @@ The login method is set per network.
 | None | P0 | — |
 | Server password | P0 | `PASS` before NICK/USER. Also used by bouncers and Twitch. |
 | SASL PLAIN | P0 | Username (defaults to the nick) and password. |
-| SASL EXTERNAL | P1 | Uses the network's client certificate (CertFP). |
+| SASL EXTERNAL | P1 | Uses the network's client certificate (CertFP): `login = "sasl-external"` and `client_cert`. Sends `AUTHENTICATE +` (no authorization identity). "Disconnect if the login fails" applies as for PLAIN. Before the first EXTERNAL login, the certificate's fingerprint must be on the account: connect with it, log in another way, then Server → Add certificate to account (`/msg NickServ CERT ADD`, enabled when connected over TLS with a certificate). **Done.** |
 | SASL SCRAM-SHA-256 | P1 | Salted challenge-response. The password is never sent. |
 | SASL SCRAM-SHA-512 / SCRAM-SHA-1 | P2 | Same flow with different hashes. |
 | NickServ via `/msg NickServ IDENTIFY` | P1 | `login = "nickserv"`: on the account's own nick the plain `IDENTIFY <password>` (euIRC's services accept the form with the account there but still enforce the nick); on another nick (ours was taken) `IDENTIFY <account> <password>`. The account defaults to the nick. Same account and password fields as SASL. Sent once NickServ has had its say (see below). |

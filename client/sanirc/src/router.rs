@@ -1196,6 +1196,7 @@ mod tests {
                     },
                 ],
                 accept_invalid_cert: false,
+                client_cert: None,
                 client,
                 reconnect: true,
                 log: true,

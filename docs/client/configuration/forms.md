@@ -214,7 +214,7 @@ contract allows.
 
 | Action | Does |
 |---|---|
-| `cert.generate`, `cert.import`, `cert.delete` | Client certificate management |
+| `cert.generate`, `cert.import`, `cert.delete` | Client certificate management. Not used for now: the certificate library has its own settings page (see [connection](../protocol/connection.md#client-certificates)), and the network form picks from it with a `select` whose options come from the library at runtime (`FieldDef::choice`). |
 | `network.test_connection` | Try to connect and register, then report the result |
 | `network.create` / `network.save` | Commit the collected values |
 | `oauth.device_flow` | Run a browser-based OAuth login (see [below](#oauth-via-the-system-browser)) |
